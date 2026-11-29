@@ -2093,7 +2093,7 @@ async function readPdf(file, label) {
   return { text: out.join("\n\n"), extractedText: extracted.join("\n\n"), scanned, pagesRead: n, totalPages: pdf.numPages };
 }
 async function getWhisperPipeline() {
-  const selectedModel=window.__envAudioModel||"onnx-community/whisper-tiny.en";
+  const selectedModel=window.__envAudioModel||"whisper-tiny";
   if (whisperPipeline && whisperPipelineModel===selectedModel) return whisperPipeline;
   if (whisperPipelineLoading) return whisperPipelineLoading;
   whisperPipelineLoading = (async () => {
@@ -2101,7 +2101,7 @@ async function getWhisperPipeline() {
     if (modelLoading) { try { await modelLoading; } catch (_) {} }
     const T = window.__envTransformers || await import(TJS), env = T.env;
     const prior = { remoteHost:env.remoteHost, remotePathTemplate:env.remotePathTemplate, allowRemoteModels:env.allowRemoteModels, allowLocalModels:env.allowLocalModels, useBrowserCache:env.useBrowserCache };
-    env.remoteHost="https://huggingface.co/";env.remotePathTemplate="{model}/resolve/{revision}/{file}";env.allowRemoteModels=true;env.allowLocalModels=false;env.useBrowserCache=true;
+    env.remoteHost=R2_BASE;env.remotePathTemplate="{model}/";env.allowRemoteModels=true;env.allowLocalModels=false;env.useBrowserCache=true;
     try { return await T.pipeline("automatic-speech-recognition", selectedModel, { device:navigator.gpu?"webgpu":"wasm", dtype:"q4", progress_callback:p=>{if(p.status==="progress"&&Number.isFinite(p.progress))status("downloading speech model · "+Math.round(p.progress*100)+"%");} }); }
     finally { Object.assign(env,prior); }
   })();
@@ -2124,7 +2124,7 @@ async function transcribeAudio(file, alreadyBusy = false) {
     const text = String(result?.text || result?.[0]?.text || "").trim();
     if (!text) throw new Error("Whisper returned an empty transcript.");
     file.extractedText = text; file.text = text;
-    file.extractionMethod = "transformers_js_local_" + (window.__envAudioModel || "whisper-tiny.en").split("/").pop();
+    file.extractionMethod = "transformers_js_local_" + (window.__envAudioModel || "whisper-tiny").split("/").pop();
     file.extractionComplete = true;
     addToChat(file); updateTemp();
   } finally {
@@ -4963,7 +4963,7 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
 <script>
 (() => {
   const KEY = "envizion.workspace.v1";
-  const blank = () => ({ tasks: [], projects: [{ id: "home", name: "My workspace", notes: "" }], activeProject: "home", skills: [], prefs: { learning: false, useFiles: true, allowWeb: true, autoSearch: true, fastSearch: true, useMemory: false, audioModel: "onnx-community/whisper-tiny.en", largeType: false } });
+  const blank = () => ({ tasks: [], projects: [{ id: "home", name: "My workspace", notes: "" }], activeProject: "home", skills: [], prefs: { learning: false, useFiles: true, allowWeb: true, autoSearch: true, fastSearch: true, useMemory: false, audioModel: "whisper-tiny", largeType: false } });
   const read = () => { try { return { ...blank(), ...(JSON.parse(localStorage.getItem(KEY) || "{}")), prefs: { ...blank().prefs, ...(JSON.parse(localStorage.getItem(KEY) || "{}").prefs || {}) } }; } catch (_) { return blank(); } };
   let data = read(), currentTask = null, lastUndo = null;
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (_) {} syncContext(); };
@@ -4977,7 +4977,8 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
   const prompt = document.getElementById("in");
   function syncContext() {
     window.__envizionPrefs = data.prefs;
-    window.__envAudioModel = data.prefs.audioModel || "onnx-community/whisper-tiny.en";
+    data.prefs.audioModel = "whisper-tiny";
+    window.__envAudioModel = data.prefs.audioModel;
     const p = data.projects.find(x => x.id === data.activeProject);
     window.__envPromptContext = p && p.notes ? `Project: ${p.name}\n${p.notes}` : "";
     document.body.classList.toggle("env-large-type", !!data.prefs.largeType);
@@ -4995,7 +4996,7 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
       <section class="env-section ${tab==="knowledge"?"on":""}" data-section="knowledge"><h3>Personal knowledge library</h3><p class="env-muted">Search saved chats and extracted text from their uploaded files on this device.</p><label for="env-memory-query">Search your saved conversations</label><input id="env-memory-query" type="text" placeholder="A topic, question or phrase">${btn("Search my library","search-memory","env-primary")}<div id="env-memory-results" aria-live="polite"></div></section>
       <section class="env-section ${tab==="skills"?"on":""}" data-section="skills"><h3>Reusable skills</h3><label for="env-skill-name">Skill name</label><input id="env-skill-name" type="text" placeholder="e.g. Turn notes into a revision guide"><label for="env-skill-prompt">Instructions to reuse</label><textarea id="env-skill-prompt" placeholder="Describe the steps or format you want repeated"></textarea>${btn("Save skill","save-skill","env-primary")}${data.skills.length?data.skills.map(s=>`<article class="env-item"><strong>${esc(s.name)}</strong><div class="env-muted">${esc(s.prompt)}</div>${btn("Run skill","run-skill")}${btn("Delete","delete-skill")}</article>`).join(""):`<div class="env-muted">Skills stay in this browser.</div>`}</section>
       <section class="env-section ${tab==="explore"?"on":""}" data-section="explore"><h3>Scenario lab</h3><p class="env-muted">Build a clear what-if question with assumptions and outcomes to examine. The local model gives a reasoned exploration, not a guaranteed forecast.</p><label for="env-scenario">Scenario and assumptions</label><textarea id="env-scenario" placeholder="What situation should be explored? What assumptions should stay fixed?"></textarea><label for="env-outcomes">Compare these outcomes</label><input id="env-outcomes" type="text" placeholder="e.g. cost, time, risks, likely trade-offs">${btn("Explore scenario in chat","run-scenario","env-primary")}</section>
-      <section class="env-section ${tab==="controls"?"on":""}" data-section="controls"><h3>Speed, access and accessibility</h3><label><input id="env-fast" type="checkbox" ${data.prefs.fastSearch?"checked":""}> Fast search: parallel multi-source lookup; expand only if evidence is weak</label><label><input id="env-auto-search" type="checkbox" ${data.prefs.autoSearch?"checked":""}> Let AI search when it needs fresh or broader sources</label><label><input id="env-memory" type="checkbox" ${data.prefs.useMemory?"checked":""}> Let answers use relevant saved chats (local scan may take longer)</label><label><input id="env-learning" type="checkbox" ${data.prefs.learning?"checked":""}> Learning mode: explain ideas and add practice when useful</label><label><input id="env-files" type="checkbox" ${data.prefs.useFiles?"checked":""}> Allow uploaded and project files in answers</label><label><input id="env-web" type="checkbox" ${data.prefs.allowWeb?"checked":""}> Allow internet search at all</label><label for="env-audio-model">Downloaded speech model</label><select id="env-audio-model"><option value="onnx-community/whisper-tiny.en" ${data.prefs.audioModel==="onnx-community/whisper-tiny.en"?"selected":""}>Whisper tiny · English</option><option value="onnx-community/whisper-tiny" ${data.prefs.audioModel==="onnx-community/whisper-tiny"?"selected":""}>Whisper tiny · multilingual</option></select><label><input id="env-large" type="checkbox" ${data.prefs.largeType?"checked":""}> Larger chat text</label><p class="env-muted">Workspace notes, tasks and skills are saved in this browser. Speech models download from Hugging Face and cache in browser storage. If internet search is enabled, the search query is sent to search providers. The built-in 0.8B model has limited stored knowledge; files and search add evidence, but cannot make it know everything.</p>${btn("Download active canvas","export-canvas")}${btn("Export workspace data","export-data")}${btn("Clear workspace data","clear-data")}</section>`;
+      <section class="env-section ${tab==="controls"?"on":""}" data-section="controls"><h3>Speed, access and accessibility</h3><label><input id="env-fast" type="checkbox" ${data.prefs.fastSearch?"checked":""}> Fast search: parallel multi-source lookup; expand only if evidence is weak</label><label><input id="env-auto-search" type="checkbox" ${data.prefs.autoSearch?"checked":""}> Let AI search when it needs fresh or broader sources</label><label><input id="env-memory" type="checkbox" ${data.prefs.useMemory?"checked":""}> Let answers use relevant saved chats (local scan may take longer)</label><label><input id="env-learning" type="checkbox" ${data.prefs.learning?"checked":""}> Learning mode: explain ideas and add practice when useful</label><label><input id="env-files" type="checkbox" ${data.prefs.useFiles?"checked":""}> Allow uploaded and project files in answers</label><label><input id="env-web" type="checkbox" ${data.prefs.allowWeb?"checked":""}> Allow internet search at all</label><label for="env-audio-model">Downloaded speech model</label><select id="env-audio-model"><option value="whisper-tiny" selected>Whisper tiny · multilingual · 95.49 MiB</option></select><label><input id="env-large" type="checkbox" ${data.prefs.largeType?"checked":""}> Larger chat text</label><p class="env-muted">Workspace notes, tasks and skills are saved in this browser. The multilingual speech model is served from this app's Cloudflare R2 bucket and cached in browser storage. If internet search is enabled, the search query is sent to search providers. The built-in 0.8B model has limited stored knowledge; files and search add evidence, but cannot make it know everything.</p>${btn("Download active canvas","export-canvas")}${btn("Export workspace data","export-data")}${btn("Clear workspace data","clear-data")}</section>`;
     const project = data.projects.find(p => p.id === data.activeProject);
     if (project) { panel.querySelector("#env-project-name").value = project.name; panel.querySelector("#env-project-notes").value = project.notes || ""; }
     if (lastUndo) panel.querySelector('[data-do="undo"]').disabled = false; else panel.querySelector('[data-do="undo"]').disabled = true;
