@@ -6,7 +6,26 @@
   const tx = async (mode, f) => { const d = await open(); return new Promise((res, rej) => { const t = d.transaction(ST, mode); const q = f(t.objectStore(ST)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
   const put = c => tx("readwrite", s => s.put(c)).catch(e => console.warn("save:", e));
   const del = id => tx("readwrite", s => s.delete(id)).catch(() => {});
+  const clearAll = () => tx("readwrite", s => s.clear()).catch(() => {});
   const all = () => tx("readonly", s => s.getAll()).then(a => a || []).catch(() => []);
+  async function findRelated(query, limit = 5) {
+    const terms = [...new Set((String(query || "").toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter(x => !/^(the|and|for|with|that|this|from|what|when|where|which|have|your|about|into|need|want|tell|show|make|more|than)$/.test(x)))];
+    if (!terms.length) return [];
+    const chats = (await all()).filter(c => c.id !== cur.id), hits = [];
+    for (const c of chats) for (let i = 0; i < c.messages.length; i++) {
+      const u = c.messages[i]; if (u.role !== "user") continue;
+      const a = c.messages[i + 1]?.role === "assistant" ? c.messages[i + 1] : null;
+      const files = (u.file_ids || []).map(id => c.files.find(f => f.id === id)).filter(Boolean);
+      const corpus = [u.text || "", a?.text || "", ...files.map(f => f.extracted_text || f.text || "")].join(" ").toLowerCase();
+      const score = terms.reduce((n, term) => n + (corpus.includes(term) ? (String(u.text || "").toLowerCase().includes(term) ? 3 : 1) : 0), 0);
+      if (score < 2) continue;
+      const file = files.find(f => terms.some(term => String(f.extracted_text || f.text || "").toLowerCase().includes(term)));
+      let excerpt = "";
+      if (file) { const body=String(file.extracted_text||file.text||""), at=terms.map(t=>body.toLowerCase().indexOf(t)).filter(n=>n>=0).sort((x,y)=>x-y)[0]||0; excerpt=body.slice(Math.max(0,at-220),at+700); }
+      hits.push({ chat_id:c.id, title:c.title, score, date:u.time||c.updated, question:String(u.text||"").slice(0,700), answer:String(a?.text||"").slice(0,900), file:file?.name||"", excerpt });
+    }
+    return hits.sort((a,b)=>b.score-a.score||String(b.date).localeCompare(String(a.date))).slice(0,Math.max(1,limit));
+  }
 
   const uid = () => "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const now = () => new Date().toISOString();
@@ -29,6 +48,7 @@
     const out = [];
     for (const f of list) {
       const rec = { source: "user_upload", source_role: "user_attachment", name: f.name, ext: f.ext || "", kind: kindOf(f), language: f.ext || "", mime_type: f.blob?.type || "", size: f.blob?.size || f.size || 0,
+        video_sample_times: f.videoSampleTimes || undefined,
         extraction: { method: f.extractionMethod || (f.ocr ? "ocr" : "file_text"), confidence: Number.isFinite(f.extractionConfidence) ? f.extractionConfidence : null, complete: f.extractionComplete !== false } };
       if (f.img) { try { Object.assign(rec, await shrink(f.img)); } catch (_) {} }
       const extracted = f.extractedText ?? f.text ?? "";
@@ -135,6 +155,7 @@
     p.onclick = async e => {
       const t = e.target.closest("button"); if (!t) return; const a = t.dataset.a, id = t.dataset.id;
       if (a === "new") newChat(); else if (a === "json") exportJson(); else if (a === "jsonl") exportJsonl();
+      else if (a === "clear" && confirm("Delete every saved chat and uploaded-file record from this browser? This cannot be undone.")) { await clearAll(); cur = blank(); window.__chat && window.__chat.reset(); refresh(); }
       else if (a === "one-json") exportJson([id]); else if (a === "one-jsonl") exportJsonl([id]);
       else if (a === "open") openChat(id);
       else if (a === "del" && confirm("Delete this saved chat?")) { await del(id); if (cur.id === id) newChat(true); refresh(); }
@@ -144,7 +165,7 @@
   async function refresh() {
     const p = document.getElementById("chpanel"); if (!p || !p.classList.contains("on")) return;
     const list = (await everything()).reverse(), esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-    p.innerHTML = '<div class="row"><button class="pri" data-a="new">＋ New chat</button><button data-a="json">Export all · JSON</button><button data-a="jsonl">Export all · JSONL</button></div>' +
+    p.innerHTML = '<div class="row"><button class="pri" data-a="new">＋ New chat</button><button data-a="json">Export all · JSON</button><button data-a="jsonl">Export all · JSONL</button><button data-a="clear">Delete all chats</button></div>' +
       (list.length ? list.map(c => '<div class="it"><b>' + esc(c.title) + (c.id === cur.id ? " ·  current" : "") + '</b><small>' + new Date(c.updated).toLocaleString() + " · " + c.messages.length + " messages · " + c.files.length + ' files</small>' +
         '<div class="row"><button data-a="open" data-id="' + c.id + '">Open</button><button data-a="one-json" data-id="' + c.id + '">JSON</button><button data-a="one-jsonl" data-id="' + c.id + '">JSONL</button><button data-a="del" data-id="' + c.id + '">Delete</button></div></div>').join("") : "<small>No saved chats yet. Every message you send is saved automatically.</small>");
   }
@@ -157,6 +178,6 @@
     document.getElementById("chpanel").classList.remove("on");
   }
 
-  window.CHATS = { begin, end, newChat, exportJson, exportJsonl, _build: build, _lines: lines };
+  window.CHATS = { begin, end, newChat, exportJson, exportJsonl, clearAll, findRelated, open: openChat, _build: build, _lines: lines };
   if (typeof document !== "undefined") (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", ui) : ui());
 })();

@@ -189,6 +189,20 @@ body.busy .card .cont{display:none}
 .pyrun.calc{border-color:#4a3a18}.pyrun.calc summary{color:var(--accent)}
 ::-webkit-scrollbar{width:10px}::-webkit-scrollbar-thumb{background:#3a3a3a;border-radius:6px;border:2px solid var(--bg)}
 @media(max-width:820px){body{flex-direction:column;overflow:auto}#left,#right{flex:none;height:auto;min-height:60vh;border-right:0}}
+/* Envizion workspace controls */
+#env-workspace-btn{font:12px system-ui;background:var(--pill);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--text);white-space:nowrap}
+#env-workspace-btn:hover,#env-voice-btn:hover,#env-speak-btn:hover{background:var(--pillon)}
+#env-voice-btn,#env-speak-btn{font:12px system-ui;color:var(--mute);border:1px solid var(--line);border-radius:8px;padding:4px 8px}
+#env-workspace{display:none;position:fixed;z-index:100;inset:54px 14px 14px auto;width:min(430px,calc(100vw - 28px));max-height:calc(100vh - 68px);overflow:auto;background:#202020;border:1px solid #444;border-radius:16px;box-shadow:0 18px 60px #000b;padding:14px;font:13px/1.5 system-ui,sans-serif}
+#env-workspace.open{display:block}#env-workspace h2{font:500 18px system-ui;margin:0 0 6px}#env-workspace p{color:var(--mute);margin:4px 0 12px}
+#env-workspace nav{display:flex;gap:5px;overflow:auto;margin:10px 0 12px}#env-workspace nav button{background:#292929;border:1px solid #444;border-radius:9px;padding:6px 9px;white-space:nowrap;font:12px system-ui}#env-workspace nav button.on{background:#454545;color:white}
+#env-workspace .env-section{display:none}#env-workspace .env-section.on{display:block}#env-workspace label{display:flex;align-items:center;gap:8px;margin:8px 0;color:var(--text)}
+#env-workspace input[type=text],#env-workspace textarea{width:100%;background:#151515;border:1px solid #444;color:var(--text);border-radius:8px;padding:8px;font:13px system-ui;margin:4px 0 8px}#env-workspace textarea{min-height:74px;resize:vertical}
+#env-workspace button.env-action{background:#303030;border:1px solid #505050;border-radius:8px;padding:6px 10px;margin:3px 4px 3px 0;font:12px system-ui;color:var(--text)}#env-workspace button.env-primary{background:#e49c06;color:#191919;border-color:#e49c06;font-weight:600}
+#env-workspace .env-item{border-top:1px solid #393939;padding:9px 0;overflow-wrap:anywhere}#env-workspace .env-item strong{font-weight:550}#env-workspace .env-muted{color:var(--mute);font-size:12px}#env-workspace .env-links a{display:inline-block;color:#f3bd50;margin:4px 8px 0 0}
+#env-workspace .env-close{float:right}#env-workspace .env-task-status{color:#a8d7aa}#env-workspace .env-task-status.failed{color:#ff9999}
+body.env-large-type #log .a .t{font-size:1.12em}body.env-large-type #in{font-size:18px}
+#env-workspace select{width:100%;background:#151515;border:1px solid #444;color:var(--text);border-radius:8px;padding:8px;font:13px system-ui}
 </style></head><body>
 
 <section class="pane" id="left">
@@ -323,7 +337,7 @@ const FILE = { html:"index.html", css:"style.css", js:"script.js", javascript:"s
 const LABEL = { html:"HTML", css:"CSS", js:"JavaScript", javascript:"JavaScript", python:"Python", py:"Python", svg:"SVG", json:"JSON" };
 const fileName = l => FILE[l] || "code." + (l || "txt");
 
-let engine, modelLoading = null, canvases = [], activeId = null, nextId = 1, target = null, lastId = null, busy = false, stopFlag = false, showPrev = false;
+let engine, modelLoading = null, whisperPipeline = null, whisperPipelineModel = "", whisperPipelineLoading = null, canvases = [], activeId = null, nextId = 1, target = null, lastId = null, busy = false, stopFlag = false, showPrev = false;
 const getC = id => canvases.find(c => c.id === id);
 
 /* ---------- chat ---------- */
@@ -1883,6 +1897,8 @@ const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js
 const PDFJS_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
 const OCR_LANG = "eng";            // e.g. "eng+deu" for several languages
 const IMG_EXT = new Set(["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
+const VIDEO_EXT = new Set(["mp4", "webm", "mov", "m4v"]);
+const AUDIO_EXT = new Set(["mp3", "wav", "m4a", "ogg", "opus", "webm", "flac", "aac"]);
 const MAX_PDF_PAGES = 30;
 let attaching = false, ocrWorker = null, ocrLabel = "";
 const scriptP = {};
@@ -1959,7 +1975,7 @@ async function readZip(file, ext) {
 }
 function addToChat(f) {
   tempFiles = tempFiles.filter(x => x.path !== f.name);
-  tempFiles.push({ path: f.name, name: f.name, ext: f.ext, size: f.blob?.size || f.text.length, text: f.text, extractedText: f.extractedText || f.text || "", extractionMethod: f.extractionMethod || "file_text", pathLow: flat(f.name), ocr: !!f.ocr, always: !!f.ocr, img: f.img || null, blob: f.blob, zip: f.zip, kind: f.kind, fromZip: f.fromZip });
+  tempFiles.push({ path: f.name, name: f.name, ext: f.ext, size: f.blob?.size || f.text.length, text: f.text, extractedText: f.extractedText || f.text || "", extractionMethod: f.extractionMethod || "file_text", pathLow: flat(f.name), ocr: !!f.ocr, always: !!f.ocr, img: f.img || null, blob: f.blob, zip: f.zip, kind: f.kind, fromZip: f.fromZip, videoSampleTimes: f.videoSampleTimes || null });
   PY.mount(f.name, f.blob);
   if (f.extractedText && f.kind !== "text") PY.mount(f.name + ".extracted.txt", new Blob([f.extractedText], { type: "text/plain;charset=utf-8" }));
   updateTemp();
@@ -1989,7 +2005,13 @@ function renderAttach(c) {
   box.append(bar, body);
   btn("Download", () => dl(f.blob, f.name));
   if (!tempFiles.some(x => x.path === f.name)) btn("Use in chat / Python", () => { addToChat(f); renderAttach(c); });
-  if (f.kind === "image") body.innerHTML = '<div style="padding:16px;text-align:center"><img src="' + f.img + '" style="max-width:100%;border-radius:8px"></div>';
+  if (f.kind === "audio") {
+    const audio=document.createElement("audio");audio.controls=true;audio.preload="metadata";audio.src=URL.createObjectURL(f.blob);audio.style.cssText="display:block;width:min(640px,95%);margin:20px auto";body.append(audio);
+    const note=document.createElement("p");note.style.cssText="padding:0 16px;color:var(--mute);font:13px system-ui";note.textContent=f.extractedText?"Transcript is ready. Use the audio text in chat or run another transcription.":"The audio stays in this browser. Downloading a small Whisper model is required the first time.";body.append(note);
+    const transcript=document.createElement("pre");transcript.style.cssText="white-space:pre-wrap;padding:12px;font:13px/1.5 system-ui";transcript.textContent=f.extractedText||"No transcript yet.";body.append(transcript);
+    const transcribe=btn("Transcribe with local Whisper",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Loading audio model…";try{await transcribeAudio(f);renderAttach(c);}catch(e){note.textContent="Transcription failed: "+e.message;transcribe.disabled=false;transcribe.textContent="Retry transcription";}};
+  }
+  else if (f.kind === "image") body.innerHTML = '<div style="padding:16px;text-align:center"><img src="' + f.img + '" style="max-width:100%;border-radius:8px"></div>';
   else if (f.kind === "pdf") { const u = URL.createObjectURL(f.blob); body.innerHTML = '<iframe src="' + u + '" style="width:100%;height:calc(100vh - 120px);border:0;background:#fff"></iframe>'; }
   else if (f.kind === "bin") body.innerHTML = '<div id="empty">No preview for this file type. Download it, or use it with Python.</div>';
   else if (f.kind === "zip") {
@@ -2033,6 +2055,18 @@ async function prepImage(file) {                 // small images are enlarged: T
     return c;
   } catch (_) { return file; }
 }
+async function videoStoryboard(file, label) {
+  const url=URL.createObjectURL(file), video=document.createElement("video");
+  video.preload="auto";video.muted=true;video.playsInline=true;video.src=url;
+  try {
+    await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error("video metadata timed out")),12000);video.addEventListener("loadeddata",()=>{clearTimeout(timer);resolve();},{once:true});video.addEventListener("error",()=>{clearTimeout(timer);reject(new Error("browser could not decode this video"));},{once:true});});
+    const duration=Number.isFinite(video.duration)?video.duration:0;if(!duration)throw new Error("video duration is unavailable");
+    const stamps=[.08,.36,.64,.92].map(p=>Math.max(0,Math.min(duration-.02,duration*p))),tileW=480,tileH=300,canvas=document.createElement("canvas");canvas.width=tileW*2;canvas.height=tileH*2;
+    const ctx=canvas.getContext("2d");ctx.fillStyle="#111";ctx.fillRect(0,0,canvas.width,canvas.height);
+    for(let i=0;i<stamps.length;i++){const at=stamps[i];tprog("🎞 Sampling video frame "+(i+1)+"/"+stamps.length+" · "+label);await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error("seeking video frames took too long")),7000);video.addEventListener("seeked",()=>{clearTimeout(timer);resolve();},{once:true});video.currentTime=at;});const x=(i%2)*tileW,y=Math.floor(i/2)*tileH;ctx.drawImage(video,x,y,tileW,tileH-28);ctx.fillStyle="#111";ctx.fillRect(x,y+tileH-28,tileW,28);ctx.fillStyle="#fff";ctx.font="14px system-ui";ctx.fillText("Frame "+(i+1)+" · "+at.toFixed(1)+"s",x+10,y+tileH-9);}
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",.82));if(!blob)throw new Error("could not create a video storyboard");return {blob,duration,sampleTimes:stamps};
+  } finally { URL.revokeObjectURL(url);video.removeAttribute("src");video.load(); }
+}
 async function ocr(src, label) {
   ocrLabel = label; const w = await getOcr();
   const d = (await w.recognize(src)).data;
@@ -2058,6 +2092,47 @@ async function readPdf(file, label) {
   if (pdf.numPages > n) out.push("[" + (pdf.numPages - n) + " more pages not read]");
   return { text: out.join("\n\n"), extractedText: extracted.join("\n\n"), scanned, pagesRead: n, totalPages: pdf.numPages };
 }
+async function getWhisperPipeline() {
+  const selectedModel=window.__envAudioModel||"onnx-community/whisper-tiny.en";
+  if (whisperPipeline && whisperPipelineModel===selectedModel) return whisperPipeline;
+  if (whisperPipelineLoading) return whisperPipelineLoading;
+  whisperPipelineLoading = (async () => {
+    if(whisperPipeline){await whisperPipeline.dispose?.();whisperPipeline=null;whisperPipelineModel="";}
+    if (modelLoading) { try { await modelLoading; } catch (_) {} }
+    const T = window.__envTransformers || await import(TJS), env = T.env;
+    const prior = { remoteHost:env.remoteHost, remotePathTemplate:env.remotePathTemplate, allowRemoteModels:env.allowRemoteModels, allowLocalModels:env.allowLocalModels, useBrowserCache:env.useBrowserCache };
+    env.remoteHost="https://huggingface.co/";env.remotePathTemplate="{model}/resolve/{revision}/{file}";env.allowRemoteModels=true;env.allowLocalModels=false;env.useBrowserCache=true;
+    try { return await T.pipeline("automatic-speech-recognition", selectedModel, { device:navigator.gpu?"webgpu":"wasm", dtype:"q4", progress_callback:p=>{if(p.status==="progress"&&Number.isFinite(p.progress))status("downloading speech model · "+Math.round(p.progress*100)+"%");} }); }
+    finally { Object.assign(env,prior); }
+  })();
+  try { whisperPipeline = await whisperPipelineLoading; whisperPipelineModel=selectedModel;return whisperPipeline; }
+  catch (e) { whisperPipeline=null;whisperPipelineModel="";throw e; }
+  finally { whisperPipelineLoading=null; }
+}
+async function transcribeAudio(file) {
+  if (busy) throw new Error("Wait for the current task to finish first.");
+  if (!file.blob) throw new Error("The audio file is no longer available. Attach it again.");
+  if (file.blob.size > 150 * 1024 * 1024) throw new Error("This local model is limited to audio files under 150 MB.");
+  let url = "", locked = false;
+  try {
+    setBusy(true); locked = true;
+    status("loading local Whisper audio model…");
+    const transcriber = await getWhisperPipeline();
+    url = URL.createObjectURL(file.blob);
+    status("transcribing audio locally…");
+    const result = await transcriber(url, { chunk_length_s:30, stride_length_s:5 });
+    const text = String(result?.text || result?.[0]?.text || "").trim();
+    if (!text) throw new Error("Whisper returned an empty transcript.");
+    file.extractedText = text; file.text = text;
+    file.extractionMethod = "transformers_js_local_" + (window.__envAudioModel || "whisper-tiny.en").split("/").pop();
+    file.extractionComplete = true;
+    addToChat(file); updateTemp();
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+    if (locked) setBusy(false);
+    status("✔ ready");
+  }
+}
 async function addFiles(list) {
   const files = [...list]; if (!files.length || attaching) return;
   attaching = true; $("go").disabled = true;
@@ -2066,8 +2141,14 @@ async function addFiles(list) {
     const name = file.name || ("pasted-image." + ((file.type || "image/png").split("/")[1] || "png"));
     const ext = (name.includes(".") ? name.split(".").pop() : "").toLowerCase();
     try {
-      let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text";
-      if ((file.type || "").startsWith("image/") || IMG_EXT.has(ext)) {
+      let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text", videoSampleTimes = null;
+      if ((file.type || "").startsWith("video/") || VIDEO_EXT.has(ext)) {
+        const sheet = await videoStoryboard(file, name); videoSampleTimes = sheet.sampleTimes; imgUrl = URL.createObjectURL(sheet.blob); kind = "image";
+        text = "Video storyboard for " + name + " (" + Math.round(sheet.duration) + " seconds). Four frames were sampled at " + videoSampleTimes.map(x => x.toFixed(1) + "s").join(", ") + ". Audio and events between sampled frames were not analyzed.";
+        extractedText = text; extractionMethod = "sampled_video_storyboard";
+      } else if ((file.type || "").startsWith("audio/") || AUDIO_EXT.has(ext)) {
+        kind="audio";text="Audio file "+name+". Select Transcribe with local Whisper to download the speech model and extract its transcript.";extractionMethod="not_transcribed";
+      } else if ((file.type || "").startsWith("image/") || IMG_EXT.has(ext)) {
         imgUrl = URL.createObjectURL(file); kind = "image";               // the model looks at the picture itself
         try {
           tprog("Reading text · " + name);
@@ -2088,7 +2169,7 @@ async function addFiles(list) {
       if (kind === "image" && extractedText) text = extractedText;
       tprog("Updating extracted text · " + name);
       tempFiles = tempFiles.filter(f => f.path !== name);
-      tempFiles.push({ path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted });
+      tempFiles.push({ path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted, videoSampleTimes });
       PY.mount(name, file);                               // also available to Python at /mnt/data/<name>
       if (extractedText && kind !== "text") PY.mount(name + ".extracted.txt", new Blob([extractedText], { type: "text/plain;charset=utf-8" }));
     } catch (e) { errs.push(name + ": " + (e.message || e)); console.warn("attach:", e); }
@@ -2313,11 +2394,13 @@ function preload() {
 /* ---------- model ---------- */
 async function loadLocalModel() {
   if (engine) return engine;
+  if (whisperPipelineLoading) { try { await whisperPipelineLoading; } catch (_) {} }
   if (modelLoading) return modelLoading;
   modelLoading = (async () => {
     if (!navigator.gpu) throw new Error("This browser does not support WebGPU, which Qwen3.5 needs here.");
     preload(); // phones only preconnect; assets stream in as the model requests them
     const T = await import(TJS);
+    window.__envTransformers = T;
     T.env.useBrowserCache = false;             // our R2 cache handles the model files
     T.env.allowLocalModels = false;
     T.env.allowRemoteModels = true;
@@ -2440,9 +2523,13 @@ async function stream(userContent, onText, o = {}) {
   const providedHistory = o.history || [];
   const referenceContext = providedHistory.filter(m => m.role === "system").map(m => m.content || "").filter(Boolean).join("\n\n");
   const conversationHistory = providedHistory.filter(m => m.role !== "system");
-  const responseSystem = (o.system || SYSTEM) + (referenceContext ? "\n\n" + referenceContext : "") + "\n\n" + UNIVERSAL_GUARDRAILS;
+  const envPrefs = window.__envizionPrefs || {};
+  const projectContext = String(window.__envPromptContext || "").trim();
+  const learningContext = envPrefs.learning ? "\n\nLearning mode: explain the key idea in clear steps, define unfamiliar terms, add one short example, then give the user a small practice question when it fits. Support learning rather than doing graded work without explanation." : "";
+  const savedMemory = String(window.__envConversationContext || "").trim();
+  const responseSystem = (o.system || SYSTEM) + (referenceContext ? "\n\n" + referenceContext : "") + (projectContext ? "\n\nActive project context (user-saved notes):\n" + projectContext : "") + (savedMemory ? "\n\nRelevant excerpts from the user's saved chat library (local browser records; these may be old, so verify them):\n" + savedMemory : "") + learningContext + "\n\n" + UNIVERSAL_GUARDRAILS;
   const historyText = conversationHistory.map(m => m.content || "").join("\n");
-  const images = o.noImg || o.useFiles === false ? [] : tempFiles.filter(f => f.img).slice(0, 1).map(f => f.img);
+  const images = o.noImg || o.useFiles === false ? [] : tempFiles.filter(f => f.img).sort((a,b)=>(b.videoSampleTimes?1:0)-(a.videoSampleTimes?1:0)).slice(0, 1).map(f => f.img);
   let out = "", finish = null, generation = 0, lastUiUpdate = 0, lastUiText = "";
   thSet(liveBox, "think");
   while (!stopFlag) {
@@ -2971,7 +3058,7 @@ function pyRender(d, r, errMsg, eng = PY) {
   }
   scrollDown();
 }
-const TEXTF = f => f.kind === "text" || f.kind === "pdf" || !!(f.extractedText || f.text) && ["image", "zip"].includes(f.kind) || (!f.kind && /^(txt|md|html?|css|js|json|py|csv|xml|svg|ts|tsx|jsx|ya?ml)$/.test(f.ext || ""));
+const TEXTF = f => f.kind === "text" || f.kind === "pdf" || f.kind === "audio" && !!f.extractedText || !!(f.extractedText || f.text) && ["image", "zip"].includes(f.kind) || (!f.kind && /^(txt|md|html?|css|js|json|py|csv|xml|svg|ts|tsx|jsx|ya?ml)$/.test(f.ext || ""));
 const SEC_JS = /^\s*(#{1,6}\s.+|<h[1-6][^>]*>|<(section|header|footer|nav|main|article|style|script)\b|(async\s+)?def\s+\w+|class\s+\w+|(async\s+)?function\s+\w+|[.#a-zA-Z][^{;()]*\{\s*$)/i;
 const pyName = f => f.name.replace(/[\\/]/g, "_");
 function fileMap(task, limit = 3) {                 // search attachments and pass only short, relevant context to the model
@@ -3282,6 +3369,9 @@ function normalizeSearchQuery(raw, userText = "") {
 }
 // Several sources are searched at the same time. A source that is blocked or down is skipped; the others still answer.
 const WEB_TIMEOUT = 12000;
+// Reuse recent, non-time-sensitive search evidence so repeat questions do not
+// wait on the same provider requests and page reads again.
+const WEB_RESULT_CACHE = new Map();
 const TECHQ = /\b(code|error|exception|react|sql|function|api|bug|install|npm|git|regex|array|compile|server|bun|library|libraries|package|framework|repository|github|documentation|typescript|webgpu|websocket)\b/i;
 const stripTags = s => String(s || "").replace(/<[^>]*>/g, "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 const getJson = async url => { const r = await fetch(url, { signal: AbortSignal.timeout(WEB_TIMEOUT) }); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); };
@@ -4135,6 +4225,10 @@ async function collectReviewedWebResults(v, query, onActivity = () => {}) {
   const scopedSearch = /(?:^|\s)site:\S+/i.test(query || "");
   const site = scopedSearch ? "" : extractWebsite(v) || extractWebsite(query);
   let q = normalizeSearchQuery(query || webQuery(v) || v, v), active = [], failed = [], queries = [], allHits = [], seen = new Set(), adequate = false, page = 0, refined = false;
+  const cacheable = !site && !/\b(today|current|latest|live|now|right now|this week|this month|forecast|weather|price|stock|score|schedule|breaking)\b/i.test(v + " " + q);
+  const cacheKey = q.toLowerCase().replace(/\s+/g, " ").trim();
+  const cached = cacheable && WEB_RESULT_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.at < 180000) { onActivity("Using recent search results", ""); return { ...cached.result, cached: true }; }
   const requestText = v + " " + q;
   const quickListingLookup = !site && /\b(?:restaurant|cafe|café|takeaway|takeout|food delivery|uber eats|ubereats|doordash|deliveroo)\b/i.test(requestText);
   const quickEntityLookup = !site && /^\s*(?:what|who|where)\s+is\s+.{3,}/i.test(v || "");
@@ -4144,8 +4238,9 @@ async function collectReviewedWebResults(v, query, onActivity = () => {}) {
   // The cross-engine provider runs Google, Bing and DuckDuckGo concurrently.
   // For direct entity/listing questions, skip extra catalog and confirmation
   // passes, then read only the strongest matching result pages in parallel.
-  const directory = fastCrossEngineLookup
-    ? { text: "Concurrent cross-engine search for the exact subject.", scopes: [], initialScopes: [], fallbackScopes: [] }
+  const fastSearch = window.__envizionPrefs?.fastSearch !== false;
+  const directory = fastCrossEngineLookup || fastSearch
+    ? { text: "Fast multi-source search; expand only if the retrieved evidence is insufficient.", scopes: [], initialScopes: [], fallbackScopes: [] }
     : await searchCatalogFor(SUBJECT_CORRECTION.test(v) ? q : v, q);
   // Search every domain in the selected relevant category together, then read
   // multiple result pages before using a separate unrestricted search to verify.
@@ -4211,7 +4306,13 @@ async function collectReviewedWebResults(v, query, onActivity = () => {}) {
     }
     if (calendarLookup || stopFlag) { adequate = true; break; }
     if (allHits.length) {
-      const review = await reviewSearchEvidence(v, { q, hits: allHits.slice(-10) }, directory.text);
+      // The fast path avoids spending an extra local-model generation to label
+      // a result set that already has several query-matched pages. The answer
+      // still receives the retrieved evidence and linked sources.
+      const readyEvidence = allHits.length >= 2 || allHits.some(h => h.read && String(h.text || "").length >= 250);
+      const review = fastSearch && readyEvidence
+        ? { action: "ANSWER", query: "" }
+        : await reviewSearchEvidence(v, { q, hits: allHits.slice(-10) }, directory.text);
       adequate = review.action === "ANSWER";
       if (!adequate && batch === 0 && directory.fallbackScopes?.length && !stopFlag) {
         const sitemapScopes = directory.fallbackScopes.slice(0, 2);
@@ -4276,7 +4377,9 @@ async function collectReviewedWebResults(v, query, onActivity = () => {}) {
     }
   }
   const hits = relevantWebHits(allHits, q, site);
-  return { q, active, failed, confirmed, verificationRequired: !site && !calendarLookup && directory.scopes.length > 0, socialMetricLookup, hits: hits.length ? hits : allHits, queries: [...new Set(queries)] };
+  const result = { q, active, failed, confirmed, verificationRequired: !site && !calendarLookup && directory.scopes.length > 0, socialMetricLookup, hits: hits.length ? hits : allHits, queries: [...new Set(queries)] };
+  if (cacheable && result.hits.length) { WEB_RESULT_CACHE.set(cacheKey, { at: Date.now(), result }); if (WEB_RESULT_CACHE.size > 40) WEB_RESULT_CACHE.delete(WEB_RESULT_CACHE.keys().next().value); }
+  return result;
 }
 async function searchReply(v, box, qo, priorAnswer = "", allowRecheck = true) {
   const t = box.querySelector(".t");
@@ -4716,6 +4819,9 @@ async function route(v, modes = {}) {
 async function send() {
   const v = $("in").value.trim(); if (!v || busy || (!engine && !PHONE)) return;
   if (attaching) { status("still reading attachments…"); return; }
+  const undoCanvas = getC(target != null ? target : activeId);
+  const undoBefore = undoCanvas ? { id: undoCanvas.id, code: undoCanvas.code, complete: undoCanvas.complete } : null;
+  const canvasIdAtStart = nextId;
   $("in").value = ""; $("in").style.height = "26px";
   if (/^\/token\b/i.test(v)) {                              // /token ghp_...  saves a GitHub token in this browser;  /token clear  removes it
     const tk = v.replace(/^\/token\s*/i, "").trim(), box0 = addAssistant();
@@ -4730,11 +4836,13 @@ async function send() {
     box0.querySelector(".t").textContent = u && !/^clear$/i.test(u) ? "SearXNG instance saved: " + u + " (it must allow JSON output and browser requests)." : "SearXNG instance removed; the built-in list is used.";
     return;
   }
-  const modes = { search: pendingSearch, think: pendingThink };
+  const prefs = window.__envizionPrefs || {};
+  const modes = { search: (pendingSearch || prefs.autoSearch !== false) && prefs.allowWeb !== false, think: pendingThink };
   pendingSearch = pendingThink = false;
   activeThinkMode = modes.think;
   updateRequestModes();
   addUser(v);
+  window.dispatchEvent(new CustomEvent("env-task-start", { detail: { text: v, undoBefore } }));
   const editing = target != null ? getC(target) : null;
   target = null; updateChip();
   stopFlag = false; setBusy(true); stick.chat = stick.code = true;
@@ -4750,7 +4858,14 @@ async function send() {
     }
     if (stopFlag) box.querySelector(".t").textContent = "Stopped while the model was loading.";
     else {
+    window.__envConversationContext = "";
+    if (prefs.useMemory && window.CHATS?.findRelated) {
+      progressAction(box, "Searching your saved conversation library on this device");
+      const memories = await window.CHATS.findRelated(v, 4);
+      window.__envConversationContext = memories.map((m,i) => "Memory " + (i+1) + " · " + m.title + "\nEarlier question: " + m.question + "\nEarlier answer: " + m.answer + (m.file ? "\nFile: " + m.file + "\nRelevant excerpt: " + m.excerpt : "")).join("\n\n").slice(0, 7000);
+    }
     const it = await route(v, modes);
+    if (it && prefs.useFiles === false) it.useFiles = false;
     const canvasTarget = it?.newCanvas ? null : editing || (it?.intent === "CODE" && it.canvasId ? getC(it.canvasId) : null);
     // Think more runs once on the main generation. Avoid a separate planning
     // generation before code output, which added another full model pass.
@@ -4764,7 +4879,8 @@ async function send() {
         spin(box.querySelector(".t"), ({ PYTHON: "Planning the calculation…", PYODIDE: "Reading the attached files…", CODE: "Planning the code…", SEARCH: "Searching the web…" })[it.intent] || "Working…");
       }
       if (it?.intent === "PYTHON") await calcAgent(v, box, it.research ? it.query : "");
-      else if (it?.intent === "PYODIDE" && pyOn) await pyAgent(v, box, it.research ? it.query : "");
+      else if (it?.intent === "PYODIDE" && pyOn && prefs.useFiles !== false) await pyAgent(v, box, it.research ? it.query : "");
+      else if (it?.intent === "PYODIDE" && prefs.useFiles === false) await chatReply(v, box, false, "File access is turned off in Workspace controls, so no attachment contents were read. The user can enable file access or ask a question that does not need the file.", false);
       else if (it?.intent === "CODE") {
         if (wantsInlineCode(v)) await chatReply(v, box, true, "", !!it.useFiles);
         else await generate(v, canvasTarget, box, it.research ? it.query : "", !!it.useFiles, it.artifactContext || "", taskPlan);
@@ -4774,11 +4890,15 @@ async function send() {
       } else await chatReply(v, box, false, "", !!it?.useFiles);
     }
     }
-  } catch (e) { const t = box.querySelector(".t"); t.className = "t e"; t.textContent = "Error: " + e.message; }
+  } catch (e) { const t = box.querySelector(".t"); t.className = "t e"; t.textContent = "Error: " + e.message; window.__envTaskError = e.message; }
   activeThinkMode = false;
   finishProgress(box); liveBox = null;
   box.querySelector(".acts").style.display = "flex";
   if (window.CHATS) { const cid = box.querySelector(".card")?.dataset.cid, c = cid && getC(+cid); CHATS.end(box, c ? { lang: c.lang, name: c.name, code: c.code } : null); }
+  const changedCanvas = undoBefore && getC(undoBefore.id);
+  const undoAfter = changedCanvas && changedCanvas.code !== undoBefore.code ? undoBefore : nextId > canvasIdAtStart ? { removeId: canvasIdAtStart } : null;
+  window.dispatchEvent(new CustomEvent("env-task-end", { detail: { text: v, answer: box.querySelector(".t")?.textContent || "", error: window.__envTaskError || "", undo: undoAfter, sources: [...box.querySelectorAll(".srcs a")].map(a => ({ title: a.textContent, url: a.href })), artifact: box.querySelector(".card")?.dataset.cid || "" } }));
+  window.__envTaskError = "";
   status("✔ ready");
   setBusy(false); $("in").focus();
 }
@@ -4793,6 +4913,23 @@ window.__chat = {
     b.querySelector(".acts").style.display = "flex"; return b;
   }
 };
+window.__envizionUndoCanvas = snap => {
+  if (snap && snap.removeId) {
+    const c = getC(snap.removeId); if (!c) return false;
+    document.querySelectorAll('.card[data-cid="' + c.id + '"]').forEach(x => x.remove());
+    const at = canvases.findIndex(x => x.id === c.id); if (at >= 0) canvases.splice(at, 1);
+    if (activeId === c.id) activeId = canvases.at(-1)?.id ?? null;
+    if (target === c.id) target = null;
+    renderTabs(); renderCode(); updateChip(); if (!canvases.length) $("right").style.display = "none"; else activate(activeId);
+    return true;
+  }
+  const c = snap && getC(snap.id); if (!c) return false;
+  c.code = snap.code; c.complete = snap.complete; renderCode(); updateCard(c); renderTabs(); activate(c.id); return true;
+};
+window.__envizionExportCanvas = () => {
+  const c = getC(activeId); if (!c) return null;
+  return { name: c.name || fileName(c.lang), language: c.lang || "text", code: c.code || "" };
+};
 function updateRequestModes() {
   [["searchmode", pendingSearch], ["thinkmode", pendingThink]].forEach(([id, on]) => {
     const b = $(id); if (!b) return;
@@ -4806,6 +4943,92 @@ $("thinkmode").onclick = () => { pendingThink = !pendingThink; updateRequestMode
 $("go").onclick = () => { if (busy) { stopFlag = true; engine?.interruptGenerate(); if (PY.pending.size) PY.cancel("Stopped"); if (CALC.pending.size) CALC.cancel("Stopped"); } else send(); };
 $("in").oninput = () => { const i = $("in"); i.style.height = "26px"; i.style.height = Math.min(i.scrollHeight, 160) + "px"; };
 $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+</script>
+<script>
+(() => {
+  const KEY = "envizion.workspace.v1";
+  const blank = () => ({ tasks: [], projects: [{ id: "home", name: "My workspace", notes: "" }], activeProject: "home", skills: [], prefs: { learning: false, useFiles: true, allowWeb: true, autoSearch: true, fastSearch: true, useMemory: false, audioModel: "onnx-community/whisper-tiny.en", largeType: false } });
+  const read = () => { try { return { ...blank(), ...(JSON.parse(localStorage.getItem(KEY) || "{}")), prefs: { ...blank().prefs, ...(JSON.parse(localStorage.getItem(KEY) || "{}").prefs || {}) } }; } catch (_) { return blank(); } };
+  let data = read(), currentTask = null, lastUndo = null;
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (_) {} syncContext(); };
+  const esc = s => String(s || "").replace(/[&<>\"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;" }[c]));
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const btn = (label, action, cls="") => `<button type="button" class="env-action ${cls}" data-do="${action}">${label}</button>`;
+  const header = document.querySelector("#left .top .sp");
+  const openBtn = document.createElement("button"); openBtn.id = "env-workspace-btn"; openBtn.type = "button"; openBtn.textContent = "✦ Workspace"; header.parentNode.insertBefore(openBtn, header);
+  const mic = document.createElement("button"); mic.id = "env-voice-btn"; mic.type = "button"; mic.title = "Dictate with your browser's speech recognition"; mic.setAttribute("aria-label", "Start voice dictation"); mic.textContent = "🎙"; document.getElementById("attach").after(mic);
+  const panel = document.createElement("aside"); panel.id = "env-workspace"; panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false"); panel.setAttribute("aria-label", "AI workspace"); document.body.append(panel);
+  const prompt = document.getElementById("in");
+  function syncContext() {
+    window.__envizionPrefs = data.prefs;
+    window.__envAudioModel = data.prefs.audioModel || "onnx-community/whisper-tiny.en";
+    const p = data.projects.find(x => x.id === data.activeProject);
+    window.__envPromptContext = p && p.notes ? `Project: ${p.name}\n${p.notes}` : "";
+    document.body.classList.toggle("env-large-type", !!data.prefs.largeType);
+    const web = document.getElementById("searchmode"); if (web) { web.disabled = data.prefs.allowWeb === false; web.title = web.disabled ? "Web search is disabled in Workspace controls" : "Allow web lookup for this message when it would help"; }
+  }
+  function render() {
+    syncContext();
+    const tab = panel.dataset.tab || "tasks";
+    const tasks = data.tasks.slice().reverse();
+    const projects = data.projects.map(p => `<option value="${esc(p.id)}" ${p.id === data.activeProject ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    panel.innerHTML = `<button class="env-action env-close" data-do="close" aria-label="Close workspace">Close</button><h2>AI workspace</h2><p>Fast local chat, supported tools, saved project context and task history.</p>
+      <nav aria-label="Workspace sections">${[["tasks","Tasks"],["projects","Projects"],["knowledge","Knowledge"],["skills","Skills"],["explore","Scenario lab"],["controls","Controls"]].map(([id,n])=>`<button data-tab="${id}" class="${tab===id?"on":""}">${n}</button>`).join("")}</nav>
+      <section class="env-section ${tab==="tasks"?"on":""}" data-section="tasks"><h3>Task inbox</h3><p class="env-muted">Requests run through the current local model and available tools. Search is parallel across providers where supported; answer speed still depends on the browser, network and model.</p>${btn("🔊 Read latest answer","speak")}${btn("↶ Undo last canvas edit","undo")}${tasks.length ? tasks.map(t=>`<article class="env-item"><strong>${esc(t.text)}</strong><div class="env-muted"><span class="env-task-status ${t.error?"failed":""}">${esc(t.status)}</span> · ${esc(new Date(t.at).toLocaleString())} · ${t.sources.length} source links</div>${t.answer?`<div class="env-muted">${esc(t.answer.slice(0,240))}</div>`:""}${t.sources.length?`<div class="env-links">${t.sources.map(s=>`<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>`).join("")}</div>`:""}${btn("Review this answer","review","")}</article>`).join(""):`<div class="env-item env-muted">Your completed requests will appear here.</div>`}</section>
+      <section class="env-section ${tab==="projects"?"on":""}" data-section="projects"><h3>Project dashboard</h3><label for="env-project-select">Active project</label><select id="env-project-select">${projects}</select><label for="env-project-name">Project name</label><input id="env-project-name" type="text" placeholder="e.g. Science fair project"><label for="env-project-notes">Project notes and decisions</label><textarea id="env-project-notes" placeholder="Context to remember for this project"></textarea>${btn("Save project notes","save-project","env-primary")}${btn("＋ New project","new-project")}${btn("Delete active project","delete-project")}</section>
+      <section class="env-section ${tab==="knowledge"?"on":""}" data-section="knowledge"><h3>Personal knowledge library</h3><p class="env-muted">Search saved chats and extracted text from their uploaded files on this device.</p><label for="env-memory-query">Search your saved conversations</label><input id="env-memory-query" type="text" placeholder="A topic, question or phrase">${btn("Search my library","search-memory","env-primary")}<div id="env-memory-results" aria-live="polite"></div></section>
+      <section class="env-section ${tab==="skills"?"on":""}" data-section="skills"><h3>Reusable skills</h3><label for="env-skill-name">Skill name</label><input id="env-skill-name" type="text" placeholder="e.g. Turn notes into a revision guide"><label for="env-skill-prompt">Instructions to reuse</label><textarea id="env-skill-prompt" placeholder="Describe the steps or format you want repeated"></textarea>${btn("Save skill","save-skill","env-primary")}${data.skills.length?data.skills.map(s=>`<article class="env-item"><strong>${esc(s.name)}</strong><div class="env-muted">${esc(s.prompt)}</div>${btn("Run skill","run-skill")}${btn("Delete","delete-skill")}</article>`).join(""):`<div class="env-muted">Skills stay in this browser.</div>`}</section>
+      <section class="env-section ${tab==="explore"?"on":""}" data-section="explore"><h3>Scenario lab</h3><p class="env-muted">Build a clear what-if question with assumptions and outcomes to examine. The local model gives a reasoned exploration, not a guaranteed forecast.</p><label for="env-scenario">Scenario and assumptions</label><textarea id="env-scenario" placeholder="What situation should be explored? What assumptions should stay fixed?"></textarea><label for="env-outcomes">Compare these outcomes</label><input id="env-outcomes" type="text" placeholder="e.g. cost, time, risks, likely trade-offs">${btn("Explore scenario in chat","run-scenario","env-primary")}</section>
+      <section class="env-section ${tab==="controls"?"on":""}" data-section="controls"><h3>Speed, access and accessibility</h3><label><input id="env-fast" type="checkbox" ${data.prefs.fastSearch?"checked":""}> Fast search: parallel multi-source lookup; expand only if evidence is weak</label><label><input id="env-auto-search" type="checkbox" ${data.prefs.autoSearch?"checked":""}> Let AI search when it needs fresh or broader sources</label><label><input id="env-memory" type="checkbox" ${data.prefs.useMemory?"checked":""}> Let answers use relevant saved chats (local scan may take longer)</label><label><input id="env-learning" type="checkbox" ${data.prefs.learning?"checked":""}> Learning mode: explain ideas and add practice when useful</label><label><input id="env-files" type="checkbox" ${data.prefs.useFiles?"checked":""}> Allow uploaded and project files in answers</label><label><input id="env-web" type="checkbox" ${data.prefs.allowWeb?"checked":""}> Allow internet search at all</label><label for="env-audio-model">Downloaded speech model</label><select id="env-audio-model"><option value="onnx-community/whisper-tiny.en" ${data.prefs.audioModel==="onnx-community/whisper-tiny.en"?"selected":""}>Whisper tiny · English</option><option value="onnx-community/whisper-tiny" ${data.prefs.audioModel==="onnx-community/whisper-tiny"?"selected":""}>Whisper tiny · multilingual</option></select><label><input id="env-large" type="checkbox" ${data.prefs.largeType?"checked":""}> Larger chat text</label><p class="env-muted">Workspace notes, tasks and skills are saved in this browser. Speech models download from Hugging Face and cache in browser storage. If internet search is enabled, the search query is sent to search providers. The built-in 0.8B model has limited stored knowledge; files and search add evidence, but cannot make it know everything.</p>${btn("Download active canvas","export-canvas")}${btn("Export workspace data","export-data")}${btn("Clear workspace data","clear-data")}</section>`;
+    const project = data.projects.find(p => p.id === data.activeProject);
+    if (project) { panel.querySelector("#env-project-name").value = project.name; panel.querySelector("#env-project-notes").value = project.notes || ""; }
+    if (lastUndo) panel.querySelector('[data-do="undo"]').disabled = false; else panel.querySelector('[data-do="undo"]').disabled = true;
+  }
+  openBtn.onclick = () => { panel.classList.toggle("open"); render(); };
+  panel.addEventListener("click", e => {
+    const tab = e.target.closest("[data-tab]"); if (tab) { panel.dataset.tab = tab.dataset.tab; render(); return; }
+    const b = e.target.closest("[data-do]"); if (!b) return; const action = b.dataset.do;
+    if (action === "close") panel.classList.remove("open");
+    if (action === "speak") { const a = [...document.querySelectorAll("#log .a .t")].reverse().find(x=>x.textContent.trim()); if (!a || !window.speechSynthesis) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(a.textContent.slice(0,6000))); }
+    if (action === "search-memory") {
+      const q=panel.querySelector("#env-memory-query").value.trim(), box=panel.querySelector("#env-memory-results");
+      if(!q){box.textContent="Enter a topic or question to search.";return;}
+      box.textContent="Searching saved chats and their file text on this device…";
+      window.CHATS?.findRelated(q,8).then(rows=>{if(!panel.isConnected||!panel.classList.contains("open"))return;const out=panel.querySelector("#env-memory-results");if(!out)return;out.innerHTML=rows.length?rows.map(r=>'<article class="env-item" data-chat-id="'+esc(r.chat_id)+'"><strong>'+esc(r.title)+'</strong><div class="env-muted">Earlier question: '+esc(r.question)+'</div>'+(r.file?'<div class="env-muted">File: '+esc(r.file)+'</div><div>'+esc(r.excerpt)+'</div>':'<div>'+esc(r.answer.slice(0,400))+'</div>')+btn("Open chat","open-memory")+'</article>').join(""):"No related saved conversations found.";}).catch(()=>{const out=panel.querySelector("#env-memory-results");if(out)out.textContent="Could not search saved chats.";});
+    }
+    if (action === "open-memory") { const id=b.closest("[data-chat-id]")?.dataset.chatId;if(id)window.CHATS?.open(id);panel.classList.remove("open"); }
+    if (action === "undo" && lastUndo && window.__envizionUndoCanvas?.(lastUndo)) { lastUndo = null; render(); }
+    if (action === "save-project") { const p=data.projects.find(x=>x.id===data.activeProject); if(p){p.name=panel.querySelector("#env-project-name").value.trim()||"My workspace";p.notes=panel.querySelector("#env-project-notes").value.trim();save();render();} }
+    if (action === "new-project") { const p={id:uid(),name:"New project",notes:""};data.projects.push(p);data.activeProject=p.id;save();render(); }
+    if (action === "delete-project") { if(data.projects.length<2){alert("Keep at least one project in your workspace.");return;}data.projects=data.projects.filter(p=>p.id!==data.activeProject);data.activeProject=data.projects[0].id;save();render(); }
+    if (action === "save-skill") { const name=panel.querySelector("#env-skill-name").value.trim(), text=panel.querySelector("#env-skill-prompt").value.trim();if(!name||!text){alert("Add a name and instructions first.");return;}data.skills.push({id:uid(),name,prompt:text});save();render(); }
+    if (action === "run-skill" || action === "delete-skill") { const item=b.closest(".env-item"), name=item?.querySelector("strong")?.textContent, skill=data.skills.find(s=>s.name===name);if(!skill)return;if(action==="delete-skill"){data.skills=data.skills.filter(s=>s.id!==skill.id);save();render();}else{prompt.value=`Use this saved workflow: ${skill.prompt}\n\nMy task: `;prompt.focus();panel.classList.remove("open");} }
+    if (action === "run-scenario") { const scenario=panel.querySelector("#env-scenario").value.trim(), outcomes=panel.querySelector("#env-outcomes").value.trim();if(!scenario){alert("Describe the scenario first.");return;}prompt.value=`Explore this hypothetical scenario. State assumptions, compare possible outcomes and trade-offs, identify uncertainties, and do not present estimates as facts.\n\nScenario: ${scenario}\n\nCompare: ${outcomes||"benefits, risks, cost and time"}`;prompt.focus();panel.classList.remove("open"); }
+    if (action === "review") { const task=data.tasks.find(t=>t.text===b.closest(".env-item")?.querySelector("strong")?.textContent);if(task){prompt.value=`Review your previous answer for factual gaps, unsupported claims, calculation errors, and missing caveats. Explain any corrections clearly. Previous request: ${task.text}\nPrevious answer: ${task.answer}`;prompt.focus();panel.classList.remove("open");} }
+    if (action === "export-canvas") { const c=window.__envizionExportCanvas?.();if(!c){alert("Create or open a canvas first.");return;}download(c.name||"canvas.txt",c.code,"text/plain"); }
+    if (action === "export-data") download("envizion-workspace.json",JSON.stringify(data,null,2),"application/json");
+    if (action === "clear-data") { if(confirm("Delete saved projects, skills, and task history from this browser? Saved chats are managed separately in Chats.")){data=blank();lastUndo=null;save();render();} }
+  });
+  panel.addEventListener("change", e => {
+    if(e.target.id==="env-project-select"){data.activeProject=e.target.value;save();render();}
+    if(e.target.id==="env-learning"){data.prefs.learning=e.target.checked;save();}
+    if(e.target.id==="env-auto-search"){data.prefs.autoSearch=e.target.checked;save();}
+    if(e.target.id==="env-memory"){data.prefs.useMemory=e.target.checked;save();}
+    if(e.target.id==="env-audio-model"){data.prefs.audioModel=e.target.value;save();}
+    if(e.target.id==="env-fast"){data.prefs.fastSearch=e.target.checked;save();}
+    if(e.target.id==="env-files"){data.prefs.useFiles=e.target.checked;save();}
+    if(e.target.id==="env-web"){data.prefs.allowWeb=e.target.checked;save();}
+    if(e.target.id==="env-large"){data.prefs.largeType=e.target.checked;save();}
+  });
+  document.addEventListener("keydown",e=>{if(e.key==="Escape")panel.classList.remove("open");});
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  mic.disabled=!SR;mic.title=SR?"Dictate into the chat using your browser's speech recognition":"Voice dictation is not supported in this browser";
+  mic.onclick=()=>{if(!SR)return;const rec=new SR(),base=prompt.value;rec.lang=navigator.language||"en-US";rec.interimResults=true;rec.onresult=e=>{let t="";for(let i=0;i<e.results.length;i++)t+=e.results[i][0].transcript;prompt.value=(base?base+" ":"")+t;prompt.dispatchEvent(new Event("input"));};rec.onerror=e=>{mic.textContent="🎙";mic.title="Dictation failed: "+e.error;};rec.onend=()=>mic.textContent="🎙";mic.textContent="Listening…";rec.start();};
+  function download(name,text,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);}
+  window.addEventListener("env-task-start",e=>{window.__envTaskError="";currentTask={id:uid(),text:e.detail.text,at:Date.now(),status:"Working",answer:"",sources:[],error:""};data.tasks.push(currentTask);data.tasks=data.tasks.slice(-100);lastUndo=null;save();if(panel.classList.contains("open"))render();});
+  window.addEventListener("env-task-end",e=>{if(!currentTask)return;Object.assign(currentTask,{status:e.detail.error?"Needs attention":/^Stopped\b/i.test(e.detail.answer||"")?"Stopped":"Completed",answer:e.detail.answer||"",sources:e.detail.sources||[],error:e.detail.error||""});if(e.detail.undo)lastUndo=e.detail.undo;save();currentTask=null;if(panel.classList.contains("open"))render();});
+  syncContext();
+})();
 </script>
 <script type="module">
 import * as THREE from
