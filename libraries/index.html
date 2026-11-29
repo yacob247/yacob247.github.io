@@ -2063,10 +2063,24 @@ async function videoStoryboard(file, label) {
   try {
     await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error("video metadata timed out")),12000);video.addEventListener("loadeddata",()=>{clearTimeout(timer);resolve();},{once:true});video.addEventListener("error",()=>{clearTimeout(timer);reject(new Error("browser could not decode this video"));},{once:true});});
     const duration=Number.isFinite(video.duration)?video.duration:0;if(!duration)throw new Error("video duration is unavailable");
-    const stamps=[.08,.36,.64,.92].map(p=>Math.max(0,Math.min(duration-.02,duration*p))),tileW=480,tileH=300,canvas=document.createElement("canvas");canvas.width=tileW*2;canvas.height=tileH*2;
+    // Spread up to 16 frames across the complete timeline; this is much broader
+    // coverage than the previous four-frame preview while keeping one model image.
+    const count=Math.min(16,Math.max(4,Math.ceil(duration/8))),stamps=Array.from({length:count},(_,i)=>Math.max(0,Math.min(duration-.02,duration*(i+.5)/count))),cols=4,tileW=320,tileH=220,canvas=document.createElement("canvas");canvas.width=tileW*cols;canvas.height=tileH*Math.ceil(count/cols);
     const ctx=canvas.getContext("2d");ctx.fillStyle="#111";ctx.fillRect(0,0,canvas.width,canvas.height);
-    for(let i=0;i<stamps.length;i++){const at=stamps[i];tprog("🎞 Sampling video frame "+(i+1)+"/"+stamps.length+" · "+label);await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error("seeking video frames took too long")),7000);video.addEventListener("seeked",()=>{clearTimeout(timer);resolve();},{once:true});video.currentTime=at;});const x=(i%2)*tileW,y=Math.floor(i/2)*tileH;ctx.drawImage(video,x,y,tileW,tileH-28);ctx.fillStyle="#111";ctx.fillRect(x,y+tileH-28,tileW,28);ctx.fillStyle="#fff";ctx.font="14px system-ui";ctx.fillText("Frame "+(i+1)+" · "+at.toFixed(1)+"s",x+10,y+tileH-9);}
-    const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",.82));if(!blob)throw new Error("could not create a video storyboard");return {blob,duration,sampleTimes:stamps};
+    for(let i=0;i<stamps.length;i++){const at=stamps[i];tprog("🎞 Sampling video frame "+(i+1)+"/"+stamps.length+" · "+label);await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error("seeking video frames took too long")),7000);video.addEventListener("seeked",()=>{clearTimeout(timer);resolve();},{once:true});video.currentTime=at;});const x=(i%cols)*tileW,y=Math.floor(i/cols)*tileH;ctx.drawImage(video,x,y,tileW,tileH-26);ctx.fillStyle="#111";ctx.fillRect(x,y+tileH-26,tileW,26);ctx.fillStyle="#fff";ctx.font="12px system-ui";ctx.fillText(at.toFixed(1)+"s",x+8,y+tileH-8);}
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",.86));if(!blob)throw new Error("could not create a video storyboard");
+    let audioBlob=null,audioError="";
+    try {
+      if(window.__envizionPrefs?.audioAutoTranscribe===false)throw new Error("Automatic audio transcription is turned off in Workspace settings.");
+      if(window.__envizionPrefs?.useFiles===false)throw new Error("File use is turned off in Workspace settings.");
+      const capture=video.captureStream||video.mozCaptureStream;if(!capture||!window.MediaRecorder)throw new Error("This browser cannot capture the video's audio track.");
+      await new Promise((resolve,reject)=>{if(video.currentTime===0)return resolve();video.addEventListener("seeked",resolve,{once:true});video.currentTime=0;setTimeout(()=>reject(new Error("Could not restart video for audio transcription.")),5000);});
+      const captured=capture.call(video),audioTracks=captured.getAudioTracks();if(!audioTracks.length)throw new Error("The video has no readable audio track.");
+      const audioStream=new MediaStream(audioTracks),mime=MediaRecorder.isTypeSupported("audio/webm;codecs=opus")?"audio/webm;codecs=opus":"",recorder=mime?new MediaRecorder(audioStream,{mimeType:mime}):new MediaRecorder(audioStream),chunks=[],recordingMime=recorder.mimeType||mime||"audio/webm";
+      audioBlob=await new Promise((resolve,reject)=>{let timer=setTimeout(()=>{try{recorder.stop();}catch(_){}reject(new Error("Audio capture timed out."));},Math.min(900000,Math.max(20000,duration*1000/1.5+15000)));recorder.ondataavailable=e=>{if(e.data?.size)chunks.push(e.data);};recorder.onerror=()=>{clearTimeout(timer);reject(new Error("Video audio capture failed."));};recorder.onstop=()=>{clearTimeout(timer);resolve(new Blob(chunks,{type:recordingMime}));};video.onended=()=>{if(recorder.state!=="inactive")recorder.stop();};video.playbackRate=1.5;recorder.start(1000);video.play().catch(reject);});
+      captured.getTracks().forEach(t=>t.stop());if(!audioBlob.size)throw new Error("No audio data was captured.");
+    } catch(e) { audioBlob=null;audioError=e.message||"Audio transcription is unavailable for this video."; }
+    return {blob,duration,sampleTimes:stamps,audioBlob,audioError};
   } finally { URL.revokeObjectURL(url);video.removeAttribute("src");video.load(); }
 }
 async function ocr(src, label) {
@@ -2131,7 +2145,7 @@ async function transcribeAudio(file, alreadyBusy = false) {
     file.extractedText = text; file.text = text;
     file.extractionMethod = "transformers_js_local_" + (window.__envAudioModel || "whisper-tiny").split("/").pop();
     file.extractionComplete = true;
-    addToChat(file); updateTemp();
+    if (!file.skipAddToChat) addToChat(file); updateTemp();
   } finally {
     if (url) URL.revokeObjectURL(url);
     if (locked) setBusy(false);
@@ -2147,6 +2161,19 @@ window.__envTranscribePendingAudio = async () => {
   }
   updateTemp();
 };
+async function proofreadTranscript(raw, box) {
+  if (!engine) {
+    status("loading the local language model for transcript correction…");
+    await loadLocalModel();
+  }
+  const words = (String(raw).match(/\S+/g) || []).length;
+  const task = "Correct likely speech-recognition spelling mistakes in this transcript. Return only the corrected transcript. Preserve the speaker's wording, order, meaning, and language. Correct names and technical terms only when the surrounding context makes the intended word clear. Fix spelling and punctuation; do not summarize, paraphrase, add information, or silently omit unclear phrases. If a word is uncertain, leave it as transcribed.\n\nRAW TRANSCRIPT:\n" + raw;
+  const result = await stream(task, chunk => {
+    const visible = privateText(chunk || "").trim();
+    if (visible) box.querySelector(".t").textContent = visible;
+  }, { system:"You are a fast transcript proofreader. Output only a spelling-corrected transcript. Never summarize, rewrite for style, invent speech, or add commentary. Preserve all spoken content and the speaker's original language.", history:[], maxTok:Math.min(6000,Math.max(300,Math.ceil(words*1.8+100))), noImg:true, temperature:0 });
+  return privateText(result.out || "").trim().replace(/^```[^\n]*\n|```$/gm, "") || raw;
+}
 async function addFiles(list) {
   const files = [...list]; if (!files.length || attaching) return;
   attaching = true; $("go").disabled = true;
@@ -2155,10 +2182,10 @@ async function addFiles(list) {
     const name = file.name || ("pasted-image." + ((file.type || "image/png").split("/")[1] || "png"));
     const ext = (name.includes(".") ? name.split(".").pop() : "").toLowerCase();
     try {
-      let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text", videoSampleTimes = null;
+      let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text", videoSampleTimes = null, videoAudioBlob = null, videoAudioError = "";
       if ((file.type || "").startsWith("video/") || VIDEO_EXT.has(ext)) {
-        const sheet = await videoStoryboard(file, name); videoSampleTimes = sheet.sampleTimes; imgUrl = URL.createObjectURL(sheet.blob); kind = "image";
-        text = "Video storyboard for " + name + " (" + Math.round(sheet.duration) + " seconds). Four frames were sampled at " + videoSampleTimes.map(x => x.toFixed(1) + "s").join(", ") + ". Audio and events between sampled frames were not analyzed.";
+        const sheet = await videoStoryboard(file, name); videoSampleTimes = sheet.sampleTimes; videoAudioBlob = sheet.audioBlob; videoAudioError = sheet.audioError || ""; imgUrl = URL.createObjectURL(sheet.blob); kind = "image";
+        text = "Video timeline overview for " + name + " (" + Math.round(sheet.duration) + " seconds). " + videoSampleTimes.length + " frames distributed across the complete clip were sampled at " + videoSampleTimes.map(x => x.toFixed(1) + "s").join(", ") + ". Use the attached timeline image to describe visible content and sequence. " + (videoAudioBlob ? "The video's audio track will be transcribed with the local Whisper model." : "Video audio transcript unavailable: " + (videoAudioError || "no audio track was captured."));
         extractedText = text; extractionMethod = "sampled_video_storyboard";
       } else if ((file.type || "").startsWith("audio/") || AUDIO_EXT.has(ext)) {
       kind="audio";text="Audio file "+name+". No transcript is available yet.";extractionMethod="not_transcribed";
@@ -2185,6 +2212,17 @@ async function addFiles(list) {
       tempFiles = tempFiles.filter(f => f.path !== name);
       const addedFile = { path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted, videoSampleTimes };
       tempFiles.push(addedFile);
+      if (videoAudioBlob && window.__envizionPrefs?.useFiles !== false) {
+        tprog("Transcribing video speech locally · " + name);
+        const speech={name:name+" audio.webm",ext:"webm",blob:videoAudioBlob,text:"",extractedText:"",kind:"audio",skipAddToChat:true};
+        try {
+          await transcribeAudio(speech,true);
+          addedFile.videoTranscript=speech.extractedText;
+          addedFile.extractedText += "\n\nSpoken words transcribed from the video's audio track:\n" + speech.extractedText;
+          addedFile.text=addedFile.extractedText;
+          PY.mount(name+".audio-transcript.txt",new Blob([speech.extractedText],{type:"text/plain;charset=utf-8"}));
+        } catch(e) { addedFile.videoAudioError=e.message||"Video speech transcription failed.";addedFile.text += "\nAudio transcription error: "+addedFile.videoAudioError;addedFile.extractedText=addedFile.text; }
+      }
       PY.mount(name, file);                               // also available to Python at /mnt/data/<name>
       if (extractedText && kind !== "text") PY.mount(name + ".extracted.txt", new Blob([extractedText], { type: "text/plain;charset=utf-8" }));
       if (kind === "audio" && window.__envizionPrefs?.audioAutoTranscribe !== false && window.__envizionPrefs?.useFiles !== false) {
@@ -2637,7 +2675,7 @@ async function chatReply(v, box, inlineCode = false, fallbackContext = "", inclu
       if (limited.capped && !hitCanvasCap) { hitCanvasCap = true; try { engine.interruptGenerate(); } catch (_) {} }
     } else spin(t, "Thinking…");
     scrollDown();
-  }, { system: inlineCode ? SYSTEM + " The user explicitly asked to see code in chat. Return the complete requested code in one fenced code block, without creating a canvas." : att && hasDocuments ? CHAT_SYSTEM + " The relevant attached file text is supplied in the message; use it when it helps answer the current request. If it is an audio transcript, treat it as the recognized words from the user's recording; do not replace it with a vague summary or claim there was no dialogue. If asked for the transcript, reproduce the supplied transcript verbatim." : CHAT_SYSTEM + (fallbackContext ? (extractWebsite(v) ? " The user asked about a specific website, but the lookup could not retrieve readable page content. Do not guess, invent, or describe typical site features from its name or URL. Briefly say the page could not be read and ask the user to retry or paste its text. Reply in the language of the latest user message." : " The prior web lookup found no useful results. Answer from your own knowledge when reasonably confident; do not repeat the search failure as the answer. If unsure, say what you are uncertain about.") : lookupHint()), history: historyFor(v), useFiles: includeContext, temperature: 0.25 });
+  }, { system: inlineCode ? SYSTEM + " The user explicitly asked to see code in chat. Return the complete requested code in one fenced code block, without creating a canvas." : att && hasDocuments ? CHAT_SYSTEM + " The relevant attached file text is supplied in the message; use it when it helps answer the current request. If it is an audio transcript, treat it as the recognized words from the user's recording, correct only clear speech-recognition spelling errors using context, and preserve the speaker's wording. Never replace it with a vague summary or claim there was no dialogue. If asked for the transcript, return the corrected transcript only; do not add commentary." : CHAT_SYSTEM + (fallbackContext ? (extractWebsite(v) ? " The user asked about a specific website, but the lookup could not retrieve readable page content. Do not guess, invent, or describe typical site features from its name or URL. Briefly say the page could not be read and ask the user to retry or paste its text. Reply in the language of the latest user message." : " The prior web lookup found no useful results. Answer from your own knowledge when reasonably confident; do not repeat the search failure as the answer. If unsure, say what you are uncertain about.") : lookupHint()), history: historyFor(v), useFiles: includeContext, temperature: 0.25 });
   const lk = !ctgt && !inlineCode && !fallbackContext ? /(?:^|\n)\s*LOOKUP\s*:\s*(.+)/i.exec(privateText(res.out)) : null;
   if (lk && !(globalThis.turnSearch || {}).blocked && !(globalThis.turnSearch || {}).self && !stopFlag) { await searchReply(v, box, normalizeSearchQuery(lk[1], v), "", false); return; }
   if (ctgt) {
@@ -4890,11 +4928,19 @@ async function send() {
     if (stopFlag) box.querySelector(".t").textContent = "Stopped while the model was loading.";
     else {
     if (wantsTranscript) {
-      progressAction(box, "Transcribing the attached audio", audioFile.name, "Running the selected Whisper model in this browser. The audio file is not uploaded for transcription.");
+      progressAction(box, "Preparing the transcript", audioFile.name, "Whisper runs locally from your R2 model files, then the local language model fixes clear recognition spelling mistakes without rewriting the speaker's words.");
       spin(box.querySelector(".t"), "Transcribing the attached audio locally…");
       if (!audioFile.extractedText) await transcribeAudio(audioFile, true);
+      const raw = audioFile.extractedText || "";
+      progressAction(box, "Correcting likely recognition spelling mistakes", audioFile.name, "Checking names and technical terms against the transcript context.");
+      spin(box.querySelector(".t"), "Checking transcript spelling…");
+      const transcript = raw ? await proofreadTranscript(raw, box) : "No speech was detected in the audio.";
+      audioFile.rawTranscript = raw;
+      audioFile.extractedText = audioFile.text = transcript;
+      audioFile.extractionMethod = (audioFile.extractionMethod || "whisper") + "_proofread";
+      const storedAudio = tempFiles.find(f => f.path === audioFile.path);
+      if (storedAudio) { storedAudio.rawTranscript = raw; storedAudio.extractedText = storedAudio.text = transcript; storedAudio.extractionMethod = audioFile.extractionMethod; addToChat(storedAudio); }
       if (window.CHATS) window.CHATS.begin(v, tempFiles.slice(), editing ? editing.code : "");
-      const transcript = audioFile.extractedText || "No speech was detected in the audio.";
       box.querySelector(".t").textContent = transcript;
     } else {
     window.__envConversationContext = "";
@@ -4988,7 +5034,7 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
 <script>
 (() => {
   const KEY = "envizion.workspace.v1";
-  const blank = () => ({ tasks: [], projects: [{ id: "home", name: "My workspace", notes: "" }], activeProject: "home", skills: [], prefs: { learning: false, useFiles: true, allowWeb: true, autoSearch: true, fastSearch: true, useMemory: false, audioModel: "whisper-tiny", audioAutoTranscribe: true, audioLanguage: "auto", largeType: false } });
+  const blank = () => ({ tasks: [], projects: [{ id: "home", name: "My workspace", notes: "" }], activeProject: "home", skills: [], prefs: { learning: false, useFiles: true, allowWeb: true, autoSearch: true, fastSearch: true, useMemory: false, audioModel: "whisper-tiny", audioAutoTranscribe: true, audioLanguage: "auto", speechLanguage: "", speechRate: 1, largeType: false } });
   const read = () => { try { return { ...blank(), ...(JSON.parse(localStorage.getItem(KEY) || "{}")), prefs: { ...blank().prefs, ...(JSON.parse(localStorage.getItem(KEY) || "{}").prefs || {}) } }; } catch (_) { return blank(); } };
   let data = read(), currentTask = null, lastUndo = null;
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (_) {} syncContext(); };
@@ -5023,7 +5069,9 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
       <section class="env-section ${tab==="knowledge"?"on":""}" data-section="knowledge"><h3>Personal knowledge library</h3><p class="env-muted">Search saved chats and extracted text from their uploaded files on this device.</p><label for="env-memory-query">Search your saved conversations</label><input id="env-memory-query" type="text" placeholder="A topic, question or phrase">${btn("Search my library","search-memory","env-primary")}<div id="env-memory-results" aria-live="polite"></div></section>
       <section class="env-section ${tab==="skills"?"on":""}" data-section="skills"><h3>Reusable skills</h3><label for="env-skill-name">Skill name</label><input id="env-skill-name" type="text" placeholder="e.g. Turn notes into a revision guide"><label for="env-skill-prompt">Instructions to reuse</label><textarea id="env-skill-prompt" placeholder="Describe the steps or format you want repeated"></textarea>${btn("Save skill","save-skill","env-primary")}${data.skills.length?data.skills.map(s=>`<article class="env-item"><strong>${esc(s.name)}</strong><div class="env-muted">${esc(s.prompt)}</div>${btn("Run skill","run-skill")}${btn("Delete","delete-skill")}</article>`).join(""):`<div class="env-muted">Skills stay in this browser.</div>`}</section>
       <section class="env-section ${tab==="explore"?"on":""}" data-section="explore"><h3>Scenario lab</h3><p class="env-muted">Build a clear what-if question with assumptions and outcomes to examine. The local model gives a reasoned exploration, not a guaranteed forecast.</p><label for="env-scenario">Scenario and assumptions</label><textarea id="env-scenario" placeholder="What situation should be explored? What assumptions should stay fixed?"></textarea><label for="env-outcomes">Compare these outcomes</label><input id="env-outcomes" type="text" placeholder="e.g. cost, time, risks, likely trade-offs">${btn("Explore scenario in chat","run-scenario","env-primary")}</section>
-      <section class="env-section ${tab==="controls"?"on":""}" data-section="controls"><h3>Speed, access and accessibility</h3><label><input id="env-fast" type="checkbox" ${data.prefs.fastSearch?"checked":""}> Fast search: parallel multi-source lookup; expand only if evidence is weak</label><label><input id="env-auto-search" type="checkbox" ${data.prefs.autoSearch?"checked":""}> Let AI search when it needs fresh or broader sources</label><label><input id="env-memory" type="checkbox" ${data.prefs.useMemory?"checked":""}> Let answers use relevant saved chats (local scan may take longer)</label><label><input id="env-learning" type="checkbox" ${data.prefs.learning?"checked":""}> Learning mode: explain ideas and add practice when useful</label><label><input id="env-files" type="checkbox" ${data.prefs.useFiles?"checked":""}> Allow uploaded and project files in answers</label><label><input id="env-web" type="checkbox" ${data.prefs.allowWeb?"checked":""}> Allow internet search at all</label><h4>Audio</h4><label><input id="env-audio-auto" type="checkbox" ${data.prefs.audioAutoTranscribe!==false?"checked":""}> Automatically transcribe audio when attached</label><label for="env-audio-language">Audio language</label><select id="env-audio-language"><option value="auto" ${!data.prefs.audioLanguage||data.prefs.audioLanguage==="auto"?"selected":""}>Auto-detect language</option><option value="arabic" ${data.prefs.audioLanguage==="arabic"?"selected":""}>Arabic</option><option value="english" ${data.prefs.audioLanguage==="english"?"selected":""}>English</option><option value="french" ${data.prefs.audioLanguage==="french"?"selected":""}>French</option><option value="spanish" ${data.prefs.audioLanguage==="spanish"?"selected":""}>Spanish</option><option value="german" ${data.prefs.audioLanguage==="german"?"selected":""}>German</option><option value="urdu" ${data.prefs.audioLanguage==="urdu"?"selected":""}>Urdu</option></select><p class="env-muted">Audio is transcribed locally with the multilingual Whisper model served only from this app's Cloudflare R2 bucket (95.49 MiB). Auto-detection is selected by default; choose a known language here to guide transcription.</p><label><input id="env-large" type="checkbox" ${data.prefs.largeType?"checked":""}> Larger chat text</label><p class="env-muted">Workspace notes, tasks and skills are saved in this browser. If internet search is enabled, the search query is sent to search providers. The built-in 0.8B model has limited stored knowledge; files and search add evidence, but cannot make it know everything.</p>${btn("Download active canvas","export-canvas")}${btn("Export workspace data","export-data")}${btn("Clear workspace data","clear-data")}</section>`;
+      <section class="env-section ${tab==="controls"?"on":""}" data-section="controls"><h3>Speed, access and accessibility</h3><label><input id="env-fast" type="checkbox" ${data.prefs.fastSearch?"checked":""}> Fast search: parallel multi-source lookup; expand only if evidence is weak</label><label><input id="env-auto-search" type="checkbox" ${data.prefs.autoSearch?"checked":""}> Let AI search when it needs fresh or broader sources</label><label><input id="env-memory" type="checkbox" ${data.prefs.useMemory?"checked":""}> Let answers use relevant saved chats (local scan may take longer)</label><label><input id="env-learning" type="checkbox" ${data.prefs.learning?"checked":""}> Learning mode: explain ideas and add practice when useful</label><label><input id="env-files" type="checkbox" ${data.prefs.useFiles?"checked":""}> Allow uploaded and project files in answers</label><label><input id="env-web" type="checkbox" ${data.prefs.allowWeb?"checked":""}> Allow internet search at all</label><h4>Audio</h4><label><input id="env-audio-auto" type="checkbox" ${data.prefs.audioAutoTranscribe!==false?"checked":""}> Automatically transcribe audio when attached</label><label for="env-audio-language">Audio language</label><select id="env-audio-language"><option value="auto" ${!data.prefs.audioLanguage||data.prefs.audioLanguage==="auto"?"selected":""}>Auto-detect language</option><option value="arabic" ${data.prefs.audioLanguage==="arabic"?"selected":""}>Arabic</option><option value="english" ${data.prefs.audioLanguage==="english"?"selected":""}>English</option><option value="french" ${data.prefs.audioLanguage==="french"?"selected":""}>French</option><option value="spanish" ${data.prefs.audioLanguage==="spanish"?"selected":""}>Spanish</option><option value="german" ${data.prefs.audioLanguage==="german"?"selected":""}>German</option><option value="urdu" ${data.prefs.audioLanguage==="urdu"?"selected":""}>Urdu</option></select><p class="env-muted">Audio is transcribed locally with the multilingual Whisper model served only from this app's Cloudflare R2 bucket (95.49 MiB). Auto-detection is selected by default; choose a known language here to guide transcription.</p><h4>Spoken answers</h4><label for="env-speech-language">Voice language override</label><select id="env-speech-language"><option value="" selected>Use browser default</option><option value="en-US" >English (US)</option><option value="en-GB" >English (UK)</option><option value="ar" >Arabic</option><option value="fr-FR" >French</option><option value="es-ES" >Spanish</option></select><label for="env-speech-rate">Speaking speed</label><select id="env-speech-rate"><option value="0.8" >Slower</option><option value="1" selected>Normal</option><option value="1.2" >Faster</option></select><p class="env-muted">Read latest answer uses voices available in your browser/device. This works immediately; it is not a separate downloadable voice model.</p><label><input id="env-large" type="checkbox" ${data.prefs.largeType?"checked":""}> Larger chat text</label><p class="env-muted">Workspace notes, tasks and skills are saved in this browser. If internet search is enabled, the search query is sent to search providers. The built-in 0.8B model has limited stored knowledge; files and search add evidence, but cannot make it know everything.</p>${btn("Download active canvas","export-canvas")}${btn("Export workspace data","export-data")}${btn("Clear workspace data","clear-data")}</section>`;
+    panel.querySelector("#env-speech-language").value = data.prefs.speechLanguage || "";
+    panel.querySelector("#env-speech-rate").value = String(data.prefs.speechRate || 1);
     const project = data.projects.find(p => p.id === data.activeProject);
     if (project) { panel.querySelector("#env-project-name").value = project.name; panel.querySelector("#env-project-notes").value = project.notes || ""; }
     if (lastUndo) panel.querySelector('[data-do="undo"]').disabled = false; else panel.querySelector('[data-do="undo"]').disabled = true;
@@ -5033,7 +5081,7 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
     const tab = e.target.closest("[data-tab]"); if (tab) { panel.dataset.tab = tab.dataset.tab; render(); return; }
     const b = e.target.closest("[data-do]"); if (!b) return; const action = b.dataset.do;
     if (action === "close") panel.classList.remove("open");
-    if (action === "speak") { const a = [...document.querySelectorAll("#log .a .t")].reverse().find(x=>x.textContent.trim()); if (!a || !window.speechSynthesis) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(a.textContent.slice(0,6000))); }
+    if (action === "speak") { const a = [...document.querySelectorAll("#log .a .t")].reverse().find(x=>x.textContent.trim()); if (!a || !window.speechSynthesis) return; speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(a.textContent.slice(0,6000)), p=data.prefs||{}; if(p.speechLanguage)u.lang=p.speechLanguage;u.rate=Math.max(.7,Math.min(1.3,Number(p.speechRate)||1));speechSynthesis.speak(u); }
     if (action === "search-memory") {
       const q=panel.querySelector("#env-memory-query").value.trim(), box=panel.querySelector("#env-memory-results");
       if(!q){box.textContent="Enter a topic or question to search.";return;}
@@ -5061,6 +5109,8 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
     if(e.target.id==="env-audio-model"){data.prefs.audioModel=e.target.value;save();}
     if(e.target.id==="env-audio-auto"){data.prefs.audioAutoTranscribe=e.target.checked;save();if(e.target.checked)window.__envTranscribePendingAudio?.().catch(()=>{});}
     if(e.target.id==="env-audio-language"){data.prefs.audioLanguage=e.target.value;save();}
+    if(e.target.id==="env-speech-language"){data.prefs.speechLanguage=e.target.value;save();}
+    if(e.target.id==="env-speech-rate"){data.prefs.speechRate=Number(e.target.value)||1;save();}
     if(e.target.id==="env-fast"){data.prefs.fastSearch=e.target.checked;save();}
     if(e.target.id==="env-files"){data.prefs.useFiles=e.target.checked;save();}
     if(e.target.id==="env-web"){data.prefs.allowWeb=e.target.checked;save();}
