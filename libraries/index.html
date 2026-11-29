@@ -2109,13 +2109,13 @@ async function getWhisperPipeline() {
   catch (e) { whisperPipeline=null;whisperPipelineModel="";throw e; }
   finally { whisperPipelineLoading=null; }
 }
-async function transcribeAudio(file) {
-  if (busy) throw new Error("Wait for the current task to finish first.");
+async function transcribeAudio(file, alreadyBusy = false) {
+  if (busy && !alreadyBusy) throw new Error("Wait for the current task to finish first.");
   if (!file.blob) throw new Error("The audio file is no longer available. Attach it again.");
   if (file.blob.size > 150 * 1024 * 1024) throw new Error("This local model is limited to audio files under 150 MB.");
   let url = "", locked = false;
   try {
-    setBusy(true); locked = true;
+    if (!alreadyBusy) { setBusy(true); locked = true; }
     status("loading local Whisper audio model…");
     const transcriber = await getWhisperPipeline();
     url = URL.createObjectURL(file.blob);
@@ -4850,14 +4850,29 @@ async function send() {
   const box = addAssistant(); liveBox = box; thStart(box);
   spin(box.querySelector(".t"), "Reading your request…");
   status("working…");
+  const audioFile = [...tempFiles].reverse().find(f => f.kind === "audio");
+  const previousTurns = history.slice(0, -1);
+  const previousUser = [...previousTurns].reverse().find(m => m.role === "user")?.content || "";
+  const previousAssistant = [...previousTurns].reverse().find(m => m.role === "assistant")?.content || "";
+  const transcriptFollowup = /^(?:yes|yeah|yep|sure|please(?:\s+do)?|do\s+it|go\s+ahead)[!.\s]*$/i.test(v) &&
+    /\b(?:transcri(?:be|ption)|transcript)\b/i.test(previousUser) && /\b(?:upload|attach|transcri|transcript|audio)\b/i.test(previousAssistant);
+  const wantsTranscript = !!audioFile && (/\b(?:transcri(?:be|ption)|transcript(?:ion)?|exact\s+words|what\s+(?:is|are)\s+(?:being\s+)?said|write\s+down\s+what\s+(?:they|the\s+speaker)\s+(?:say|says|said))\b/i.test(v) || transcriptFollowup);
   try {
-    if (!engine) {
+    if (!engine && !wantsTranscript) {
       status("loading Qwen3.5 for this phone…");
       spin(box.querySelector(".t"), "Loading Qwen3.5 from Cloudflare in small chunks…");
       await loadLocalModel();
     }
     if (stopFlag) box.querySelector(".t").textContent = "Stopped while the model was loading.";
     else {
+    if (wantsTranscript) {
+      progressAction(box, "Transcribing the attached audio", audioFile.name, "Running the selected Whisper model in this browser. The audio file is not uploaded for transcription.");
+      spin(box.querySelector(".t"), "Transcribing the attached audio locally…");
+      if (!audioFile.extractedText) await transcribeAudio(audioFile, true);
+      if (window.CHATS) window.CHATS.begin(v, tempFiles.slice(), editing ? editing.code : "");
+      const transcript = audioFile.extractedText || "No speech was detected in the audio.";
+      box.querySelector(".t").textContent = transcript;
+    } else {
     window.__envConversationContext = "";
     if (prefs.useMemory && window.CHATS?.findRelated) {
       progressAction(box, "Searching your saved conversation library on this device");
@@ -4888,6 +4903,7 @@ async function send() {
         const previous = [...history].reverse().find(m => m.role === "assistant")?.content || "";
         await searchReply(v, box, it.query, it.check ? previous : "");
       } else await chatReply(v, box, false, "", !!it?.useFiles);
+    }
     }
     }
   } catch (e) { const t = box.querySelector(".t"); t.className = "t e"; t.textContent = "Error: " + e.message; window.__envTaskError = e.message; }
