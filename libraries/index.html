@@ -713,6 +713,17 @@ progress::-moz-progress-bar{border-radius:999px;background:repeating-linear-grad
   #env-workspace input[type=checkbox]:checked,.env-switch[aria-checked="true"]{background:Highlight;border-color:Highlight}
   #comp::before{display:none}
 }
+/* Keep the settings drawer stationary and immediately clickable. */
+#env-workspace,#env-workspace.open{inset:auto!important;top:50%!important;left:50%!important;right:auto!important;bottom:auto!important;width:min(560px,calc(100vw - 32px));max-height:calc(100dvh - 32px);transform:translate(-50%,-50%)!important;translate:none!important;transition:none!important;animation:none!important;user-select:text!important;-webkit-user-select:text!important}
+#env-workspace :is(h2,h3,h4,p,strong,span,a,article,section,label){user-select:text!important;-webkit-user-select:text!important}
+#env-workspace .env-section.on{transform:none!important;animation:none!important;opacity:1}
+#env-workspace button:not(:disabled):hover,
+#env-workspace button:not(:disabled):active,
+#env-workspace .env-section>label:has(input[type=checkbox]):hover,
+#env-workspace .env-item:hover{transform:none!important}
+#env-workspace .env-switch:active span,
+#env-workspace .env-switch[aria-checked="true"]:active span{width:26px}
+#env-workspace .env-toggle-setting::before{transition:none}
 </style></head><body><div id="root" aria-hidden="true" style="display:none!important"></div>
 
 <aside id="chat-sidebar" aria-label="Chat navigation"><div class="sidebar-brand">AI workspace</div><button id="ch-new" type="button">＋ New chat</button><input id="ch-search" type="search" placeholder="Search chats" aria-label="Search chats"><div class="sidebar-label">Recent chats</div><nav id="chat-list" aria-label="Saved chats"></nav><div class="sidebar-bottom"><button id="env-workspace-btn" type="button">⚙ Settings</button></div></aside>
@@ -6016,8 +6027,10 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
       toggle?.setAttribute("aria-checked", String(enabled)); if (state) state.textContent = enabled ? "On" : "Off";
       if (enabled) {
         const status = panel.querySelector("#env-vocal-separator-status"); if (status) status.textContent = "Loading the vocal model from your R2 bucket…";
-        window.__envVocalSeparator?.enable().catch(error => { const out = panel.querySelector("#env-vocal-separator-status"); if (out) out.textContent = "Could not load the R2 vocal model: " + (error?.message || error); });
-      } else window.__envVocalSeparator?.disable();
+        const separator = window.__envVocalSeparator;
+        if (!separator) { if (status) status.textContent = "Vocal separator code did not load. Confirm vocal-separator.js is deployed beside index.html, then reload the page."; }
+        else separator.enable().catch(error => { const out = panel.querySelector("#env-vocal-separator-status"); if (out) out.textContent = "Could not load the separator engine or R2 model: " + (error?.message || error); });
+      } else if (window.__envVocalSeparator) window.__envVocalSeparator.disable();
       return;
     }
     const tab = e.target.closest("[data-tab]"); if (tab) { panel.dataset.tab = tab.dataset.tab; render(); return; }
@@ -6073,6 +6086,12 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
   window.addEventListener("env-task-end",e=>{if(!currentTask)return;Object.assign(currentTask,{status:e.detail.error?"Needs attention":/^Stopped\b/i.test(e.detail.answer||"")?"Stopped":"Completed",answer:e.detail.answer||"",sources:e.detail.sources||[],error:e.detail.error||""});if(e.detail.undo)lastUndo=e.detail.undo;save();currentTask=null;if(panel.classList.contains("open"))render();});
   syncContext();
   if(data.prefs.imageGeneration) loadImageModel().catch(()=>{});
+  window.addEventListener("DOMContentLoaded", () => {
+    if (data.prefs.vocalSeparation && !window.__envVocalSeparator) {
+      const status = panel.querySelector("#env-vocal-separator-status");
+      if (status) status.textContent = "Vocal separator code did not load. Confirm vocal-separator.js is deployed beside index.html, then reload the page.";
+    }
+  }, { once: true });
 })();
 </script>
 <script type="module">
