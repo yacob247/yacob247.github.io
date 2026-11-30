@@ -5103,10 +5103,54 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
         ["vae_decoder_fp16.onnx",29879],["vae_decoder_fp16.onnx.data",2441088],
         ["tokenizer/tokenizer.json",3887151],["tokenizer/tokenizer_config.json",406]
       ].map(([path,bytes]) => ({path,bytes}));
+      // R2 supports byte ranges; split the 269 MB U-Net weight so uncached image-model loads use parallel transfers.
+      const rangedModelResponse = (url, totalBytes) => {
+        const deviceMemory = Number(navigator.deviceMemory) || 4;
+        const chunkBytes = (PHONE ? 2 : 4) * 1024 * 1024, chunkCount = Math.ceil(totalBytes / chunkBytes);
+        const parallel = PHONE ? 2 : deviceMemory >= 16 ? 32 : deviceMemory >= 8 ? 24 : deviceMemory >= 4 ? 16 : 8;
+        const abort = new AbortController(), pending = new Map(); let nextStart = 0, nextRead = 0;
+        const fetchRange = async (first,last) => {
+          for (let attempt=0; attempt<3; attempt++) {
+            try {
+              const response = await sourceFetch.call(window,url,{headers:{Range:`bytes=${first}-${last}`},signal:abort.signal});
+              if (response.status !== 206) { try { await response.body?.cancel(); } catch {} throw new Error("R2 did not return a partial range for the image model."); }
+              const expected = `bytes ${first}-${last}/${totalBytes}`;
+              if (response.headers.get("Content-Range") !== expected) { try { await response.body?.cancel(); } catch {} throw new Error("R2 returned an unexpected image-model range."); }
+              const bytes = new Uint8Array(await response.arrayBuffer());
+              if (bytes.byteLength !== last - first + 1) throw new Error("An image-model download range was incomplete.");
+              return bytes;
+            } catch (error) {
+              if (abort.signal.aborted || attempt === 2) throw error;
+              await new Promise(resolve => setTimeout(resolve,250 * (attempt + 1)));
+            }
+          }
+        };
+        const startChunk = index => {
+          const first = index * chunkBytes, last = Math.min(totalBytes - 1, first + chunkBytes - 1);
+          const task = fetchRange(first,last);
+          task.catch(()=>{}); pending.set(index,task);
+        };
+        while (nextStart < Math.min(parallel, chunkCount)) startChunk(nextStart++);
+        const stream = new ReadableStream({
+          async pull(controller) {
+            if (nextRead >= chunkCount) { controller.close(); return; }
+            const index = nextRead++;
+            try {
+              const bytes = await pending.get(index); pending.delete(index); controller.enqueue(bytes);
+              if (nextStart < chunkCount) startChunk(nextStart++);
+              if (nextRead >= chunkCount) controller.close();
+            } catch (error) { abort.abort(); controller.error(error); }
+          },
+          cancel() { abort.abort(); }
+        });
+        return new Response(stream,{status:200,headers:{"Content-Type":"application/octet-stream","Content-Length":String(totalBytes)}});
+      };
       const patchedFetch = async (resource, options) => {
         const requested = resource instanceof Request ? resource.url : String(resource);
+        const path = requested.split("?")[0];
+        if (path === modelBase + "unet_mixed_q4q8.onnx.data") return rangedModelResponse(requested,269300480);
         const response = await sourceFetch.call(window, resource, options);
-        if (!response.ok || requested.split("?")[0] !== modelBase + "assets.json") return response;
+        if (!response.ok || path !== modelBase + "assets.json") return response;
         return new Response(JSON.stringify({revision:"1ddd730293a25d47a4393a372c21c18f00c16dfa",files:currentModelFiles}), {status:200,headers:{"Content-Type":"application/json"}});
       };
       window.fetch = patchedFetch;
