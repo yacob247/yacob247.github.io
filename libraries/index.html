@@ -2545,6 +2545,8 @@ async function openZipEntry(zf, n) {
 }
 function renderAttach(c) {
   const f = c.attach, box = $("codeview"); box.innerHTML = "";
+  (c.previewUrls || []).forEach(URL.revokeObjectURL); c.previewUrls = [];
+  const previewUrl = blob => { const url = URL.createObjectURL(blob); c.previewUrls.push(url); return url; };
   const bar = document.createElement("div"), body = document.createElement("div");
   bar.style.cssText = "display:flex;gap:8px;padding:8px 12px;font:13px system-ui;border-bottom:1px solid #333;flex-wrap:wrap;align-items:center;position:sticky;top:0;background:var(--bg)";
   const btn = (t, fn) => { const b = document.createElement("button"); b.textContent = t; b.style.cssText = "padding:4px 10px;border-radius:8px;background:var(--card);color:var(--text)"; b.onclick = fn; bar.append(b); return b; };
@@ -2553,7 +2555,7 @@ function renderAttach(c) {
   btn("Download", () => dl(f.blob, f.name));
   if (!tempFiles.some(x => x.path === f.name)) btn("Use in chat / Python", () => { addToChat(f); renderAttach(c); });
   if (f.kind === "audio") {
-    const audio=document.createElement("audio");audio.controls=true;audio.preload="metadata";audio.src=URL.createObjectURL(f.blob);audio.style.cssText="display:block;width:min(640px,95%);margin:20px auto";body.append(audio);
+    const audio=document.createElement("audio");audio.controls=true;audio.preload="metadata";audio.src=previewUrl(f.blob);audio.style.cssText="display:block;width:min(640px,95%);margin:20px auto";body.append(audio);
     const note=document.createElement("p");note.style.cssText="padding:0 16px;color:var(--mute);font:13px system-ui";note.textContent=f.extractedText?"Transcript is ready and available to the assistant.":"The audio stays in this browser. It is transcribed automatically when auto-transcription is enabled in Workspace settings.";body.append(note);
     const transcript=document.createElement("pre");transcript.style.cssText="white-space:pre-wrap;padding:12px;font:13px/1.5 system-ui";transcript.textContent=f.extractedText||"No transcript yet.";body.append(transcript);
     const stemResults=document.createElement("div");stemResults.style.cssText="padding:4px 12px 16px";body.append(stemResults);
@@ -2565,6 +2567,14 @@ function renderAttach(c) {
     if (!f.extractedText && (window.__envizionPrefs?.audioAutoTranscribe === false || f.transcriptionError)) {
       const transcribe=btn(f.transcriptionError?"Retry transcription":"Transcribe now",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Loading audio model…";try{await transcribeAudio(f);renderAttach(c);}catch(e){f.transcriptionError=e.message;note.textContent="Transcription failed: "+e.message;transcribe.disabled=false;transcribe.textContent="Retry transcription";}};
     }
+  }
+  else if (f.kind === "video") {
+    const video=document.createElement("video");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=previewUrl(f.blob);video.style.cssText="display:block;width:min(900px,100%);max-height:70vh;margin:16px auto;background:#000;border-radius:10px";body.append(video);
+    const transcriptTitle=document.createElement("h3");transcriptTitle.textContent="Video audio transcript";transcriptTitle.style.cssText="margin:14px 12px 4px;font:600 14px system-ui";body.append(transcriptTitle);
+    const transcript=document.createElement("pre");transcript.style.cssText="white-space:pre-wrap;padding:8px 12px;font:13px/1.5 system-ui";transcript.textContent=f.videoTranscript||f.videoAudioError||"No video speech transcript yet.";body.append(transcript);
+    if(f.videoAudioBlob&&!f.videoTranscript){const transcribe=btn("Transcribe video audio",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Transcribing locally…";try{const speech={name:f.name+" audio.webm",ext:"webm",blob:f.videoAudioBlob,text:"",extractedText:"",kind:"audio",skipAddToChat:true};await transcribeAudio(speech);f.videoTranscript=speech.extractedText;f.videoAudioError="";f.extractedText=[f.videoBaseText||f.text,"Spoken words transcribed from the video's audio track:\n"+f.videoTranscript].filter(Boolean).join("\n\n");f.text=f.extractedText;PY.mount(f.name+".audio-transcript.txt",new Blob([f.videoTranscript],{type:"text/plain;charset=utf-8"}));updateTemp();renderAttach(c);}catch(error){f.videoAudioError=error?.message||String(error);transcript.textContent="Transcription failed: "+f.videoAudioError;transcribe.disabled=false;transcribe.textContent="Retry video transcription";}};}
+    const sheets=tempFiles.filter(item=>item.videoSheet&&item.videoSourcePath===f.name);if(sheets.length){const heading=document.createElement("h3");heading.textContent="Video contact sheets";heading.style.cssText="margin:18px 12px 8px;font:600 14px system-ui";body.append(heading);const grid=document.createElement("div");grid.style.cssText="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:0 12px 16px";for(const sheet of sheets){const card=document.createElement("a");card.href=sheet.img;card.download=sheet.name;card.style.cssText="display:block;color:#f3bd50;text-decoration:none;font:12px system-ui";const image=document.createElement("img");image.src=sheet.img;image.alt=sheet.name;image.style.cssText="display:block;width:100%;height:100px;object-fit:cover;border-radius:7px;margin-bottom:4px";card.append(image,document.createTextNode("Sheet "+sheet.videoSheetNumber+" · "+sheet.videoSheetRange+" · Download"));grid.append(card);}body.append(grid);}
+    if(f.videoAudioBlob){const tracks=document.createElement("section");tracks.style.cssText="padding:8px 12px 16px";const separate=btn("Separate vocals from video audio",()=>{});separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){tprog("Turn on Vocal separation in Workspace → Controls first.",true);return;}separate.disabled=true;separate.textContent="Separating locally…";try{f.videoVocalStems=f.videoVocalStems||await window.__envVocalSeparator.separate(f.videoAudioBlob,f.name+" audio.webm");tracks.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=f.videoVocalStems[key];if(!url)continue;const h=document.createElement("strong");h.textContent=label;const player=document.createElement("audio");player.controls=true;player.preload="metadata";player.src=url;player.style.cssText="display:block;width:min(640px,100%);margin:6px 0 14px";tracks.append(h,player);}separate.textContent="Separate vocals from video audio";separate.disabled=false;}catch(error){tprog("Vocal separation failed · "+(error?.message||error),true);separate.textContent="Retry vocal separation";separate.disabled=false;}};body.append(tracks);}
   }
   else if (f.kind === "image") { btn("Edit / crop image", () => window.EnvImageTools?.open(f.blob || f.img, f.name)); body.innerHTML = '<div style="padding:16px;text-align:center"><img src="' + f.img + '" style="max-width:100%;border-radius:8px"></div>'; }
   else if (f.kind === "pdf") { const u = URL.createObjectURL(f.blob); body.innerHTML = '<iframe src="' + u + '" style="width:100%;height:calc(100vh - 120px);border:0;background:#fff"></iframe>'; }
@@ -2767,7 +2777,7 @@ async function addFiles(list) {
     try {
       let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text", videoSampleTimes = null, videoAudioBlob = null, videoAudioError = "", videoSheets = [];
       if ((file.type || "").startsWith("video/") || VIDEO_EXT.has(ext)) {
-        const result = await videoStoryboard(file, name); videoSampleTimes = result.sampleTimes; videoSheets = result.sheets; videoAudioBlob = result.audioBlob; videoAudioError = result.audioError || ""; kind = "text";
+        const result = await videoStoryboard(file, name); videoSampleTimes = result.sampleTimes; videoSheets = result.sheets; videoAudioBlob = result.audioBlob; videoAudioError = result.audioError || ""; kind = "video";
         text = "Video " + name + " is " + Math.round(result.duration) + " seconds long. Generated " + videoSheets.length + " contact sheets covering the complete timeline, with one sampled frame per second. Choose which sheets the AI should read in the selection panel before sending a question. " + (videoAudioBlob ? "The video's audio track will be transcribed with the local Whisper model." : "Video audio transcript unavailable: " + (videoAudioError || "no audio track was captured."));
         extractedText = text; extractionMethod = "video_contact_sheets_and_audio";
       } else if ((file.type || "").startsWith("audio/") || AUDIO_EXT.has(ext)) {
@@ -2794,7 +2804,7 @@ async function addFiles(list) {
       tprog("Updating extracted text · " + name);
       for(const old of tempFiles.filter(f=>f.path===name||f.videoSourcePath===name))if(old.img)URL.revokeObjectURL(old.img);
       tempFiles = tempFiles.filter(f => f.path !== name && f.videoSourcePath !== name);
-      const addedFile = { path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted, videoSampleTimes };
+      const addedFile = { path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted, videoAudioBlob: kind === "video" ? videoAudioBlob : null, videoAudioError: kind === "video" ? videoAudioError : "", videoBaseText: kind === "video" ? text : "", videoSampleTimes };
       tempFiles.push(addedFile);
       videoSheets.forEach(sheet=>{const first=sheet.sampleTimes[0],last=sheet.sampleTimes.at(-1),range=first.toFixed(1)+"–"+last.toFixed(1)+"s",sheetName=name+" · contact sheet "+String(sheet.number).padStart(3,"0")+".jpg",sheetUrl=URL.createObjectURL(sheet.blob),caption="Frames from "+name+" · "+range+" · "+sheet.sampleTimes.length+" sampled frames.";const item={path:sheetName,name:sheetName,ext:"jpg",size:sheet.blob.size,text:caption,extractedText:caption,extractionMethod:"video_contact_sheet",extractionComplete:true,pathLow:flat(sheetName),ocr:false,always:false,img:sheetUrl,blob:sheet.blob,kind:"image",videoSheet:true,videoSheetNumber:sheet.number,videoSheetRange:range,videoSourcePath:name,videoSampleTimes:sheet.sampleTimes,selected:true};tempFiles.push(item);PY.mount(sheetName,sheet.blob);PY.mount(sheetName+".extracted.txt",new Blob([caption],{type:"text/plain;charset=utf-8"}));});
       if (videoAudioBlob && window.__envizionPrefs?.useFiles !== false) {
@@ -2802,11 +2812,11 @@ async function addFiles(list) {
         const speech={name:name+" audio.webm",ext:"webm",blob:videoAudioBlob,text:"",extractedText:"",kind:"audio",skipAddToChat:true};
         try {
           await transcribeAudio(speech,true);
-          addedFile.videoTranscript=speech.extractedText;
-          addedFile.extractedText += "\n\nSpoken words transcribed from the video's audio track:\n" + speech.extractedText;
+          addedFile.videoTranscript=speech.extractedText; addedFile.videoAudioError=""; addedFile.extractedText=[addedFile.videoBaseText,"Spoken words transcribed from the video audio track:\n"+speech.extractedText].filter(Boolean).join("\n\n");
+          
           addedFile.text=addedFile.extractedText;
           PY.mount(name+".audio-transcript.txt",new Blob([speech.extractedText],{type:"text/plain;charset=utf-8"}));
-        } catch(e) { addedFile.videoAudioError=e.message||"Video speech transcription failed.";addedFile.text += "\nAudio transcription error: "+addedFile.videoAudioError;addedFile.extractedText=addedFile.text; }
+        } catch(e) { addedFile.videoAudioError=e.message||"Video speech transcription failed.";addedFile.text=addedFile.videoBaseText+"\nAudio transcription error: "+addedFile.videoAudioError;addedFile.extractedText=addedFile.text; }
       }
       PY.mount(name, file);                               // also available to Python at /mnt/data/<name>
       if (extractedText && kind !== "text") PY.mount(name + ".extracted.txt", new Blob([extractedText], { type: "text/plain;charset=utf-8" }));
