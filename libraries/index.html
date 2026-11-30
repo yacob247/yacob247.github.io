@@ -5094,7 +5094,25 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
     if (!navigator.gpu) { const error = new Error("WebGPU is unavailable. Open this app in a current Chrome or Edge browser with hardware acceleration enabled."); imageStatus.textContent = error.message; return Promise.reject(error); }
     imageProgress.style.display = "block"; imageProgress.value = 0;
     imageStatus.textContent = "Loading the image generator from your R2 bucket…";
-    imageModelPromise = (imageEnginePromise || (imageEnginePromise = import("./image-generator-assets/nanodiffuser-engine.js"))).then(engine => engine.loadModel((message, percent) => { imageStatus.textContent = message; imageProgress.value = Number(percent) || 0; })).then(model => { imageModel = model; imageStatus.textContent = "Image model ready. Enter a prompt and generate."; imageProgress.value = 100; return model; }).catch(error => { imageModelPromise = null; imageStatus.textContent = error?.message || "Could not load the image model from R2."; throw error; });
+    imageModelPromise = (imageEnginePromise || (imageEnginePromise = import("https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/NanoDiffuser/runtime/nanodiffuser-engine.js?v=parallel2"))).then(async engine => {
+      const sourceFetch = window.fetch, modelBase = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/NanoDiffuser/";
+      // Keep the existing R2 assets.json untouched; its older inventory is normalized here to the exact R2 object sizes.
+      const currentModelFiles = [
+        ["manifest.json",708],["text_encoder_q4.onnx",165192],["text_encoder_q4.onnx.data",66276792],
+        ["unet_mixed_q4q8.onnx",58597136],["unet_mixed_q4q8.onnx.data",269300480],
+        ["vae_decoder_fp16.onnx",29879],["vae_decoder_fp16.onnx.data",2441088],
+        ["tokenizer/tokenizer.json",3887151],["tokenizer/tokenizer_config.json",406]
+      ].map(([path,bytes]) => ({path,bytes}));
+      const patchedFetch = async (resource, options) => {
+        const requested = resource instanceof Request ? resource.url : String(resource);
+        const response = await sourceFetch.call(window, resource, options);
+        if (!response.ok || requested.split("?")[0] !== modelBase + "assets.json") return response;
+        return new Response(JSON.stringify({revision:"1ddd730293a25d47a4393a372c21c18f00c16dfa",files:currentModelFiles}), {status:200,headers:{"Content-Type":"application/json"}});
+      };
+      window.fetch = patchedFetch;
+      try { return await engine.loadModel((message, percent) => { imageStatus.textContent = message; imageProgress.value = Number(percent) || 0; }); }
+      finally { if (window.fetch === patchedFetch) window.fetch = sourceFetch; }
+    }).then(model => { imageModel = model; imageStatus.textContent = "Image model ready. Enter a prompt and generate."; imageProgress.value = 100; return model; }).catch(error => { imageModelPromise = null; imageStatus.textContent = error?.message || "Could not load the image model from R2."; throw error; });
     return imageModelPromise;
   };
   imageGenBtn.onclick = () => { imageGenModal.style.display = "grid"; loadImageModel().catch(() => {}); imagePrompt.focus(); };
@@ -5104,7 +5122,7 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
     const promptText = imagePrompt.value.trim(); if (!promptText) { imageStatus.textContent = "Describe the image first."; imagePrompt.focus(); return; }
     imageGenerateBtn.disabled = true; imageDownloadBtn.style.display = "none"; imageProgress.style.display = "block";
     try {
-      const [engine, model] = await Promise.all([imageEnginePromise || (imageEnginePromise = import("./image-generator-assets/nanodiffuser-engine.js")), loadImageModel()]);
+      const [engine, model] = await Promise.all([imageEnginePromise || (imageEnginePromise = import("https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/NanoDiffuser/runtime/nanodiffuser-engine.js?v=parallel2")), loadImageModel()]);
       const seed = crypto.getRandomValues(new Uint32Array(1))[0];
       const result = await engine.generateImage({ prompt: promptText, seed, modelFolder: model, onProgress: (message, percent) => { imageStatus.textContent = message; imageProgress.value = Number(percent) || 0; } });
       imageCanvas.getContext("2d").putImageData(result.imageData, 0, 0); imageCanvas.style.display = "block"; imageEmpty.style.display = "none"; imageDownloadBtn.style.display = "inline-block";
