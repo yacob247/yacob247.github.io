@@ -77,14 +77,20 @@
     if (!pending) return;
     const p = pending; pending = null;
     const files = await p.filesP, ids = registerFiles(cur, files);
-    const t = box.querySelector(".t"), reply = t ? t.textContent : "", isErr = !!(t && t.classList.contains("e"));
+    const t = box.querySelector(".t"), isErr = !!(t && t.classList.contains("e"));
+    let image_data_url = "";
+    let image_prompt = "";
+    const generatedCanvas = box.querySelector(".generated-image-result canvas");
+    if (generatedCanvas) { try { image_data_url = generatedCanvas.toDataURL("image/png"); image_prompt = box.querySelector(".generated-image-result details p")?.textContent || ""; } catch (e) { console.warn("generated image save:", e); } }
+    const reply = generatedCanvas ? "Generated image based on your request." : t ? t.textContent : "";
     const hasImg = files.some(f => f.kind === "image");
     const category = hasImg ? "image" : code ? "code" : files.length ? "file" : "chat";
     const language = (code && code.lang) || (files.find(f => f.ext) || {}).ext || "";
     const n = cur.messages.length + 1;
     cur.messages.push({ n, role: "user", time: p.time, category, language, text: p.text, file_ids: ids, edited_code_before: p.before || undefined });
     cur.messages.push({ n: n + 1, role: "assistant", time: now(), category, language, text: reply, error: isErr || undefined,
-      code: code ? { language: code.lang, filename: code.name, content: code.code } : undefined, user_feedback: null });
+      code: code ? { language: code.lang, filename: code.name, content: code.code } : undefined,
+      image_data_url: image_data_url || undefined, image_prompt: image_prompt || undefined, user_feedback: null });
     if (cur.title === "New chat") cur.title = p.text.replace(/\s+/g, " ").slice(0, 60);
     cur.updated = now();
     await put(strip(cur)); refresh();
@@ -196,7 +202,7 @@
   async function openChat(id) {
     if (busy()) return; const c = (await all()).find(x => x.id === id); if (!c) return;
     cur = c; pending = null; window.__chat.reset();
-    for (const m of c.messages) m.role === "user" ? window.__chat.show("user", m.text) : window.__chat.show("assistant", m.text, m.code && { lang: m.code.language, name: m.code.filename, code: m.code.content });
+    for (const m of c.messages) m.role === "user" ? window.__chat.show("user", m.text) : window.__chat.show("assistant", m.text, m.code && { lang: m.code.language, name: m.code.filename, code: m.code.content }, m.image_data_url || "", m.image_prompt || "");
     refresh();
   }
 
