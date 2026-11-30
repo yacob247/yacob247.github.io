@@ -9,6 +9,7 @@
     #env-image-editor footer{border-top:1px solid #333;border-bottom:0;color:#aaa;font-size:12px}
     #env-image-editor header strong{margin-right:auto}
     #env-image-editor .ie-tools{display:flex;gap:7px;flex-wrap:wrap;padding:9px 12px;border-bottom:1px solid #303030;background:#1d1d1d}
+    #env-image-editor .ie-swatch{width:18px;height:18px;border:1px solid #aaa;border-radius:50%;background:transparent;vertical-align:middle}
     #env-image-editor button{border:1px solid #484848;border-radius:8px;background:#292929;color:#eee;padding:6px 10px;cursor:pointer}
     #env-image-editor button:hover{border-color:#e49c06;background:#332b1d}
     #env-image-editor button:disabled{opacity:.45;cursor:not-allowed}
@@ -32,15 +33,15 @@
   modal.innerHTML = `<section class="ie-window" role="dialog" aria-modal="true" aria-label="Image editor">
     <header><strong>Image editor</strong><span class="ie-name"></span><button type="button" data-ie="close">Close</button></header>
     <nav class="ie-tools" aria-label="Image editing tools">
-      <button type="button" data-ie="crop">Crop selection</button><button type="button" data-ie="copy">Copy selection as layer</button><button type="button" data-ie="move">Move selection</button><button type="button" data-ie="sample">Pick background color</button><button type="button" data-ie="remove-bg" disabled>Make sampled background transparent</button><button type="button" data-ie="undo" disabled>Undo</button>
+      <button type="button" data-ie="auto-bg">Auto remove flat background</button><button type="button" data-ie="auto-crop">Auto-crop transparent edges</button><button type="button" data-ie="crop">Crop selection</button><button type="button" data-ie="copy">Copy selection as layer</button><button type="button" data-ie="move">Move selection</button><button type="button" data-ie="sample">Pick background color</button><span class="ie-swatch" aria-label="No color sampled"></span><button type="button" data-ie="remove-bg" disabled>Remove picked color</button><button type="button" data-ie="undo" disabled>Undo</button>
     </nav>
     <div class="ie-work"><div class="ie-stage"><canvas></canvas></div><aside class="ie-side">
       <label for="ie-element-prompt">Generate an object to add</label><input id="ie-element-prompt" type="text" maxlength="350" placeholder="e.g. three small cats">
       <button type="button" data-ie="generate">Generate object layer</button>
-      <p class="ie-hint">The image model creates a separate square image. Remove a flat background, then drag the object into place. This model does not edit the original image directly.</p>
+      <p class="ie-hint">Generated objects are automatically background-cleaned and trimmed. You can move the transparent layer into place. This image model does not edit the original scene directly.</p>
       <div class="ie-sep"></div>
       <label for="ie-tolerance">Background color tolerance <span class="ie-tolerance-value">38</span></label><input id="ie-tolerance" type="range" min="5" max="120" value="38">
-      <p class="ie-hint">Transparency removes connected pixels similar to the sampled color. It works best on a plain background; detailed scenes need a dedicated segmentation model.</p>
+      <p class="ie-hint">Auto removal detects a mostly uniform color touching the image edges, then removes only connected matching pixels. It is designed for flat generated backdrops; detailed photo backgrounds need a segmentation model. Manual picking works on the active layer, or the base image if no layer is active.</p>
       <div class="ie-sep"></div><div class="ie-status" role="status" aria-live="polite">Drag on the image to select an area. Drag a layer to place it.</div>
     </aside></div>
     <footer><span>Edits stay in this browser.</span><span style="flex:1"></span><button type="button" data-ie="attach">Add edited image to chat</button><button type="button" data-ie="save">Download PNG</button>
@@ -101,43 +102,103 @@
     layer = { canvas: cut, x: r.x, y: r.y, w: r.w, h: r.h }; selection = null;
     say(move ? "Drag the selected piece to its new position." : "Drag the copied piece to where you want it."); paint();
   }
-  async function removeSampledBackground() {
-    if (!sample) return say("Pick a background color first.");
-    const target = sample.layer && layer ? layer.canvas : base;
-    if (sample.layer && !layer) return say("The sampled layer is no longer available. Pick its background again.");
+  function edgeBackground(image, width, height) {
+    const d = image.data, step = Math.max(1, Math.floor(Math.min(width, height) / 100)), bins = new Map();
+    let samples = 0;
+    const add = (x, y) => { const p = (y * width + x) * 4; if (d[p + 3] < 16) return; const key = [d[p] >> 4, d[p + 1] >> 4, d[p + 2] >> 4].join(":"); let b = bins.get(key); if (!b) bins.set(key, b = { n: 0, r: 0, g: 0, b: 0 }); b.n++; b.r += d[p]; b.g += d[p + 1]; b.b += d[p + 2]; samples++; };
+    for (let x = 0; x < width; x += step) { add(x, 0); if (height > 1) add(x, height - 1); }
+    for (let y = step; y < height - 1; y += step) { add(0, y); if (width > 1) add(width - 1, y); }
+    let best = null; for (const value of bins.values()) if (!best || value.n > best.n) best = value;
+    if (!best || best.n / Math.max(1, samples) < 0.12) return null;
+    return { color: [best.r / best.n, best.g / best.n, best.b / best.n], coverage: best.n / Math.max(1, samples) };
+  }
+  async function removeConnectedColor(target, color, seedIndices, tolerance) {
     const image = target.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, target.width, target.height);
-    const data = image.data, total = target.width * target.height, seen = new Uint8Array(total), queue = new Uint32Array(total);
-    const seed = sample.layer ? { x: clamp(Math.round((sample.x - layer.x) * target.width / layer.w), 0, target.width - 1), y: clamp(Math.round((sample.y - layer.y) * target.height / layer.h), 0, target.height - 1) } : { x: clamp(Math.round(sample.x), 0, target.width - 1), y: clamp(Math.round(sample.y), 0, target.height - 1) };
-    const seedIndex = seed.y * target.width + seed.x, si = seedIndex * 4, color = [data[si], data[si + 1], data[si + 2]];
-    const tolerance = Number(modal.querySelector("#ie-tolerance").value), limit = tolerance * tolerance * 3;
-    let head = 0, tail = 0; queue[tail++] = seedIndex; seen[seedIndex] = 1;
+    const data = image.data, width = target.width, height = target.height, total = width * height;
+    const seen = new Uint8Array(total), queue = new Uint32Array(total), limit = tolerance * tolerance * 3, featherStart = tolerance * 0.58;
+    let head = 0, tail = 0;
+    const add = n => { if (n < 0 || n >= total || seen[n]) return; seen[n] = 1; queue[tail++] = n; };
+    for (const seed of seedIndices) add(seed);
     say("Removing the connected background color…");
     while (head < tail) {
       const at = queue[head++], p = at * 4;
-      const dr = data[p] - color[0], dg = data[p + 1] - color[1], db = data[p + 2] - color[2];
-      if (dr * dr + dg * dg + db * db > limit) continue;
-      data[p + 3] = 0;
-      const x = at % target.width, y = (at / target.width) | 0;
-      const add = n => { if (n >= 0 && n < total && !seen[n]) { seen[n] = 1; queue[tail++] = n; } };
-      if (x) add(at - 1); if (x + 1 < target.width) add(at + 1); if (y) add(at - target.width); if (y + 1 < target.height) add(at + target.width);
+      if (data[p + 3] < 8) continue;
+      const dr = data[p] - color[0], dg = data[p + 1] - color[1], db = data[p + 2] - color[2], distance2 = dr * dr + dg * dg + db * db;
+      if (distance2 > limit) continue;
+      const distance = Math.sqrt(distance2);
+      data[p + 3] = Math.round(data[p + 3] * clamp((distance - featherStart) / Math.max(1, tolerance - featherStart), 0, 1));
+      const x = at % width, y = (at / width) | 0;
+      if (x) add(at - 1); if (x + 1 < width) add(at + 1); if (y) add(at - width); if (y + 1 < height) add(at + width);
       if (head % 60000 === 0) await new Promise(resolve => requestAnimationFrame(resolve));
     }
-    remember(); target.getContext("2d").putImageData(image, 0, 0); sample = null; removeBg.disabled = true; paint(); say("Background pixels removed. Inspect the edges, then download or keep editing.");
+    target.getContext("2d").putImageData(image, 0, 0);
+    return tail;
+  }
+  function edgeSeeds(image, width, height, color, tolerance) {
+    const d = image.data, seeds = [], limit = tolerance * tolerance * 3;
+    const add = (x, y) => { const i = y * width + x, p = i * 4, dr = d[p] - color[0], dg = d[p + 1] - color[1], db = d[p + 2] - color[2]; if (d[p + 3] > 8 && dr * dr + dg * dg + db * db <= limit) seeds.push(i); };
+    for (let x = 0; x < width; x++) { add(x, 0); if (height > 1) add(x, height - 1); }
+    for (let y = 1; y < height - 1; y++) { add(0, y); if (width > 1) add(width - 1, y); }
+    return seeds;
+  }
+  function activeCanvas() { return layer ? layer.canvas : base; }
+  function cropCanvasToAlpha(target) {
+    const w = target.width, h = target.height, data = target.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    let left = w, top = h, right = -1, bottom = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (data[(y * w + x) * 4 + 3] > 8) { if (x < left) left = x; if (x > right) right = x; if (y < top) top = y; if (y > bottom) bottom = y; }
+    if (right < left || (left === 0 && top === 0 && right === w - 1 && bottom === h - 1)) return false;
+    const image = target.getContext("2d").getImageData(left, top, right - left + 1, bottom - top + 1);
+    target.width = image.width; target.height = image.height; target.getContext("2d").putImageData(image, 0, 0);
+    return { left, top, width: image.width, height: image.height };
+  }
+  function autoCrop() {
+    if (layer) {
+      const oldW = layer.w, oldH = layer.h, oldPixelW = layer.canvas.width, oldPixelH = layer.canvas.height;
+      remember(); const cut = cropCanvasToAlpha(layer.canvas);
+      if (!cut) { undoStack.pop(); undoBtn.disabled = !undoStack.length; return say("No transparent outer border to trim yet. Remove the background first."); }
+      layer.x += cut.left * oldW / oldPixelW; layer.y += cut.top * oldH / oldPixelH; layer.w = cut.width * oldW / oldPixelW; layer.h = cut.height * oldH / oldPixelH;
+    } else {
+      remember(); const cut = cropCanvasToAlpha(base);
+      if (!cut) { undoStack.pop(); undoBtn.disabled = !undoStack.length; return say("No transparent outer border to trim yet. Remove the background first."); }
+      canvas.width = base.width; canvas.height = base.height;
+    }
+    selection = null; paint(); say("Trimmed transparent borders to the visible image content.");
+  }
+  async function removeSampledBackground() {
+    if (!sample) return say("Pick a background pixel first.");
+    const target = sample.layer && layer ? layer.canvas : base;
+    if (sample.layer && !layer) return say("That layer is no longer available. Pick its background again.");
+    const image = target.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, target.width, target.height);
+    const seed = sample.layer ? { x: clamp(Math.round((sample.x - layer.x) * target.width / layer.w), 0, target.width - 1), y: clamp(Math.round((sample.y - layer.y) * target.height / layer.h), 0, target.height - 1) } : { x: clamp(Math.round(sample.x), 0, target.width - 1), y: clamp(Math.round(sample.y), 0, target.height - 1) };
+    const seedIndex = seed.y * target.width + seed.x, p = seedIndex * 4, color = [image.data[p], image.data[p + 1], image.data[p + 2]], tolerance = Number(modal.querySelector("#ie-tolerance").value);
+    remember(); await removeConnectedColor(target, color, [seedIndex], tolerance); sample = null; removeBg.disabled = true; modal.querySelector(".ie-swatch").style.background = "transparent"; modal.querySelector(".ie-swatch").setAttribute("aria-label", "No color sampled"); paint(); say("Removed connected pixels matching the picked color. Auto-crop can trim the transparent border.");
+  }
+  async function removeAutoBackground(trim = false) {
+    const target = activeCanvas(), image = target.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, target.width, target.height), detected = edgeBackground(image, target.width, target.height);
+    if (!detected) { say("I couldn't find one flat color across the edges. Pick the background color manually, or use a subject-segmentation model for a detailed photo."); return false; }
+    const tolerance = Number(modal.querySelector("#ie-tolerance").value), seeds = edgeSeeds(image, target.width, target.height, detected.color, tolerance);
+    if (!seeds.length) { say("The edge color was detected, but no matching connected region was found. Increase tolerance or pick the background manually."); return false; }
+    remember(); await removeConnectedColor(target, detected.color, seeds, tolerance);
+    if (trim) {
+      if (layer) { const oldW = layer.w, oldH = layer.h, oldPixelW = layer.canvas.width, oldPixelH = layer.canvas.height, cut = cropCanvasToAlpha(layer.canvas); if (cut) { layer.x += cut.left * oldW / oldPixelW; layer.y += cut.top * oldH / oldPixelH; layer.w = cut.width * oldW / oldPixelW; layer.h = cut.height * oldH / oldPixelH; } }
+      else { const cut = cropCanvasToAlpha(base); if (cut) { canvas.width = base.width; canvas.height = base.height; } }
+    }
+    sample = null; removeBg.disabled = true; modal.querySelector(".ie-swatch").style.background = "transparent"; paint(); say("Detected and removed the flat edge background, then " + (trim ? "trimmed transparent edges. " : "") + "Review the result; complex scenes need semantic segmentation."); return true;
   }
   async function generateLayer() {
     const prompt = modal.querySelector("#ie-element-prompt").value.trim();
     if (!prompt) return say("Describe the object you want to add first.");
     if (typeof window.__envGenerateImage !== "function") return say("Enable Image generation in Settings and wait for the model to load.");
     commitLayer(); const button = modal.querySelector('[data-ie="generate"]'); button.disabled = true;
-    say("Generating an isolated object. A plain background is easiest to remove.");
+    say("Generating an isolated object, then automatically removing its flat background and trimming transparent edges.");
     try {
       const result = await window.__envGenerateImage("Isolated subject: " + prompt + ". Centered, fully visible, on a perfectly flat pure green background (#00ff00), even lighting, no shadows on the background, no text or extra objects.", (stage, message, percent) => say((stage === "load" ? "Loading model · " : "Generating · ") + message + (Number.isFinite(percent) ? " · " + Math.round(percent) + "%" : "")));
       const objectCanvas = document.createElement("canvas"); objectCanvas.width = result.imageData.width; objectCanvas.height = result.imageData.height;
       objectCanvas.getContext("2d").putImageData(result.imageData, 0, 0);
       const scale = Math.min(1, canvas.width * 0.62 / objectCanvas.width, canvas.height * 0.62 / objectCanvas.height);
       layer = { canvas: objectCanvas, x: Math.round((canvas.width - objectCanvas.width * scale) / 2), y: Math.round((canvas.height - objectCanvas.height * scale) / 2), w: objectCanvas.width * scale, h: objectCanvas.height * scale };
-      sample = { layer: true, x: layer.x + layer.w * 0.05, y: layer.y + layer.h * 0.05 }; removeBg.disabled = false; paint();
-      say("Object generated. The green background is sampled; remove it, then drag the object into place. Inspect the edges before saving.");
+      paint(); const cleaned = await removeAutoBackground(true);
+      if (layer) say(cleaned ? "Object generated, background cleaned, and transparent border trimmed. Drag it into place, then save." : "Object generated, but its background was not flat enough for automatic removal. Use Pick background color, then Auto-crop transparent edges.");
     } catch (error) { say(error?.message || "Could not generate that object."); }
     finally { button.disabled = false; }
   }
@@ -161,9 +222,28 @@
       canvas.width = base.width = Math.max(1, Math.round(bitmap.width * scale)); canvas.height = base.height = Math.max(1, Math.round(bitmap.height * scale));
       baseCtx.clearRect(0, 0, base.width, base.height); baseCtx.drawImage(bitmap, 0, 0, base.width, base.height); bitmap.close?.();
       sourceName = String(name || "image.png"); selection = null; layer = null; sample = null; picking = false; undoStack = []; undoBtn.disabled = true; removeBg.disabled = true;
-    modal.querySelector(".ie-name").textContent = sourceName; modal.querySelector("#ie-element-prompt").value = ""; paint();
-      modal.classList.add("open"); say("Drag on the image to select an area. Generate a separate object if you want to layer it onto this scene.");
+    modal.querySelector(".ie-name").textContent = sourceName; modal.querySelector("#ie-element-prompt").value = ""; modal.querySelector(".ie-swatch").style.background = "transparent"; paint();
+      modal.classList.add("open"); say("Use Auto remove flat background for a plain backdrop, then Auto-crop transparent edges. Use Pick background color for a specific region.");
     } catch (error) { say(error?.message || "Could not open the image."); modal.classList.add("open"); }
+  }
+  async function autoProcess(source, name, options = {}) {
+    const bitmap = typeof source === "string" ? await createImageBitmap(await (async () => { const r = await fetch(source); if (!r.ok) throw new Error("Could not read the attached image."); return r.blob(); })()) : await createImageBitmap(source);
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height)), target = document.createElement("canvas");
+    target.width = Math.max(1, Math.round(bitmap.width * scale)); target.height = Math.max(1, Math.round(bitmap.height * scale));
+    target.getContext("2d", { willReadFrequently: true }).drawImage(bitmap, 0, 0, target.width, target.height); bitmap.close?.();
+    let removed = false, cropped = false;
+    if (options.removeBackground) {
+      const image = target.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, target.width, target.height), detected = edgeBackground(image, target.width, target.height);
+      if (!detected) return { ok: false, message: "I couldn't find a flat background touching the image edges. This photo needs a subject-segmentation model for a reliable automatic cutout." };
+      const tolerance = Number(options.tolerance || modal.querySelector("#ie-tolerance").value), seeds = edgeSeeds(image, target.width, target.height, detected.color, tolerance);
+      if (!seeds.length) return { ok: false, message: "The background color was not consistently connected at the edges. Nothing was changed." };
+      await removeConnectedColor(target, detected.color, seeds, tolerance); removed = true;
+    }
+    if (options.crop) cropped = !!cropCanvasToAlpha(target);
+    if (!removed && !cropped) return { ok: false, message: options.crop ? "There are no transparent outer edges to crop. Specify which part of the image you want cropped." : "No automatic image edit was requested." };
+    const blob = await new Promise(resolve => target.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("The edited image could not be exported.");
+    return { ok: true, blob, name: String(name || "image.png").replace(/\.[^.]+$/, "") + "-edited.png", removed, cropped };
   }
 
   canvas.addEventListener("pointerdown", event => {
@@ -172,7 +252,8 @@
       picking = false;
       if (layer && p.x >= layer.x && p.x <= layer.x + layer.w && p.y >= layer.y && p.y <= layer.y + layer.h) sample = { layer: true, x: p.x, y: p.y };
       else sample = { layer: false, x: p.x, y: p.y };
-      removeBg.disabled = false; say("Background color sampled. Adjust tolerance, then remove the connected matching area."); return;
+      const target = sample.layer && layer ? layer.canvas : base, sx = sample.layer ? clamp(Math.round((sample.x - layer.x) * target.width / layer.w), 0, target.width - 1) : Math.round(sample.x), sy = sample.layer ? clamp(Math.round((sample.y - layer.y) * target.height / layer.h), 0, target.height - 1), px = target.getContext("2d", { willReadFrequently: true }).getImageData(sx, sy, 1, 1).data;
+      removeBg.disabled = false; modal.querySelector(".ie-swatch").style.background = `rgb(${px[0]},${px[1]},${px[2]})`; modal.querySelector(".ie-swatch").setAttribute("aria-label", `Sampled RGB ${px[0]}, ${px[1]}, ${px[2]}`); say(`Picked RGB ${px[0]}, ${px[1]}, ${px[2]} from the ${sample.layer ? "active layer" : "base image"}. Adjust tolerance, then remove the connected matching area.`); return;
     }
     if (layer && p.x >= layer.x && p.x <= layer.x + layer.w && p.y >= layer.y && p.y <= layer.y + layer.h) { drag = { x: p.x, y: p.y, lx: layer.x, ly: layer.y }; return; }
     if (layer) commitLayer();
@@ -194,6 +275,8 @@
     const action = button.dataset.ie;
     if (action === "close") { modal.classList.remove("open"); return; }
     if (action === "crop") doCrop();
+    if (action === "auto-crop") autoCrop();
+    if (action === "auto-bg") removeAutoBackground().catch(error => say(error?.message || "Automatic background removal failed."));
     if (action === "copy") createLayer(false);
     if (action === "move") createLayer(true);
     if (action === "sample") { picking = true; say("Click the background color you want to make transparent."); }
@@ -206,5 +289,5 @@
   modal.querySelector("#ie-tolerance").addEventListener("input", event => { modal.querySelector(".ie-tolerance-value").textContent = event.target.value; });
   modal.addEventListener("click", event => { if (event.target === modal) modal.classList.remove("open"); });
   document.addEventListener("keydown", event => { if (event.key === "Escape") modal.classList.remove("open"); });
-  window.EnvImageTools = { open };
+  window.EnvImageTools = { open, autoProcess };
 })();
