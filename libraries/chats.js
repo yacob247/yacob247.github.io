@@ -140,34 +140,56 @@
   const exportJson = async ids => { const l = (await everything()).filter(c => !ids || ids.includes(c.id)); download("ai-chats-" + stamp() + ".json", JSON.stringify(build(l), null, 2), "application/json"); };
   const exportJsonl = async ids => { const l = (await everything()).filter(c => !ids || ids.includes(c.id)); download("ai-chats-" + stamp() + ".jsonl", lines(l), "application/x-ndjson"); };
 
-  /* ---------- panel ---------- */
+  /* ---------- persistent left sidebar ---------- */
   function ui() {
-    const css = document.createElement("style");
-    css.textContent = "#chbtn{font:12px system-ui;background:var(--pill);border:1px solid var(--line);border-radius:999px;padding:3px 11px;color:var(--text)}#chbtn:hover{background:var(--pillon)}" +
-      "#chpanel{display:none;position:fixed;top:44px;left:12px;z-index:50;width:min(380px,calc(100vw - 24px));max-height:72vh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:12px;font:13px system-ui;box-shadow:0 12px 40px #0009}" +
-      "#chpanel.on{display:block}#chpanel .row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}#chpanel button{font:12px system-ui;background:var(--pill);border:1px solid var(--line);border-radius:8px;padding:5px 10px;color:var(--text)}#chpanel button:hover{background:var(--pillon)}" +
-      "#chpanel .pri{background:var(--accent);color:#191919;border-color:var(--accent);font-weight:600}#chpanel .it{border-top:1px solid var(--line);padding:8px 0}#chpanel .it b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#chpanel small{color:var(--mute)}#chpanel .it .row{margin:6px 0 0}";
-    document.head.append(css);
-    const b = document.createElement("button"); b.id = "chbtn"; b.textContent = "🗂 Chats";
-    const sp = document.querySelector("#left .top .sp"); sp.parentNode.insertBefore(b, sp);
-    const p = document.createElement("div"); p.id = "chpanel"; document.body.append(p);
-    b.onclick = () => { p.classList.toggle("on"); refresh(); };
-    p.onclick = async e => {
-      const t = e.target.closest("button"); if (!t) return; const a = t.dataset.a, id = t.dataset.id;
-      if (a === "new") newChat(); else if (a === "json") exportJson(); else if (a === "jsonl") exportJsonl();
-      else if (a === "clear" && confirm("Delete every saved chat and uploaded-file record from this browser? This cannot be undone.")) { await clearAll(); cur = blank(); window.__chat && window.__chat.reset(); refresh(); }
-      else if (a === "one-json") exportJson([id]); else if (a === "one-jsonl") exportJsonl([id]);
-      else if (a === "open") openChat(id);
-      else if (a === "del" && confirm("Delete this saved chat?")) { await del(id); if (cur.id === id) newChat(true); refresh(); }
-    };
+    const list = document.getElementById("chat-list"), newButton = document.getElementById("ch-new"), search = document.getElementById("ch-search");
+    if (!list || !newButton || !search) return;
+    newButton.onclick = () => newChat();
+    search.addEventListener("input", refresh);
+    list.addEventListener("click", async e => {
+      const trigger = e.target.closest(".chat-menu-trigger");
+      if (trigger) {
+        const entry = trigger.closest(".chat-entry"), menu = entry.querySelector(".chat-actions"), opening = menu.hidden;
+        list.querySelectorAll(".chat-actions").forEach(x => x.hidden = true);
+        list.querySelectorAll(".chat-menu-trigger").forEach(x => x.setAttribute("aria-expanded", "false"));
+        menu.hidden = !opening; trigger.setAttribute("aria-expanded", String(opening)); return;
+      }
+      const actionButton = e.target.closest("[data-a]"); if (!actionButton) return;
+      const action = actionButton.dataset.a, id = actionButton.dataset.id;
+      list.querySelectorAll(".chat-actions").forEach(x => x.hidden = true);
+      list.querySelectorAll(".chat-menu-trigger").forEach(x => x.setAttribute("aria-expanded", "false"));
+      if (action === "open") { await openChat(id); return; }
+      if (action === "one-json") { exportJson([id]); return; }
+      if (action === "rename") {
+        const chat = (await all()).find(x => x.id === id) || (cur.id === id ? cur : null); if (!chat) return;
+        const title = prompt("Rename this chat", chat.title || "New chat");
+        if (title && title.trim()) { chat.title = title.trim().slice(0, 80); if (cur.id === id) cur.title = chat.title; await put(strip(chat)); refresh(); }
+        return;
+      }
+      if (action === "del" && confirm("Delete this chat from this browser?")) {
+        await del(id); if (cur.id === id) newChat(true); else refresh();
+      }
+    });
+    document.addEventListener("click", e => {
+      if (!e.target.closest("#chat-list")) {
+        list.querySelectorAll(".chat-actions").forEach(x => x.hidden = true);
+        list.querySelectorAll(".chat-menu-trigger").forEach(x => x.setAttribute("aria-expanded", "false"));
+      }
+    });
     refresh();
   }
   async function refresh() {
-    const p = document.getElementById("chpanel"); if (!p || !p.classList.contains("on")) return;
-    const list = (await everything()).reverse(), esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-    p.innerHTML = '<div class="row"><button class="pri" data-a="new">＋ New chat</button><button data-a="json">Export all · JSON</button><button data-a="jsonl">Export all · JSONL</button><button data-a="clear">Delete all chats</button></div>' +
-      (list.length ? list.map(c => '<div class="it"><b>' + esc(c.title) + (c.id === cur.id ? " ·  current" : "") + '</b><small>' + new Date(c.updated).toLocaleString() + " · " + c.messages.length + " messages · " + c.files.length + ' files</small>' +
-        '<div class="row"><button data-a="open" data-id="' + c.id + '">Open</button><button data-a="one-json" data-id="' + c.id + '">JSON</button><button data-a="one-jsonl" data-id="' + c.id + '">JSONL</button><button data-a="del" data-id="' + c.id + '">Delete</button></div></div>').join("") : "<small>No saved chats yet. Every message you send is saved automatically.</small>");
+    const list = document.getElementById("chat-list"); if (!list) return;
+    const esc = s => String(s || "").replace(/[&<>\"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;" }[c]));
+    const chats = await all();
+    if ((cur.messages.length || cur.title === "New chat") && !chats.some(c => c.id === cur.id)) chats.push(strip(cur));
+    const query = document.getElementById("ch-search")?.value.trim().toLowerCase() || "";
+    const rows = chats.sort((a,b) => String(b.updated).localeCompare(String(a.updated))).filter(c => !query || String(c.title).toLowerCase().includes(query));
+    list.innerHTML = rows.length ? rows.map(c => `<div class="chat-entry ${c.id === cur.id ? "active" : ""}" data-id="${esc(c.id)}">
+      <button type="button" class="chat-row-main" data-a="open" data-id="${esc(c.id)}" title="Open ${esc(c.title)}"><span class="chat-row-title">${esc(c.title || "New chat")}</span><span class="chat-row-date">${new Date(c.updated).toLocaleDateString()} · ${c.messages.length} messages</span></button>
+      <button type="button" class="chat-menu-trigger" data-a="menu" data-id="${esc(c.id)}" aria-label="Actions for ${esc(c.title)}" aria-expanded="false">⋯</button>
+      <div class="chat-actions" hidden><button type="button" data-a="rename" data-id="${esc(c.id)}">Rename</button><button type="button" data-a="one-json" data-id="${esc(c.id)}">Export chat</button><button type="button" class="danger" data-a="del" data-id="${esc(c.id)}">Delete chat</button></div>
+    </div>`).join("") : `<div class="chat-empty">${query ? "No chats match your search." : "Your saved chats will appear here."}</div>`;
   }
   function busy() { return document.body.classList.contains("busy"); }
   function newChat(force) { if (busy() && !force) return; cur = blank(); pending = null; window.__chat && window.__chat.reset(); refresh(); }
@@ -175,7 +197,7 @@
     if (busy()) return; const c = (await all()).find(x => x.id === id); if (!c) return;
     cur = c; pending = null; window.__chat.reset();
     for (const m of c.messages) m.role === "user" ? window.__chat.show("user", m.text) : window.__chat.show("assistant", m.text, m.code && { lang: m.code.language, name: m.code.filename, code: m.code.content });
-    document.getElementById("chpanel").classList.remove("on");
+    refresh();
   }
 
   window.CHATS = { begin, end, newChat, exportJson, exportJsonl, clearAll, findRelated, open: openChat, _build: build, _lines: lines };
