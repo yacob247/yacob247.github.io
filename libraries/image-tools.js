@@ -252,7 +252,7 @@
       picking = false;
       if (layer && p.x >= layer.x && p.x <= layer.x + layer.w && p.y >= layer.y && p.y <= layer.y + layer.h) sample = { layer: true, x: p.x, y: p.y };
       else sample = { layer: false, x: p.x, y: p.y };
-      const target = sample.layer && layer ? layer.canvas : base, sx = sample.layer ? clamp(Math.round((sample.x - layer.x) * target.width / layer.w), 0, target.width - 1) : Math.round(sample.x), sy = sample.layer ? clamp(Math.round((sample.y - layer.y) * target.height / layer.h), 0, target.height - 1), px = target.getContext("2d", { willReadFrequently: true }).getImageData(sx, sy, 1, 1).data;
+      const target = sample.layer && layer ? layer.canvas : base, sx = sample.layer ? clamp(Math.round((sample.x - layer.x) * target.width / layer.w), 0, target.width - 1) : Math.round(sample.x), sy = sample.layer ? clamp(Math.round((sample.y - layer.y) * target.height / layer.h), 0, target.height - 1) : Math.round(sample.y), px = target.getContext("2d", { willReadFrequently: true }).getImageData(sx, sy, 1, 1).data;
       removeBg.disabled = false; modal.querySelector(".ie-swatch").style.background = `rgb(${px[0]},${px[1]},${px[2]})`; modal.querySelector(".ie-swatch").setAttribute("aria-label", `Sampled RGB ${px[0]}, ${px[1]}, ${px[2]}`); say(`Picked RGB ${px[0]}, ${px[1]}, ${px[2]} from the ${sample.layer ? "active layer" : "base image"}. Adjust tolerance, then remove the connected matching area.`); return;
     }
     if (layer && p.x >= layer.x && p.x <= layer.x + layer.w && p.y >= layer.y && p.y <= layer.y + layer.h) { drag = { x: p.x, y: p.y, lx: layer.x, ly: layer.y }; return; }
