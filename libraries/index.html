@@ -2723,6 +2723,7 @@ async function videoStoryboard(file, label) {
     try {
       if(window.__envizionPrefs?.audioAutoTranscribe===false)throw new Error("Automatic audio transcription is turned off in Workspace settings.");
       if(window.__envizionPrefs?.useFiles===false)throw new Error("File use is turned off in Workspace settings.");
+      try{PCM_CACHE.set(file,await decodeAudio16k(file));audioBlob=file;return {sheets,duration,sampleTimes:stamps,audioBlob,audioError:""};}catch(_){}
       const capture=video.captureStream||video.mozCaptureStream;if(!capture||!window.MediaRecorder)throw new Error("This browser cannot capture the video's audio track.");
       await new Promise((resolve,reject)=>{if(video.currentTime===0)return resolve();video.addEventListener("seeked",resolve,{once:true});video.currentTime=0;setTimeout(()=>reject(new Error("Could not restart video for audio transcription.")),5000);});
       const captured=capture.call(video),audioTracks=captured.getAudioTracks();if(!audioTracks.length)throw new Error("The video has no readable audio track.");
@@ -2859,6 +2860,15 @@ function transcribeAudio(file, alreadyBusy = false, background = false) {
   updateTemp();
   return file.transcriptionRun;
 }
+const PCM_CACHE=new WeakMap();
+async function decodeAudio16k(blob){
+  if(PCM_CACHE.has(blob))return PCM_CACHE.get(blob);
+  const AC=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+  const buf=await new AC(1,1,16000).decodeAudioData(await blob.arrayBuffer());
+  const off=new AC(1,Math.max(1,Math.ceil(buf.duration*16000)),16000),src=off.createBufferSource();
+  src.buffer=buf;src.connect(off.destination);src.start();
+  const pcm=(await off.startRendering()).getChannelData(0);PCM_CACHE.set(blob,pcm);return pcm;
+}
 async function transcribeAudioNow(file, alreadyBusy = false, background = false) {
   if (!file.blob) throw new Error("The audio file is no longer available. Attach it again.");
   if (file.blob.size > 150 * 1024 * 1024) throw new Error("This local model is limited to audio files under 150 MB.");
@@ -2873,15 +2883,21 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false)
     // task explicitly in transcription mode (never translate speech to English).
     const language = String(window.__envAudioLanguage || "auto").trim().toLowerCase() || "auto";
     const options = { chunk_length_s:30, stride_length_s:5, task:"transcribe", return_language:true, language:language === "auto" ? null : language };
-    let result = await transcriber(url, options);
-    let text = String(result?.text || result?.[0]?.text || "").trim();
-    const detectedLanguage = result?.language || result?.chunks?.find?.(chunk => chunk?.language)?.language || "";
-    // If Whisper identifies Arabic but emits Latin-script text, retry once with
-    // Arabic pinned. This only adds work on a detected mismatch.
-    if (language === "auto" && /^arabic$/i.test(detectedLanguage) && !/[\u0600-\u06FF]/.test(text)) {
-      result = await transcriber(url, { ...options, language:"arabic" });
-      text = String(result?.text || result?.[0]?.text || "").trim();
+    const pcm = await decodeAudio16k(file.blob), SEG = 16000 * 120, parts = [], total = Math.max(1, Math.ceil(pcm.length / SEG));
+    let detectedLanguage = "", lang = language;
+    for (let k = 0; k < total; k++) {
+      if (!background) status("transcribing audio locally · part " + (k + 1) + " of " + total + "…");
+      const seg = pcm.slice(k * SEG, Math.min(pcm.length, (k + 1) * SEG));
+      if (seg.length < 3200) continue;
+      let r = await transcriber(seg, { ...options, language: lang === "auto" ? null : lang });
+      let t = String(r?.text || r?.[0]?.text || "").trim();
+      const dl = r?.language || r?.chunks?.find?.(c => c?.language)?.language || "";
+      if (!detectedLanguage && dl) detectedLanguage = dl;
+      if (lang === "auto" && /^arabic$/i.test(dl) && !/[\u0600-\u06FF]/.test(t)) { r = await transcriber(seg, { ...options, language:"arabic" }); t = String(r?.text || r?.[0]?.text || "").trim(); }
+      if (lang === "auto" && detectedLanguage) lang = String(detectedLanguage).toLowerCase();
+      if (t) parts.push(t);
     }
+    let text = parts.join(" ").trim();
     if (!text) throw new Error("Whisper returned an empty transcript.");
     file.rawTranscript = text;
     const cleaned = collapseWhisperRepetition(text); text = cleaned.text; file.transcriptionRepeatCollapsed = cleaned.collapsed;
