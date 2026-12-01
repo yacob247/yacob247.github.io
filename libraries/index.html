@@ -2628,9 +2628,10 @@ function buildAudioCard(file, sourceUrl = "") {
   const update=()=>{const pct=audio.duration?audio.currentTime/audio.duration:0;elapsed.textContent=fmt(audio.currentTime);duration.textContent=fmt(audio.duration);wave.style.setProperty("--audio-progress",(pct*100)+"%");wave.dataset.tip=Math.round(pct*100)+"% complete";wave.title=wave.dataset.tip;wave.querySelectorAll("i").forEach((x,i)=>x.classList.toggle("passed",i/64<=pct));};
   play.onclick=()=>audio.paused?audio.play().catch(()=>{}):audio.pause();audio.onplay=()=>{play.textContent="Ⅱ";play.setAttribute("aria-label","Pause audio");card.classList.add("playing");};audio.onpause=audio.onended=()=>{play.textContent="▶";play.setAttribute("aria-label","Play audio");card.classList.remove("playing");};audio.ontimeupdate=audio.onloadedmetadata=update;
   const seek=e=>{if(!audio.duration)return;const r=wave.getBoundingClientRect(),p=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));audio.currentTime=p*audio.duration;update();};wave.onclick=seek;wave.onkeydown=e=>{if((e.key==="ArrowRight"||e.key==="ArrowLeft")&&audio.duration){audio.currentTime=Math.max(0,Math.min(audio.duration,audio.currentTime+(e.key==="ArrowRight"?5:-5)));update();}};
-  card.audio=audio;card.setTranscript=(value,loading=false)=>{words.textContent=value|| (loading?"Transcribing locally…":"Transcript will appear here when ready.");};update();return card;
+  card.audio=audio;card.setTranscript=(value,loading=false,info="")=>{words.textContent=(value||(loading?"Transcribing locally…":"Transcript will appear here when ready."))+(loading&&value?" ▍":"");let el=transcript.querySelector(".audio-live-info");if(loading&&info){if(!el){el=document.createElement("div");el.className="audio-live-info";el.style.cssText="margin-top:6px;font:12px system-ui;color:var(--mute)";transcript.append(el);}el.textContent=info;}else if(el)el.remove();};update();return card;
 }
-function refreshAudioCards(file){document.querySelectorAll(".audio-master-card").forEach(card=>{if(card.dataset.audioName===file.name)card.setTranscript(file.extractedText,file.transcriptionLoading);});}
+const audioShownText=f=>f.transcriptionLoading?(f.liveTranscript||""):(f.extractedText||f.liveTranscript||"");
+function refreshAudioCards(file){document.querySelectorAll(".audio-master-card").forEach(card=>{if(card.dataset.audioName===file.name)card.setTranscript(audioShownText(file),file.transcriptionLoading,file.transcriptionInfo);});}
 function renderAttach(c) {
   const f = c.attach, box = $("codeview"); box.innerHTML = "";
   (c.previewUrls || []).forEach(URL.revokeObjectURL); c.previewUrls = [];
@@ -2646,20 +2647,21 @@ function renderAttach(c) {
     const audioCard=buildAudioCard(f,previewUrl(f.blob));body.append(audioCard);
     btn("Open audio in player", () => window.open(URL.createObjectURL(f.blob), "_blank", "noopener"));
     const note=document.createElement("p");note.style.cssText="padding:0 16px;color:var(--mute);font:13px system-ui";note.textContent=f.transcriptionLoading?"Transcribing locally in the background. You can keep chatting; this audio is excluded from chat context until its transcript is ready.":f.extractedText?"Transcript is ready and available to the assistant."+(f.detectedLanguage?" Detected language: "+f.detectedLanguage+".":"")+(f.transcriptionRepeatCollapsed?" An obvious repeated decoding loop was shortened; the source audio is available to rerun.":""):"The audio stays in this browser. It is transcribed automatically when auto-transcription is enabled in Workspace settings.";body.append(note);
-    audioCard.setTranscript(f.extractedText,f.transcriptionLoading);
+    audioCard.setTranscript(audioShownText(f),f.transcriptionLoading,f.transcriptionInfo);
     const stemResults=document.createElement("div");stemResults.style.cssText="padding:4px 12px 16px";body.append(stemResults);
     const showStems=stems=>{stemResults.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=stems?.[key];if(!url)continue;const section=document.createElement("section");section.style.cssText="margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card)";const title=document.createElement("strong");title.textContent=label;const player=buildAudioCard({name:f.name+" · "+label,transcript:"Separated "+label.toLowerCase()+" track."},url);player.style.width="100%";const link=document.createElement("a");link.href=url;link.download=f.name.replace(/\.[^.]+$/,"" )+" - "+label.toLowerCase()+".wav";link.textContent="Download "+label+" WAV";const use=document.createElement("button");use.type="button";use.textContent="Use this output in chat";use.onclick=async()=>{use.disabled=true;try{const response=await fetch(url);if(!response.ok)throw new Error("Could not read the separated output.");const blob=await response.blob();await addFiles([new File([blob],f.name.replace(/\.[^.]+$/,"")+" - "+label.toLowerCase()+".wav",{type:"audio/wav"})]);}catch(error){note.textContent="Could not use separated output: "+(error?.message||error);}finally{use.disabled=false;}};section.append(title,player,link,use);stemResults.append(section);}};
     const separatorEnabled=window.__envizionPrefs?.vocalSeparation===true;
     const separate=btn("Separate vocals and instrumental",()=>{});separate.title=separatorEnabled?"Separate both tracks locally with BS-RoFormer from R2":"Turn on Vocal separation in Workspace → Controls first";
     separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){note.textContent="Turn on Vocal separation in Workspace → Controls to load the model from your R2 bucket.";return;}separate.disabled=true;separate.textContent="Separating audio…";note.textContent="Pausing Qwen and Whisper to free GPU memory, then separating locally in one pass. Your audio is not uploaded.";try{if(typeof window.__envVocalSeparator?.separate!=="function")throw new Error("vocal-separator.js is not loaded. Deploy it beside index.html and reload.");f.vocalStems=await runAudioSeparation(f.blob,f.name);showStems(f.vocalStems);note.textContent="Separation is complete. Listen to or download either WAV track.";}catch(error){note.textContent="Vocal separation failed: "+(error?.message||error);separate.disabled=false;separate.textContent="Retry vocal separation";}};
     if(f.vocalStems)showStems(f.vocalStems);
-    if (!f.transcriptionLoading) { const transcribe=btn(f.extractedText?"Transcribe original again":f.transcriptionError?"Retry transcription":"Transcribe now",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Transcribing original audio…";f.transcriptionError="";note.textContent="Transcribing the original attached audio. Separated stems do not replace this source.";try{await transcribeAudio(f);}catch(error){f.transcriptionError=error?.message||String(error);note.textContent="Transcription failed: "+f.transcriptionError;}finally{renderAttach(c);}};}
+    if (!f.transcriptionLoading) { const transcribe=btn(f.extractedText?"Transcribe original again":f.transcriptionError?"Retry transcription":"Transcribe now",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Transcribing original audio…";f.transcriptionError="";note.textContent="Transcribing the original attached audio. Separated stems do not replace this source.";try{await transcribeAudio(f,false,false,{resume:!!f.txState});}catch(error){if(!error?.cancelled){f.transcriptionError=error?.message||String(error);note.textContent="Transcription failed: "+f.transcriptionError+(f.txState?" Press Retry to resume from where it stopped.":"");}}finally{renderAttach(c);}};}
+    else { const restart=btn("Stop & restart transcription",()=>{});restart.onclick=()=>{restart.disabled=true;restart.textContent="Restarting…";cancelTranscription(f,"restarted by you");f.transcriptionError="";transcribeAudio(f,false,false,{force:true,resume:true}).catch(error=>{if(!error?.cancelled){f.transcriptionError=error?.message||String(error);}}).finally(()=>renderAttach(c));};}
   }
   else if (f.kind === "video") {
     const video=document.createElement("video");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=previewUrl(f.blob);video.style.cssText="display:block;width:min(900px,100%);max-height:70vh;margin:16px auto;background:#000;border-radius:10px";body.append(video);
     const transcriptTitle=document.createElement("h3");transcriptTitle.textContent="Video audio transcript";transcriptTitle.style.cssText="margin:14px 12px 4px;font:600 14px system-ui";body.append(transcriptTitle);
     const transcript=document.createElement("pre");transcript.style.cssText="white-space:pre-wrap;padding:8px 12px;font:13px/1.5 system-ui";transcript.textContent=f.videoTranscript||f.videoAudioError||"No video speech transcript yet.";body.append(transcript);
-    if(f.videoAudioBlob){const transcribe=btn(f.videoTranscript?"Transcribe original video audio again":"Transcribe video audio",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Transcribing locally…";try{const speech={name:f.name+" audio.webm",ext:"webm",blob:f.videoAudioBlob,text:"",extractedText:"",kind:"audio",skipAddToChat:true};await transcribeAudio(speech);f.videoTranscript=speech.extractedText;f.videoAudioError="";f.extractedText=[f.videoBaseText||f.text,"Spoken words transcribed from the video's audio track:\n"+f.videoTranscript].filter(Boolean).join("\n\n");f.text=f.extractedText;PY.mount(f.name+".audio-transcript.txt",new Blob([f.videoTranscript],{type:"text/plain;charset=utf-8"}));updateTemp();renderAttach(c);}catch(error){f.videoAudioError=error?.message||String(error);transcript.textContent="Transcription failed: "+f.videoAudioError;transcribe.disabled=false;transcribe.textContent="Retry video transcription";}};}
+    if(f.videoAudioBlob){const transcribe=btn(f.videoTranscript?"Transcribe original video audio again":"Transcribe video audio",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Transcribing locally…";try{const speech={onLive:t=>{transcript.textContent=t||"Transcribing locally…";},name:f.name+" audio.webm",ext:"webm",blob:f.videoAudioBlob,text:"",extractedText:"",kind:"audio",skipAddToChat:true};await transcribeAudio(speech);f.videoTranscript=speech.extractedText;f.videoAudioError="";f.extractedText=[f.videoBaseText||f.text,"Spoken words transcribed from the video's audio track:\n"+f.videoTranscript].filter(Boolean).join("\n\n");f.text=f.extractedText;PY.mount(f.name+".audio-transcript.txt",new Blob([f.videoTranscript],{type:"text/plain;charset=utf-8"}));updateTemp();renderAttach(c);}catch(error){f.videoAudioError=error?.message||String(error);transcript.textContent="Transcription failed: "+f.videoAudioError;transcribe.disabled=false;transcribe.textContent="Retry video transcription";}};}
     const sheets=tempFiles.filter(item=>item.videoSheet&&item.videoSourcePath===f.name);if(sheets.length){const heading=document.createElement("h3");heading.textContent="Video contact sheets";heading.style.cssText="margin:18px 12px 8px;font:600 14px system-ui";body.append(heading);const grid=document.createElement("div");grid.style.cssText="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:0 12px 16px";for(const sheet of sheets){const card=document.createElement("a");card.href=sheet.img;card.download=sheet.name;card.style.cssText="display:block;color:#f3bd50;text-decoration:none;font:12px system-ui";const image=document.createElement("img");image.src=sheet.img;image.alt=sheet.name;image.style.cssText="display:block;width:100%;height:100px;object-fit:cover;border-radius:7px;margin-bottom:4px";card.append(image,document.createTextNode("Sheet "+sheet.videoSheetNumber+" · "+sheet.videoSheetRange+" · Download"));grid.append(card);}body.append(grid);}
     if(f.videoAudioBlob){const tracks=document.createElement("section");tracks.style.cssText="padding:8px 12px 16px";const separate=btn("Separate vocals from video audio",()=>{});separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){tprog("Turn on Vocal separation in Workspace → Controls first.",true);return;}separate.disabled=true;separate.textContent="Separating locally…";tprog("Pausing Qwen and Whisper and freeing GPU memory before video-audio separation.");try{if(typeof window.__envVocalSeparator?.separate!=="function")throw new Error("vocal-separator.js is not loaded. Deploy it beside index.html and reload.");f.videoVocalStems=await runAudioSeparation(f.videoAudioBlob,f.name+" audio.webm");tracks.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=f.videoVocalStems[key];if(!url)continue;const h=document.createElement("strong");h.textContent=label;const player=document.createElement("audio");player.controls=true;player.preload="metadata";player.src=url;player.style.cssText="display:block;width:min(640px,100%);margin:6px 0 14px";const use=document.createElement("button");use.type="button";use.textContent="Use this output in chat";use.onclick=async()=>{use.disabled=true;try{const response=await fetch(url);if(!response.ok)throw new Error("Could not read the separated output.");const blob=await response.blob();await addFiles([new File([blob],f.name.replace(/\.[^.]+$/,"")+" - "+label.toLowerCase()+".wav",{type:"audio/wav"})]);}catch(error){tprog("Could not use separated output · "+(error?.message||error),true);}finally{use.disabled=false;}};tracks.append(h,player,use);}separate.textContent="Separate vocals from video audio";separate.disabled=false;}catch(error){tprog("Vocal separation failed · "+(error?.message||error),true);separate.textContent="Retry vocal separation";separate.disabled=false;}};body.append(tracks);}
   }
@@ -2812,21 +2814,45 @@ async function releaseSeparatorMemoryForOtherWork() {
   const state = separator.getState?.() || {};
   if (state.ready || state.loading) await separator.releaseMemory?.(window.__envizionPrefs?.vocalSeparation === true);
 }
+// ---- Whisper device + GPU-loss recovery ---------------------------------
+// Whisper starts on WebGPU. If the GPU is reset (Windows TDR, driver crash, VRAM
+// pressure) or the pipeline stalls, we drop the dead sessions and continue on CPU
+// (wasm) from the segment where we stopped instead of hanging forever.
+let whisperDevice = navigator.gpu ? "webgpu" : "wasm", whisperPipelineDevice = "", gpuLostNotified = false;
+const GPU_ERR = /webgpu|ortrun|instance reference|context.?lost|device.?(is )?lost|\bgpu\b|buffer_manager|compute pipeline|out of memory|stalled/i;
+function dropWhisper() {
+  const old = whisperPipeline;
+  whisperPipeline = null; whisperPipelineModel = ""; whisperPipelineDevice = ""; whisperPipelineLoading = null;
+  try { const r = old?.dispose?.(); if (r && r.catch) r.catch(() => {}); } catch (_) {}   // never await: a dead device can hang dispose()
+}
+function handleGpuFailure(why) {
+  const wasGpu = whisperDevice === "webgpu";
+  whisperDevice = "wasm";
+  dropWhisper();
+  if (wasGpu) {
+    // Qwen shares the same WebGPU device, so it is gone too. Let the next chat reload it.
+    if (engine) { try { engine.interruptGenerate?.(); } catch (_) {} engine = null; modelLoading = null; modelReleasedForSeparation = true; }
+    if (!gpuLostNotified) {
+      gpuLostNotified = true;
+      tprog("⚠ The GPU stopped responding (" + String(why || "unknown").slice(0, 80) + "). Whisper continues on the CPU. If chat does not recover, reload the page to restore the GPU.", true);
+    }
+  }
+}
 async function getWhisperPipeline(reportProgress = true) {
-  const selectedModel=window.__envAudioModel||"whisper-tiny";
-  if (whisperPipeline && whisperPipelineModel===selectedModel) return whisperPipeline;
+  const selectedModel=window.__envAudioModel||"whisper-tiny", device = navigator.gpu ? whisperDevice : "wasm";
+  if (whisperPipeline && whisperPipelineModel===selectedModel && whisperPipelineDevice===device) return whisperPipeline;
   if (whisperPipelineLoading) return whisperPipelineLoading;
   whisperPipelineLoading = (async () => {
     await releaseSeparatorMemoryForOtherWork();
-    if(whisperPipeline){await whisperPipeline.dispose?.();whisperPipeline=null;whisperPipelineModel="";}
-    if (modelLoading) { try { await modelLoading; } catch (_) {} }
-    const T = window.__envTransformers || await import(TJS), env = T.env;
+    if(whisperPipeline){const old=whisperPipeline;whisperPipeline=null;whisperPipelineModel="";whisperPipelineDevice="";try{const r=old.dispose?.();if(r&&r.catch)r.catch(()=>{});}catch(_){}}
+    if (modelLoading && device === "webgpu") { try { await modelLoading; } catch (_) {} }   // only the GPU path must wait for Qwen
+    const T = window.__envTransformers || (window.__envTransformers = await import(TJS)), env = T.env;
     const prior = { remoteHost:env.remoteHost, remotePathTemplate:env.remotePathTemplate, allowRemoteModels:env.allowRemoteModels, allowLocalModels:env.allowLocalModels, useBrowserCache:env.useBrowserCache };
     env.remoteHost=R2_BASE;env.remotePathTemplate="{model}/";env.allowRemoteModels=true;env.allowLocalModels=false;env.useBrowserCache=true;
-    try { return await T.pipeline("automatic-speech-recognition", selectedModel, { device:navigator.gpu?"webgpu":"wasm", dtype:"q4", progress_callback:p=>{if(reportProgress&&p.status==="progress"&&Number.isFinite(p.progress))status("downloading speech model · "+Math.round(p.progress*100)+"%");} }); }
+    try { return await T.pipeline("automatic-speech-recognition", selectedModel, { device, dtype:"q4", progress_callback:p=>{if(reportProgress&&p.status==="progress"&&Number.isFinite(p.progress))status("downloading speech model · "+Math.round(p.progress*100)+"%");} }); }
     finally { Object.assign(env,prior); }
   })();
-  try { whisperPipeline = await whisperPipelineLoading; whisperPipelineModel=selectedModel;return whisperPipeline; }
+  try { whisperPipeline = await whisperPipelineLoading; whisperPipelineModel=selectedModel; whisperPipelineDevice=device; return whisperPipeline; }
   catch (e) { whisperPipeline=null;whisperPipelineModel="";throw e; }
   finally { whisperPipelineLoading=null; }
 }
@@ -2848,17 +2874,37 @@ function collapseWhisperRepetition(value) {
   }
   return { text: out.join(" ").replace(/\s+([،؛؟,.!?])/g, "$1"), collapsed };
 }
-function transcribeAudio(file, alreadyBusy = false, background = false) {
-  if (file.transcriptionRun) return file.transcriptionRun;
-  file.transcriptionLoading = true;
-  file.transcriptionRun = runAudioWork("transcription", () => transcribeAudioNow(file, alreadyBusy, background)).finally(() => {
-    file.transcriptionLoading = false;
+function cancelError(token) { const e = new Error(token?.reason ? "Transcription stopped: " + token.reason : "Transcription stopped."); e.cancelled = true; return e; }
+function raceCancel(promise, token) {
+  return new Promise((resolve, reject) => {
+    if (token.cancelled) return reject(cancelError(token));
+    const prev = token.onCancel;
+    token.onCancel = () => { try { prev?.(); } catch (_) {} reject(cancelError(token)); };
+    promise.then(resolve, reject);
+  });
+}
+function cancelTranscription(file, reason = "cancelled") {
+  const tk = file.transcriptionToken;
+  if (tk && !tk.cancelled) { tk.cancelled = true; tk.reason = reason; try { tk.onCancel?.(); } catch (_) {} }
+  file.transcriptionRun = null; file.transcriptionLoading = false; file.transcriptionInfo = "";
+  refreshAudioCards(file);
+}
+function transcribeAudio(file, alreadyBusy = false, background = false, opts = {}) {
+  if (file.transcriptionRun && !opts.force) return file.transcriptionRun;
+  if (file.transcriptionRun) cancelTranscription(file, "restarted");
+  const token = { cancelled: false, reason: "", onCancel: null };
+  file.transcriptionToken = token;
+  file.transcriptionLoading = true; file.liveTranscript = ""; file.transcriptionInfo = "starting…";
+  if (!opts.resume) file.txState = null;
+  const run = runAudioWork("transcription", () => transcribeAudioNow(file, alreadyBusy, background, token, opts)).finally(() => {
+    if (file.transcriptionToken !== token) return;          // a newer run owns the file now
+    file.transcriptionLoading = false; file.transcriptionInfo = ""; file.transcriptionRun = null;
     refreshAudioCards(file);
-    file.transcriptionRun = null;
     updateTemp();
   });
-  updateTemp();
-  return file.transcriptionRun;
+  file.transcriptionRun = run;
+  updateTemp(); refreshAudioCards(file);
+  return run;
 }
 const PCM_CACHE=new WeakMap();
 async function decodeAudio16k(blob){
@@ -2869,45 +2915,137 @@ async function decodeAudio16k(blob){
   src.buffer=buf;src.connect(off.destination);src.start();
   const pcm=(await off.startRendering()).getChannelData(0);PCM_CACHE.set(blob,pcm);return pcm;
 }
-async function transcribeAudioNow(file, alreadyBusy = false, background = false) {
+// Cut the audio into <=30 s windows (Whisper's native window), preferring the quietest
+// moment near the end of each window so words are not split in half.
+function planAudioSegments(pcm) {
+  const SR = 16000, MAX = 30 * SR, MIN = 18 * SR, FR = 1600, out = [];
+  let s = 0;
+  while (s < pcm.length) {
+    let e = Math.min(pcm.length, s + MAX);
+    if (e < pcm.length) {
+      let best = e, bestE = Infinity;
+      for (let p = Math.max(s + MIN, e - 4 * SR); p + FR <= e; p += FR) {
+        let sum = 0; for (let i = p; i < p + FR; i += 4) sum += pcm[i] * pcm[i];
+        if (sum < bestE) { bestE = sum; best = p + (FR >> 1); }
+      }
+      e = best;
+    }
+    out.push([s, e]); s = e;
+  }
+  return out;
+}
+function audioRms(seg) { let sum = 0, n = 0; for (let i = 0; i < seg.length; i += 8) { sum += seg[i] * seg[i]; n++; } return Math.sqrt(sum / Math.max(1, n)); }
+// Run one segment with live token streaming and a stall watchdog (no tokens for a while = dead GPU).
+async function transcribeSegment(transcriber, seg, opts, token, onText, stallMs) {
+  let timer; let rejectStall;
+  const stalled = new Promise((_, rej) => { rejectStall = rej; });
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => rejectStall(Object.assign(new Error("Whisper stalled (no output for " + Math.round(stallMs / 1000) + "s)"), { stalled: true })), stallMs); };
+  arm();
+  let live = "", streamer = null;
+  try {
+    const T = window.__envTransformers;
+    if (T?.TextStreamer && transcriber.tokenizer) streamer = new T.TextStreamer(transcriber.tokenizer, {
+      skip_prompt: true, skip_special_tokens: true,
+      callback_function: txt => { live += txt; arm(); onText(live.trim()); },
+      token_callback_function: () => arm()
+    });
+  } catch (_) { streamer = null; }
+  const exec = withStreamer => transcriber(seg, withStreamer && streamer ? { ...opts, streamer } : opts);
+  try {
+    return await raceCancel(Promise.race([exec(true), stalled]), token);
+  } catch (e) {
+    if (!e?.cancelled && !e?.stalled && streamer && /streamer/i.test(String(e?.message || e))) { streamer = null; arm(); return await raceCancel(Promise.race([exec(false), stalled]), token); }
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+async function transcribeAudioNow(file, alreadyBusy = false, background = false, token = { cancelled: false }, opts = {}) {
   if (!file.blob) throw new Error("The audio file is no longer available. Attach it again.");
   if (file.blob.size > 150 * 1024 * 1024) throw new Error("This local model is limited to audio files under 150 MB.");
-  let url = "", locked = false;
+  let locked = false;
+  const where = () => whisperDevice === "webgpu" && navigator.gpu ? "GPU" : "CPU";
+  const say = t => { file.transcriptionInfo = t; if (!background) status(t); refreshAudioCards(file); };
   try {
     if (!alreadyBusy && !background && !busy) { setBusy(true); locked = true; }
-    if (!background) status("loading local Whisper audio model…");
-    const transcriber = await getWhisperPipeline(!background);
-    url = URL.createObjectURL(file.blob);
-    if (!background) status("transcribing audio locally…");
-    // Ask Whisper to detect and report its spoken language while keeping the
-    // task explicitly in transcription mode (never translate speech to English).
+    // Never translate speech to English: keep the task explicitly in transcription mode.
     const language = String(window.__envAudioLanguage || "auto").trim().toLowerCase() || "auto";
-    const options = { chunk_length_s:30, stride_length_s:5, task:"transcribe", return_language:true, language:language === "auto" ? null : language };
-    const pcm = await decodeAudio16k(file.blob), SEG = 16000 * 120, parts = [], total = Math.max(1, Math.ceil(pcm.length / SEG));
-    let detectedLanguage = "", lang = language;
-    for (let k = 0; k < total; k++) {
-      if (!background) status("transcribing audio locally · part " + (k + 1) + " of " + total + "…");
-      const seg = pcm.slice(k * SEG, Math.min(pcm.length, (k + 1) * SEG));
-      if (seg.length < 3200) continue;
-      let r = await transcriber(seg, { ...options, language: lang === "auto" ? null : lang });
-      let t = String(r?.text || r?.[0]?.text || "").trim();
-      const dl = r?.language || r?.chunks?.find?.(c => c?.language)?.language || "";
-      if (!detectedLanguage && dl) detectedLanguage = dl;
-      if (lang === "auto" && /^arabic$/i.test(dl) && !/[\u0600-\u06FF]/.test(t)) { r = await transcriber(seg, { ...options, language:"arabic" }); t = String(r?.text || r?.[0]?.text || "").trim(); }
-      if (lang === "auto" && detectedLanguage) lang = String(detectedLanguage).toLowerCase();
-      if (t) parts.push(t);
+    say("decoding audio…");
+    const pcm = await raceCancel(decodeAudio16k(file.blob), token);
+    const segs = planAudioSegments(pcm);
+    const st = (opts.resume && file.txState && file.txState.n === segs.length) ? file.txState : { n: segs.length, k: 0, parts: [], lang: language, detected: "" };
+    file.txState = st;            // survives a failure so "Retry" resumes instead of starting over
+    file.liveTranscript = st.parts.join(" ");
+    let lastPaint = 0;
+    const pushLive = (partial = "", force = false) => {
+      file.liveTranscript = (st.parts.join(" ") + " " + partial).trim();
+      const now = performance.now();
+      if (force || now - lastPaint > 80) {
+        lastPaint = now; refreshAudioCards(file);
+        try { file.onLive?.(file.liveTranscript); } catch (_) {}
+        if (!background && partial) status("transcribing · part " + Math.min(st.k + 1, segs.length) + "/" + segs.length + " · …" + partial.slice(-70));
+      }
+    };
+    pushLive("", true);
+    let cpuRetryUsed = false;
+    for (;;) {
+      let spoke = false;
+      while (st.k < segs.length) {
+        if (token.cancelled) throw cancelError(token);
+        const [a, b] = segs[st.k], seg = pcm.slice(a, b);
+        if (seg.length < 3200 || audioRms(seg) < 0.0015) { st.k++; continue; }   // silence: Whisper would hallucinate
+        spoke = true;
+        let attempt = 0, text = "", detected = "";
+        for (;;) {
+          try {
+            say("transcribing · part " + (st.k + 1) + " of " + segs.length + " · " + where() + (attempt ? " (retry " + attempt + ")" : ""));
+            const transcriber = await raceCancel(getWhisperPipeline(!background), token);
+            const o = { chunk_length_s: 30, stride_length_s: 5, task: "transcribe", return_language: true, language: st.lang === "auto" ? null : st.lang };
+            const stallMs = whisperDevice === "webgpu" ? 60000 : 150000;
+            let r = await transcribeSegment(transcriber, seg, o, token, partial => pushLive(partial), stallMs);
+            text = String(r?.text || r?.[0]?.text || "").trim();
+            detected = r?.language || r?.chunks?.find?.(c => c?.language)?.language || "";
+            if (st.lang === "auto" && /^arabic$/i.test(detected) && !/[\u0600-\u06FF]/.test(text)) {
+              r = await transcribeSegment(transcriber, seg, { ...o, language: "arabic" }, token, partial => pushLive(partial), stallMs);
+              text = String(r?.text || r?.[0]?.text || "").trim();
+            }
+            break;
+          } catch (e) {
+            if (e?.cancelled) throw e;
+            attempt++;
+            if (attempt > 2) throw e;
+            const msg = String(e?.message || e);
+            if (whisperDevice === "webgpu" && (e?.stalled || GPU_ERR.test(msg))) handleGpuFailure(msg);
+            else dropWhisper();
+            say("part " + (st.k + 1) + " hit a problem (" + msg.slice(0, 60) + ") · retrying on " + where() + "…");
+            await raceCancel(new Promise(r => setTimeout(r, 400)), token);
+          }
+        }
+        if (!st.detected && detected) st.detected = detected;
+        if (st.lang === "auto" && st.detected) st.lang = String(st.detected).toLowerCase();
+        if (text) st.parts.push(text);
+        st.k++;
+        pushLive("", true);
+      }
+      if (st.parts.join(" ").trim()) break;
+      // Speech was present but nothing came out: the GPU may be returning empty tensors. Try the CPU once.
+      if (spoke && whisperDevice === "webgpu" && navigator.gpu && !cpuRetryUsed) {
+        cpuRetryUsed = true; whisperDevice = "wasm"; dropWhisper(); st.k = 0;
+        say("no text came out on the GPU · retrying on the CPU…");
+        continue;
+      }
+      if (cpuRetryUsed && navigator.gpu) whisperDevice = "webgpu";   // CPU was empty too: the audio really has no speech, GPU was fine
+      throw new Error("Whisper returned an empty transcript. The audio may contain no clear speech.");
     }
-    let text = parts.join(" ").trim();
-    if (!text) throw new Error("Whisper returned an empty transcript.");
+    let text = st.parts.join(" ").trim();
     file.rawTranscript = text;
     const cleaned = collapseWhisperRepetition(text); text = cleaned.text; file.transcriptionRepeatCollapsed = cleaned.collapsed;
-    file.extractedText = text; file.text = text;
-    file.detectedLanguage = detectedLanguage || (language !== "auto" ? language : "");
+    file.extractedText = text; file.text = text; file.liveTranscript = text;
+    file.detectedLanguage = st.detected || (language !== "auto" ? language : "");
     file.extractionMethod = "transformers_js_local_" + (window.__envAudioModel || "whisper-tiny").split("/").pop();
     file.extractionComplete = true;
+    file.txState = null;
+    try { file.onLive?.(text); } catch (_) {}
     if (!file.skipAddToChat) addToChat(file); updateTemp();
   } finally {
-    if (url) URL.revokeObjectURL(url);
     if (locked) setBusy(false);
     if (!background) status("✔ ready");
   }
@@ -2923,10 +3061,12 @@ function transcribeAudioInBackground(file) {
       file.transcriptionError = "";
       PY.mount(file.name + ".extracted.txt", new Blob([file.extractedText], { type:"text/plain;charset=utf-8" }));
     } catch (error) {
-      file.transcriptionError = error?.message || String(error);
-      tprog("⚠ Transcription failed · " + file.name + " · " + file.transcriptionError, true);
+      if (!error?.cancelled) {
+        file.transcriptionError = error?.message || String(error);
+        tprog("⚠ Transcription failed · " + file.name + " · " + file.transcriptionError, true);
+      }
     } finally {
-      file.transcriptionLoading = false;
+      if (!file.transcriptionRun) file.transcriptionLoading = false;
       file.transcriptionJob = null;
       updateTemp();
       const preview = canvases.find(c => c.attach === file);
