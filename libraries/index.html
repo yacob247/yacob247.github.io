@@ -2144,7 +2144,7 @@ const STOPW = new Set("the and for with that this from into have has not but are
 let tempFiles = [], projFiles = [], localFiles = [], dfMap = new Map(), pathDf = new Map(), projReady = false, useFiles = true, projHandle = null;
 // Audio is intentionally hidden from chat context until its transcript is complete.
 // The audio file stays available in tempFiles for playback and local separation.
-const contextTempFiles = () => tempFiles.filter(f => (!f.videoSheet || f.selected !== false) && (f.kind !== "audio" || !!f.extractedText));
+const contextTempFiles = () => tempFiles.filter(f => f.selected !== false && (f.kind !== "audio" || !!f.extractedText));   // untick a file and the assistant never sees it
 const cfg = { repos: REPOS, token: GH_TOKEN, global: GH_SEARCH_ALL };
 const textCache = new Map();
 
@@ -2525,16 +2525,17 @@ function tprog(msg, keep) {
 }
 let pendingPaste = null;
 function updateTemp() {
-  const chipLabel=$("tchip").querySelector("span");chipLabel.style.cssText="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";$("tchip").removeAttribute("role");$("tchip").removeAttribute("aria-live");
+  const chipLabel=$("tchip").querySelector("span");chipLabel.style.cssText="flex:1;min-width:0;max-height:4.8em;overflow:auto;white-space:normal;line-height:1.75";$("tchip").removeAttribute("role");$("tchip").removeAttribute("aria-live");
   if (pendingPaste) {                                                      // very long paste: let the user choose
     $("tchip").style.display = "flex"; $("tview").style.display = "none";
     $("tchip").querySelector("span").innerHTML = "That is a long text (" + pendingPaste.words + " words). <button data-paste=\"file\" style=\"text-decoration:underline;margin:0 8px\">Attach as file</button><button data-paste=\"chat\" style=\"text-decoration:underline\">Keep in chat box</button>";
     return;
   }
   const n = tempFiles.length;
+  const nFiles = tempFiles.filter(f => !f.videoSheet).length, nUsed = tempFiles.filter(f => !f.videoSheet && f.selected !== false).length;
   $("tchip").style.display = n ? "flex" : "none";
   $("tview").style.display = n ? "" : "none";
-  $("tchip").querySelector("span").innerHTML = "📎 " + tempFiles.map((f, i) => ({f,i})).filter(x=>!x.f.videoSheet).map(({f,i}) => '<a href="#" data-f="' + i + '" style="color:inherit;text-decoration:underline;margin-right:8px">' + esc(f.name) + "</a>" + (f.pasted ? '<button data-exp="' + i + '" style="text-decoration:underline;margin-right:10px">Expand in chat</button>' : "")).join("") + " <i style='opacity:.7'>click a file to open</i>";
+  $("tchip").querySelector("span").innerHTML = "📎 " + tempFiles.map((f, i) => ({f,i})).filter(x=>!x.f.videoSheet).map(({f,i}) => '<input type="checkbox" data-sel="' + i + '" title="Tick = the assistant may use this file" style="margin-right:4px;vertical-align:middle" ' + (f.selected !== false ? "checked" : "") + '><a href="#" data-f="' + i + '" style="color:inherit;text-decoration:underline;margin-right:8px;' + (f.selected === false ? "opacity:.5" : "") + '">' + esc(f.name) + "</a>" + (f.pasted ? '<button data-exp="' + i + '" style="text-decoration:underline;margin-right:10px">Expand in chat</button>' : "")).join("") + (nFiles > 1 ? ' <button type="button" data-selall="all" style="text-decoration:underline;margin-right:6px">All</button><button type="button" data-selall="none" style="text-decoration:underline;margin-right:8px">None</button>' : "") + " <i style='opacity:.7'>" + nUsed + " of " + nFiles + " files used by the assistant · click a name to open</i>";
   const panel=$("video-sheet-controls"), sheets=tempFiles.map((f,i)=>({f,i})).filter(x=>x.f.videoSheet);
   panel.style.display=sheets.length?"block":"none";
   panel.innerHTML=sheets.length?'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:7px"><strong>Video contact sheets · selected sheets are read before the answer</strong><button type="button" data-vselect="all">Select all</button><button type="button" data-vselect="none">Select none</button></div><div style="display:flex;gap:10px;flex-wrap:wrap">'+sheets.map(({f,i})=>'<div style="width:128px;flex:0 0 128px"><label style="display:flex;align-items:center;gap:5px;white-space:normal"><input type="checkbox" data-vsheet="'+i+'" '+(f.selected!==false?"checked":"")+'>Sheet '+f.videoSheetNumber+' · '+esc(f.videoSheetRange)+'</label><a href="'+esc(f.img)+'" download="'+esc(f.name)+'" style="display:block;color:#f3bd50;margin:3px 0">Download sheet</a><img src="'+esc(f.img)+'" alt="'+esc(f.name)+'" style="display:block;width:120px;height:78px;object-fit:cover;border-radius:5px"></div>').join("")+'</div>':'';
@@ -2544,7 +2545,16 @@ $("tchip").addEventListener("click", e => {
   if (pb && pendingPaste) { const tx = pendingPaste.text; pendingPaste = null; if (pb.dataset.paste === "chat") { insertIntoInput(tx); updateTemp(); } else { updateTemp(); addFiles([mkPasteFile(tx)]); } return; }
   const xb = e.target.closest("[data-exp]");
   if (xb) { const f = tempFiles[+xb.dataset.exp]; if (f) { tempFiles = tempFiles.filter(x => x !== f); insertIntoInput(f.text); updateTemp(); } return; }
+  const sa = e.target.closest("[data-selall]");
+  if (sa) { for (const f of tempFiles) f.selected = sa.dataset.selall === "all"; updateTemp(); return; }
   const a = e.target.closest("[data-f]"); if (a) { e.preventDefault(); openFile(tempFiles[+a.dataset.f]); } });
+$("tchip").addEventListener("change", e => {
+  const cb = e.target.closest("[data-sel]"); if (!cb) return;
+  const f = tempFiles[+cb.dataset.sel]; if (!f) return;
+  f.selected = cb.checked;
+  if (f.kind === "video") for (const x of tempFiles) if (x.videoSheet && x.videoSourcePath === f.name) x.selected = cb.checked;   // a video and its contact sheets go together
+  updateTemp();
+});
 $("video-sheet-controls").addEventListener("change",e=>{const cb=e.target.closest("[data-vsheet]");if(!cb)return;const f=tempFiles[+cb.dataset.vsheet];if(f){f.selected=cb.checked;updateTemp();}});
 $("video-sheet-controls").addEventListener("click",e=>{const b=e.target.closest("[data-vselect]");if(!b)return;for(const f of tempFiles)if(f.videoSheet)f.selected=b.dataset.vselect==="all";updateTemp();});
 const ZIP_EXT = new Set(["zip", "docx", "xlsx", "pptx", "jar", "epub", "odt", "apk"]);
@@ -2646,13 +2656,13 @@ function renderAttach(c) {
   if (f.kind === "audio") {
     const audioCard=buildAudioCard(f,previewUrl(f.blob));body.append(audioCard);
     btn("Open audio in player", () => window.open(URL.createObjectURL(f.blob), "_blank", "noopener"));
-    const note=document.createElement("p");note.style.cssText="padding:0 16px;color:var(--mute);font:13px system-ui";note.textContent=f.transcriptionLoading?"Transcribing locally in the background. You can keep chatting; this audio is excluded from chat context until its transcript is ready.":f.extractedText?"Transcript is ready and available to the assistant."+(f.detectedLanguage?" Detected language: "+f.detectedLanguage+".":"")+(f.transcriptionRepeatCollapsed?" An obvious repeated decoding loop was shortened; the source audio is available to rerun.":""):"The audio stays in this browser. It is transcribed automatically when auto-transcription is enabled in Workspace settings.";body.append(note);
+    const note=document.createElement("p");note.style.cssText="padding:0 16px;color:var(--mute);font:13px system-ui";note.textContent=f.transcriptionLoading?"Transcribing locally in the background. You can keep chatting; this audio is excluded from chat context until its transcript is ready.":f.extractedText?"Transcript is ready and available to the assistant."+(f.detectedLanguage?" Detected language: "+f.detectedLanguage+".":"")+(f.modelNote?" "+f.modelNote:"")+(f.transcriptionRepeatCollapsed?" An obvious repeated decoding loop was shortened; the source audio is available to rerun.":""):"The audio stays in this browser. It is transcribed automatically when auto-transcription is enabled in Workspace settings.";body.append(note);
     audioCard.setTranscript(audioShownText(f),f.transcriptionLoading,f.transcriptionInfo);
     const stemResults=document.createElement("div");stemResults.style.cssText="padding:4px 12px 16px";body.append(stemResults);
     const showStems=stems=>{stemResults.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=stems?.[key];if(!url)continue;const section=document.createElement("section");section.style.cssText="margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card)";const title=document.createElement("strong");title.textContent=label;const player=buildAudioCard({name:f.name+" · "+label,transcript:"Separated "+label.toLowerCase()+" track."},url);player.style.width="100%";const link=document.createElement("a");link.href=url;link.download=f.name.replace(/\.[^.]+$/,"" )+" - "+label.toLowerCase()+".wav";link.textContent="Download "+label+" WAV";const use=document.createElement("button");use.type="button";use.textContent="Use this output in chat";use.onclick=async()=>{use.disabled=true;try{const response=await fetch(url);if(!response.ok)throw new Error("Could not read the separated output.");const blob=await response.blob();await addFiles([new File([blob],f.name.replace(/\.[^.]+$/,"")+" - "+label.toLowerCase()+".wav",{type:"audio/wav"})]);}catch(error){note.textContent="Could not use separated output: "+(error?.message||error);}finally{use.disabled=false;}};section.append(title,player,link,use);stemResults.append(section);}};
     const separatorEnabled=window.__envizionPrefs?.vocalSeparation===true;
     const separate=btn("Separate vocals and instrumental",()=>{});separate.title=separatorEnabled?"Separate both tracks locally with BS-RoFormer from R2":"Turn on Vocal separation in Workspace → Controls first";
-    separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){note.textContent="Turn on Vocal separation in Workspace → Controls to load the model from your R2 bucket.";return;}separate.disabled=true;separate.textContent="Separating audio…";note.textContent="Pausing Qwen and Whisper to free GPU memory, then separating locally in one pass. Your audio is not uploaded.";try{if(typeof window.__envVocalSeparator?.separate!=="function")throw new Error("vocal-separator.js is not loaded. Deploy it beside index.html and reload.");f.vocalStems=await runAudioSeparation(f.blob,f.name);showStems(f.vocalStems);note.textContent="Separation is complete. Listen to or download either WAV track.";}catch(error){note.textContent="Vocal separation failed: "+(error?.message||error);separate.disabled=false;separate.textContent="Retry vocal separation";}};
+    separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){note.textContent="Turn on Vocal separation in Workspace → Controls to load the model from your R2 bucket.";return;}separate.disabled=true;separate.textContent="Separating audio…";note.textContent="Pausing Qwen and Whisper to free GPU memory, then separating locally in one pass. Your audio is not uploaded.";try{if(typeof window.__envVocalSeparator?.separate!=="function")throw new Error("vocal-separator.js is not loaded. Deploy it beside index.html and reload.");f.vocalStems=await runAudioSeparation(f.blob,f.name);showStems(f.vocalStems);note.textContent="Separation is complete. Transcribing the isolated vocals…";try{const vt=await transcribeVocalStem(f.vocalStems,f.name,t=>{note.textContent="Transcribing the isolated vocals… …"+t.slice(-80);});if(vt&&wordCount(vt)>=wordCount(f.extractedText)){f.extractedText=vt;f.text=vt;f.rawTranscript=vt;f.extractionComplete=true;f.modelNote="Transcript is from the separated vocals.";addToChat(f);updateTemp();refreshAudioCards(f);note.textContent="Separation is complete. The transcript now comes from the separated vocals.";}else if(vt){f.vocalTranscript=vt;note.textContent="Separation is complete. The original transcript was kept because it has more words.";}else{note.textContent="Separation is complete. No words were found in the vocals.";}}catch(e){note.textContent="Separation is complete, but transcribing the vocals failed: "+(e?.message||e);}}catch(error){note.textContent="Vocal separation failed: "+(error?.message||error);separate.disabled=false;separate.textContent="Retry vocal separation";}};
     if(f.vocalStems)showStems(f.vocalStems);
     if (!f.transcriptionLoading) { const transcribe=btn(f.extractedText?"Transcribe original again":f.transcriptionError?"Retry transcription":"Transcribe now",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Transcribing original audio…";f.transcriptionError="";note.textContent="Transcribing the original attached audio. Separated stems do not replace this source.";try{await transcribeAudio(f,false,false,{resume:!!f.txState});}catch(error){if(!error?.cancelled){f.transcriptionError=error?.message||String(error);note.textContent="Transcription failed: "+f.transcriptionError+(f.txState?" Press Retry to resume from where it stopped.":"");}}finally{renderAttach(c);}};}
     else { const restart=btn("Stop & restart transcription",()=>{});restart.onclick=()=>{restart.disabled=true;restart.textContent="Restarting…";cancelTranscription(f,"restarted by you");f.transcriptionError="";transcribeAudio(f,false,false,{force:true,resume:true}).catch(error=>{if(!error?.cancelled){f.transcriptionError=error?.message||String(error);}}).finally(()=>renderAttach(c));};}
@@ -2663,7 +2673,7 @@ function renderAttach(c) {
     const transcript=document.createElement("pre");transcript.style.cssText="white-space:pre-wrap;padding:8px 12px;font:13px/1.5 system-ui";transcript.textContent=f.videoTranscript||f.videoAudioError||"No video speech transcript yet.";body.append(transcript);
     if(f.videoAudioBlob){const transcribe=btn(f.videoTranscript?"Transcribe original video audio again":"Transcribe video audio",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Transcribing locally…";try{const speech={onLive:t=>{transcript.textContent=t||"Transcribing locally…";},name:f.name+" audio.webm",ext:"webm",blob:f.videoAudioBlob,text:"",extractedText:"",kind:"audio",skipAddToChat:true};await transcribeAudio(speech);f.videoTranscript=speech.extractedText;f.videoAudioError="";f.extractedText=[f.videoBaseText||f.text,"Spoken words transcribed from the video's audio track:\n"+f.videoTranscript].filter(Boolean).join("\n\n");f.text=f.extractedText;PY.mount(f.name+".audio-transcript.txt",new Blob([f.videoTranscript],{type:"text/plain;charset=utf-8"}));updateTemp();renderAttach(c);}catch(error){f.videoAudioError=error?.message||String(error);transcript.textContent="Transcription failed: "+f.videoAudioError;transcribe.disabled=false;transcribe.textContent="Retry video transcription";}};}
     const sheets=tempFiles.filter(item=>item.videoSheet&&item.videoSourcePath===f.name);if(sheets.length){const heading=document.createElement("h3");heading.textContent="Video contact sheets";heading.style.cssText="margin:18px 12px 8px;font:600 14px system-ui";body.append(heading);const grid=document.createElement("div");grid.style.cssText="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:0 12px 16px";for(const sheet of sheets){const card=document.createElement("a");card.href=sheet.img;card.download=sheet.name;card.style.cssText="display:block;color:#f3bd50;text-decoration:none;font:12px system-ui";const image=document.createElement("img");image.src=sheet.img;image.alt=sheet.name;image.style.cssText="display:block;width:100%;height:100px;object-fit:cover;border-radius:7px;margin-bottom:4px";card.append(image,document.createTextNode("Sheet "+sheet.videoSheetNumber+" · "+sheet.videoSheetRange+" · Download"));grid.append(card);}body.append(grid);}
-    if(f.videoAudioBlob){const tracks=document.createElement("section");tracks.style.cssText="padding:8px 12px 16px";const separate=btn("Separate vocals from video audio",()=>{});separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){tprog("Turn on Vocal separation in Workspace → Controls first.",true);return;}separate.disabled=true;separate.textContent="Separating locally…";tprog("Pausing Qwen and Whisper and freeing GPU memory before video-audio separation.");try{if(typeof window.__envVocalSeparator?.separate!=="function")throw new Error("vocal-separator.js is not loaded. Deploy it beside index.html and reload.");f.videoVocalStems=await runAudioSeparation(f.videoAudioBlob,f.name+" audio.webm");tracks.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=f.videoVocalStems[key];if(!url)continue;const h=document.createElement("strong");h.textContent=label;const player=document.createElement("audio");player.controls=true;player.preload="metadata";player.src=url;player.style.cssText="display:block;width:min(640px,100%);margin:6px 0 14px";const use=document.createElement("button");use.type="button";use.textContent="Use this output in chat";use.onclick=async()=>{use.disabled=true;try{const response=await fetch(url);if(!response.ok)throw new Error("Could not read the separated output.");const blob=await response.blob();await addFiles([new File([blob],f.name.replace(/\.[^.]+$/,"")+" - "+label.toLowerCase()+".wav",{type:"audio/wav"})]);}catch(error){tprog("Could not use separated output · "+(error?.message||error),true);}finally{use.disabled=false;}};tracks.append(h,player,use);}separate.textContent="Separate vocals from video audio";separate.disabled=false;}catch(error){tprog("Vocal separation failed · "+(error?.message||error),true);separate.textContent="Retry vocal separation";separate.disabled=false;}};body.append(tracks);}
+    if(f.videoAudioBlob){const tracks=document.createElement("section");tracks.style.cssText="padding:8px 12px 16px";const separate=btn("Separate vocals from video audio",()=>{});separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){tprog("Turn on Vocal separation in Workspace → Controls first.",true);return;}separate.disabled=true;separate.textContent="Separating locally…";tprog("Pausing Qwen and Whisper and freeing GPU memory before video-audio separation.");try{if(typeof window.__envVocalSeparator?.separate!=="function")throw new Error("vocal-separator.js is not loaded. Deploy it beside index.html and reload.");f.videoVocalStems=await runAudioSeparation(f.videoAudioBlob,f.name+" audio.webm");try{tprog("Transcribing the isolated vocals…");const vt=await transcribeVocalStem(f.videoVocalStems,f.name,null);if(vt&&wordCount(vt)>=wordCount(f.videoTranscript)){f.videoTranscript=vt;f.extractedText=[f.videoBaseText||f.text,"Spoken words transcribed from the isolated vocals of the video's audio track:\n"+vt].filter(Boolean).join("\n\n");f.text=f.extractedText;PY.mount(f.name+".audio-transcript.txt",new Blob([vt],{type:"text/plain;charset=utf-8"}));updateTemp();tprog("✔ Transcript updated from the separated vocals");}}catch(e){tprog("Transcribing the vocals failed · "+(e?.message||e),true);}tracks.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=f.videoVocalStems[key];if(!url)continue;const h=document.createElement("strong");h.textContent=label;const player=document.createElement("audio");player.controls=true;player.preload="metadata";player.src=url;player.style.cssText="display:block;width:min(640px,100%);margin:6px 0 14px";const use=document.createElement("button");use.type="button";use.textContent="Use this output in chat";use.onclick=async()=>{use.disabled=true;try{const response=await fetch(url);if(!response.ok)throw new Error("Could not read the separated output.");const blob=await response.blob();await addFiles([new File([blob],f.name.replace(/\.[^.]+$/,"")+" - "+label.toLowerCase()+".wav",{type:"audio/wav"})]);}catch(error){tprog("Could not use separated output · "+(error?.message||error),true);}finally{use.disabled=false;}};tracks.append(h,player,use);}separate.textContent="Separate vocals from video audio";separate.disabled=false;}catch(error){tprog("Vocal separation failed · "+(error?.message||error),true);separate.textContent="Retry vocal separation";separate.disabled=false;}};body.append(tracks);}
   }
   else if (f.kind === "image") { btn("Edit / crop image", () => window.EnvImageTools?.open(f.blob || f.img, f.name)); body.innerHTML = '<div style="padding:16px;text-align:center"><img src="' + f.img + '" style="max-width:100%;border-radius:8px"></div>'; }
   else if (f.kind === "pdf") { const u = URL.createObjectURL(f.blob); body.innerHTML = '<iframe src="' + u + '" style="width:100%;height:calc(100vh - 120px);border:0;background:#fff"></iframe>'; }
@@ -2838,10 +2848,35 @@ function handleGpuFailure(why) {
     }
   }
 }
-async function getWhisperPipeline(reportProgress = true) {
-  const selectedModel=window.__envAudioModel||"whisper-tiny", device = navigator.gpu ? whisperDevice : "wasm";
-  if (whisperPipeline && whisperPipelineModel===selectedModel && whisperPipelineDevice===device) return whisperPipeline;
-  if (whisperPipelineLoading) return whisperPipelineLoading;
+let whisperLoadKey = "", whisperIdleTimer = 0;
+// Free the speech model's RAM/VRAM once it has been idle for a while; it reloads from cache in a few seconds.
+function scheduleWhisperRelease(ms = 90000) {
+  clearTimeout(whisperIdleTimer);
+  whisperIdleTimer = setTimeout(() => {
+    if (audioWorkPending > 0 || whisperPipelineLoading) return scheduleWhisperRelease(15000);
+    dropWhisper();
+  }, ms);
+}
+// Quantising whisper-small's encoder to 4-bit wrecks its accuracy (it can output a single word for a whole song),
+// so bigger models try a higher-precision encoder first and fall back step by step if a file is missing.
+function whisperPrecisionChain(model, device) {
+  if (/tiny/i.test(model)) return ["q4"];
+  return device === "webgpu"
+    ? [{ encoder_model: "fp16", decoder_model_merged: "q4" }, { encoder_model: "fp32", decoder_model_merged: "q4" }, "q4"]
+    : [{ encoder_model: "q8", decoder_model_merged: "q8" }, "q4"];
+}
+async function getWhisperPipeline(reportProgress = true, modelOverride = null) {
+  clearTimeout(whisperIdleTimer);
+  const selectedModel = modelOverride || window.__envAudioModel || "whisper-tiny", device = navigator.gpu ? whisperDevice : "wasm";
+  const key = selectedModel + "|" + device;
+  const ready = () => whisperPipeline && whisperPipelineModel === selectedModel && whisperPipelineDevice === device;
+  if (ready()) return whisperPipeline;
+  if (whisperPipelineLoading) {
+    if (whisperLoadKey === key) return whisperPipelineLoading;
+    try { await whisperPipelineLoading; } catch (_) {}
+    if (ready()) return whisperPipeline;
+  }
+  whisperLoadKey = key;
   whisperPipelineLoading = (async () => {
     await releaseSeparatorMemoryForOtherWork();
     if(whisperPipeline){const old=whisperPipeline;whisperPipeline=null;whisperPipelineModel="";whisperPipelineDevice="";try{const r=old.dispose?.();if(r&&r.catch)r.catch(()=>{});}catch(_){}}
@@ -2849,13 +2884,25 @@ async function getWhisperPipeline(reportProgress = true) {
     const T = window.__envTransformers || (window.__envTransformers = await import(TJS)), env = T.env;
     const prior = { remoteHost:env.remoteHost, remotePathTemplate:env.remotePathTemplate, allowRemoteModels:env.allowRemoteModels, allowLocalModels:env.allowLocalModels, useBrowserCache:env.useBrowserCache };
     env.remoteHost=R2_BASE;env.remotePathTemplate="{model}/";env.allowRemoteModels=true;env.allowLocalModels=false;env.useBrowserCache=true;
-    try { return await T.pipeline("automatic-speech-recognition", selectedModel, { device, dtype:"q4", progress_callback:p=>{if(reportProgress&&p.status==="progress"&&Number.isFinite(p.progress))status("downloading speech model · "+Math.round(p.progress*100)+"%");} }); }
+    try {
+      let lastError;
+      for (const dtype of whisperPrecisionChain(selectedModel, device)) {
+        try {
+          return await T.pipeline("automatic-speech-recognition", selectedModel, { device, dtype, progress_callback:p=>{if(reportProgress&&p.status==="progress"&&Number.isFinite(p.progress))status("downloading speech model · "+Math.round(p.progress*100)+"%");} });
+        } catch (e) {
+          lastError = e;
+          if (/instance reference|context.?lost|device.?(is )?lost/i.test(String(e?.message || e))) throw e;   // dead GPU: trying other files will not help
+        }
+      }
+      throw lastError;
+    }
     finally { Object.assign(env,prior); }
   })();
   try { whisperPipeline = await whisperPipelineLoading; whisperPipelineModel=selectedModel; whisperPipelineDevice=device; return whisperPipeline; }
   catch (e) { whisperPipeline=null;whisperPipelineModel="";throw e; }
   finally { whisperPipelineLoading=null; }
 }
+
 function collapseWhisperRepetition(value) {
   const words = String(value || "").trim().match(/\S+/g) || [];
   const norm = word => word.normalize("NFKC").toLocaleLowerCase().replace(/[\u064B-\u065F\u0670]/g, "").replace(/[^\p{L}\p{N}]/gu, "");
@@ -2905,6 +2952,16 @@ function transcribeAudio(file, alreadyBusy = false, background = false, opts = {
   file.transcriptionRun = run;
   updateTemp(); refreshAudioCards(file);
   return run;
+}
+const wordCount = t => (String(t || "").trim().match(/\S+/g) || []).length;
+// Singing over a music bed is far easier for Whisper once the instruments are gone, so after separation the
+// isolated vocal track is transcribed too; callers keep whichever transcript has more words.
+async function transcribeVocalStem(stems, name, onLive) {
+  if (!stems?.vocalsUrl) return "";
+  const blob = await (await fetch(stems.vocalsUrl)).blob();
+  const vf = { name: name + " · vocals.wav", ext: "wav", blob, text: "", extractedText: "", kind: "audio", skipAddToChat: true, onLive };
+  await transcribeAudio(vf, false, false);
+  return String(vf.extractedText || "").trim();
 }
 const PCM_CACHE=new WeakMap();
 async function decodeAudio16k(blob){
@@ -2985,19 +3042,20 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
       }
     };
     pushLive("", true);
-    let cpuRetryUsed = false;
+    let cpuRetryUsed = false, modelOverride = null, modelFallbackUsed = false;
+    const chosenModel = window.__envAudioModel || "whisper-tiny";
     for (;;) {
-      let spoke = false;
+      let spoke = false, voicedSec = 0;
       while (st.k < segs.length) {
         if (token.cancelled) throw cancelError(token);
         const [a, b] = segs[st.k], seg = pcm.slice(a, b);
         if (seg.length < 3200 || audioRms(seg) < 0.0015) { st.k++; continue; }   // silence: Whisper would hallucinate
-        spoke = true;
+        spoke = true; voicedSec += (b - a) / 16000;
         let attempt = 0, text = "", detected = "";
         for (;;) {
           try {
             say("transcribing · part " + (st.k + 1) + " of " + segs.length + " · " + where() + (attempt ? " (retry " + attempt + ")" : ""));
-            const transcriber = await raceCancel(getWhisperPipeline(!background), token);
+            const transcriber = await raceCancel(getWhisperPipeline(!background, modelOverride), token);
             const o = { chunk_length_s: 30, stride_length_s: 5, task: "transcribe", return_language: true, language: st.lang === "auto" ? null : st.lang };
             const stallMs = whisperDevice === "webgpu" ? 60000 : 150000;
             let r = await transcribeSegment(transcriber, seg, o, token, partial => pushLive(partial), stallMs);
@@ -3025,7 +3083,17 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
         st.k++;
         pushLive("", true);
       }
-      if (st.parts.join(" ").trim()) break;
+      const wordsOut = (st.parts.join(" ").match(/\S+/g) || []).length;
+      // A larger model that returns one or two words for 5+ seconds of audio is failing, not hearing silence:
+      // redo the file with whisper-tiny, which is lighter and reliable here.
+      if (voicedSec >= 5 && wordsOut <= 2 && !modelOverride && !modelFallbackUsed && !/tiny/i.test(chosenModel)) {
+        modelFallbackUsed = true; modelOverride = "whisper-tiny";
+        st.parts = []; st.k = 0; st.lang = language; st.detected = "";
+        file.modelNote = "Used whisper-tiny because " + chosenModel + " returned almost no text.";
+        say(chosenModel + " returned almost nothing · retrying with whisper-tiny…");
+        continue;
+      }
+      if (wordsOut > 0) break;
       // Speech was present but nothing came out: the GPU may be returning empty tensors. Try the CPU once.
       if (spoke && whisperDevice === "webgpu" && navigator.gpu && !cpuRetryUsed) {
         cpuRetryUsed = true; whisperDevice = "wasm"; dropWhisper(); st.k = 0;
@@ -3040,7 +3108,7 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
     const cleaned = collapseWhisperRepetition(text); text = cleaned.text; file.transcriptionRepeatCollapsed = cleaned.collapsed;
     file.extractedText = text; file.text = text; file.liveTranscript = text;
     file.detectedLanguage = st.detected || (language !== "auto" ? language : "");
-    file.extractionMethod = "transformers_js_local_" + (window.__envAudioModel || "whisper-tiny").split("/").pop();
+    file.extractionMethod = "transformers_js_local_" + (modelOverride || window.__envAudioModel || "whisper-tiny").split("/").pop();
     file.extractionComplete = true;
     file.txState = null;
     try { file.onLive?.(text); } catch (_) {}
@@ -3048,6 +3116,7 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
   } finally {
     if (locked) setBusy(false);
     if (!background) status("✔ ready");
+    scheduleWhisperRelease();
   }
 }
 function transcribeAudioInBackground(file) {
@@ -3121,6 +3190,12 @@ async function separateAttachedAudio(file, box) {
   };
   const stems = await runAudioSeparation(file.blob, file.name, onProgress);
   file.vocalStems = stems;
+  try {
+    spin(box.querySelector(".t"), "Transcribing the isolated vocals…");
+    const vt = await transcribeVocalStem(stems, file.name, t => spin(box.querySelector(".t"), "Transcribing the isolated vocals… …" + t.slice(-80)));
+    if (vt && wordCount(vt) >= wordCount(file.extractedText)) { file.extractedText = vt; file.text = vt; file.rawTranscript = vt; file.extractionComplete = true; file.modelNote = "Transcript is from the separated vocals."; addToChat(file); updateTemp(); refreshAudioCards(file); }
+    else if (vt) file.vocalTranscript = vt;
+  } catch (e) { console.warn("vocal-stem transcription:", e); }
   const root = box.querySelector(".t");
   root.textContent = "Separated vocals and instrumental locally. Listen to either track or download the WAV files.";
   for (const [key, label] of [["vocalsUrl", "Vocals"], ["instrumentalUrl", "Instrumental"]]) {
@@ -5885,7 +5960,7 @@ function parseIntent(raw, v) {
 }
 async function understand(v, modes = {}) {
   try {
-    const attachments = tempFiles.length ? "\nAvailable attachments: " + tempFiles.map(file => file.name + (file.kind === "audio" ? (file.extractedText ? " (audio transcript ready)" : " (audio not transcribed yet)") : file.img ? " (image)" : " (file)" )).join(", ") : "";
+    const attachments = tempFiles.some(f => f.selected !== false) ? "\nAvailable attachments: " + tempFiles.filter(f => f.selected !== false).map(file => file.name + (file.kind === "audio" ? (file.extractedText ? " (audio transcript ready)" : " (audio not transcribed yet)") : file.img ? " (image)" : " (file)" )).join(", ") : "";
     const matches = fileMap(v);
     const canvasContext = canvases.slice(-4).map(c => "#" + c.id + " " + c.name + " (assistant-created " + c.lang + (c.complete ? ", complete" : ", incomplete") + ")\nOriginal request: " + String(c.lastPrompt || "unknown").slice(0, 240) + "\nCurrent file excerpt: " + String(c.code || "").slice(0, 420)).join("\n\n");
     const searchPermission = modes.allowSearch ? "\nThe user enabled the optional Search control for this turn. This permits a lookup if the actual request benefits from one; it is not itself a search request." : "\nThe optional Search control being off does not prohibit useful factual lookups. Search automatically for exact URLs, specific organizations or schools, named people in public professional contexts, current facts, and obscure or locally specific questions. Do not fabricate an answer when search is needed. Use CHAT without searching for conversation, ordinary writing, stable common knowledge, or when the user explicitly asks you not to research.";
@@ -6210,7 +6285,7 @@ async function send() {
     // should be answered from the inspected frames, not sent to web search.
       if((visualNotes||hasVideoSheets)&&it?.intent==="SEARCH"&&!/^\s*\/(?:web|search)\b/i.test(v))it.intent="CHAT";
     if (it && prefs.useFiles === false) it.useFiles = false;
-    if (it && prefs.useFiles !== false && tempFiles.some(f => f.kind === "audio" && f.extractedText)) it.useFiles = true;
+    if (it && prefs.useFiles !== false && tempFiles.some(f => f.kind === "audio" && f.extractedText && f.selected !== false)) it.useFiles = true;
     const canvasTarget = it?.newCanvas ? null : editing || (it?.intent === "CODE" && it.canvasId ? getC(it.canvasId) : null);
     // Think more runs once on the main generation. Avoid a separate planning
     // generation before code output, which added another full model pass.

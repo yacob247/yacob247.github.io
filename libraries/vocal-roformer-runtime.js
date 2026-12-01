@@ -222,7 +222,7 @@ async function u(e, t, n = {}, r) {
 			o,
 			2
 		])));
-		n.forEach((e, t) => S(e, i[t], a[t])), w += n.length, r?.(w, b.length);
+		n.forEach((e, t) => S(e, i[t], a[t])), w += n.length, r?.(w, b.length), await new Promise((z) => setTimeout(z, 0));
 	}
 	for (let e = 0; e < 2; e++) {
 		let t = h[e];
@@ -236,7 +236,7 @@ e.env.wasm.wasmPaths = {
 	"ort-wasm-simd-threaded.asyncify.mjs": f + "ort-wasm-simd-threaded.asyncify.mjs",
 	"ort-wasm-simd-threaded.asyncify.wasm": f + "ort-wasm-simd-threaded.asyncify.wasm"
 };
-var m = null, h = null, g = null, _ = null, v = !1, y = 0, b = 0, x = null, S = {
+var fw = !1, m = null, h = null, g = null, _ = null, v = !1, y = 0, b = 0, x = null, S = {
 	status: "Off",
 	progress: null,
 	ready: !1,
@@ -277,14 +277,19 @@ async function w() {
 			cache: "no-cache"
 		});
 		if (!n.ok || !n.body) throw Error(`Could not fetch BS-RoFormer from R2 (${n.status}). Check the object key and bucket CORS settings.`);
-		let r = Number(n.headers.get("content-length")) || 0, i = n.body.getReader(), a = [], o = 0;
+		let r = Number(n.headers.get("content-length")) || 0, i = n.body.getReader(), a = [], o = 0, pre = r > 0 ? new Uint8Array(r) : null, pf = 0;
 		for (;;) {
 			let { value: e, done: t } = await i.read();
 			if (t) break;
-			a.push(e), o += e.length, C(r ? `Loading BS-RoFormer · ${Math.round(o / r * 100)}%` : `Loading BS-RoFormer · ${Math.round(o / 1048576)} MiB`, r ? Math.round(o / r * 100) : null, { loading: !0 });
+			pre && pf === o && o + e.length <= pre.length ? (pre.set(e, o), pf += e.length) : a.push(e), o += e.length, C(r ? `Loading BS-RoFormer · ${Math.round(o / r * 100)}%` : `Loading BS-RoFormer · ${Math.round(o / 1048576)} MiB`, r ? Math.round(o / r * 100) : null, { loading: !0 });
 		}
-		let s = new Uint8Array(o), c = 0;
-		for (let e of a) s.set(e, c), c += e.length;
+		let s, c = 0;
+		if (pre && !a.length) s = pf === pre.length ? pre : pre.slice(0, pf);
+		else {
+			s = new Uint8Array(o), pre && (s.set(pre.subarray(0, pf), 0), c = pf);
+			for (let e of a) s.set(e, c), c += e.length;
+		}
+		a.length = 0, pre = null;
 		if (s.byteLength < 3e8) throw Error("Upload bs_roformer_fp16.onnx to R2 as Demucs2/bs_roformer_fp16.onnx.");
 		m = s;
 		try {
@@ -308,7 +313,7 @@ async function T() {
 			loading: !0,
 			ready: !1
 		});
-		let a = await r() ? "webgpu" : "wasm";
+		let a = !fw && await r() ? "webgpu" : "wasm";
 		a === "wasm" && (e.env.wasm.numThreads = 1);
 		let o;
 		try {
@@ -318,6 +323,7 @@ async function T() {
 			a = "wasm", e.env.wasm.numThreads = 1, C("WebGPU could not run this model; switching to the slower WASM CPU backend…", null, { loading: !0 }), o = await i(n, a, "mask");
 		}
 		if (t !== b || !v) throw await o.release(), Error("Model loading was cancelled.");
+		m = null;
 		return g = o, C(`BS-RoFormer ready · ${a === "webgpu" ? "WebGPU" : "WASM CPU"}`, 100, {
 			loading: !1,
 			ready: !0
@@ -368,13 +374,13 @@ async function O(e, t = "audio", n) {
 			ready: !0
 		});
 		let [a, o] = await (async () => {
-			let e = i.map((e) => e.slice()), t = Math.max(...e.map((e) => {
+			let e = i, t = Math.max(...e.map((e) => {
 				let t = 0;
 				for (let n = 0; n < e.length; n++) t = Math.max(t, Math.abs(e[n]));
 				return t;
 			}));
 			if (t > .98) for (let n of e) for (let e = 0; e < n.length; e++) n[e] *= .98 / t;
-			let a = await u(e, r, {}, (e, t) => {
+			let prog = (e, t) => {
 				let r = Math.round(e / Math.max(t, 1) * 100);
 				C(`Separating audio · ${r}%`, r, {
 					ready: !0,
@@ -388,17 +394,39 @@ async function O(e, t = "audio", n) {
 						total: t
 					});
 				} catch {}
-			}), o = e.map((e, t) => {
-				let n = new Float32Array(e.length);
-				for (let r = 0; r < e.length; r++) n[r] = e[r] - a[t][r];
-				return n;
-			}), s = (e) => {
+			}, a;
+			try {
+				a = await u(e, r, {}, prog);
+			} catch (err) {
+				if (r.backend !== "webgpu") throw err;
+				// The GPU was reset or ran out of memory: rebuild the session on the CPU and run again.
+				fw = !0, g = null;
+				await Promise.race([r.release().catch(() => {}), new Promise((z) => setTimeout(z, 3e3))]);
+				C("The GPU stopped responding · continuing on the CPU (slower)…", null, {
+					loading: !0,
+					ready: !1
+				});
+				try {
+					r = await T(), C("Separating audio · 0%", 0, {
+						ready: !0,
+						loading: !1
+					}), a = await u(e, r, {}, prog);
+				} catch (e2) {
+					throw Error("Vocal separation could not continue after the GPU stopped responding. Reload the page and try again. (" + (e2?.message || e2) + ")");
+				}
+			}
+			// instrumental = mix - vocals, computed in place so no third full-length copy of the audio is needed
+			for (let t = 0; t < e.length; t++) {
+				let n = e[t], r = a[t];
+				for (let i = 0; i < n.length; i++) n[i] -= r[i];
+			}
+			let s = (e) => {
 				let t = 0;
 				for (let n of e) for (let e = 0; e < n.length; e++) t = Math.max(t, Math.abs(n[e]));
 				if (t > .9) for (let n of e) for (let e = 0; e < n.length; e++) n[e] *= .9 / t;
 				return e;
 			};
-			return [s(a), s(o)];
+			return [s(a), s(e)];
 		})();
 		C("Vocals and instrumental are ready", 100, {
 			ready: !0,
