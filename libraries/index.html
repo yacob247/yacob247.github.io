@@ -2713,9 +2713,14 @@ function renderAttach(c) {
     else { const restart=btn("Stop & restart transcription",()=>{});restart.onclick=()=>{restart.disabled=true;restart.textContent="Restarting…";cancelTranscription(f,"restarted by you");f.transcriptionError="";transcribeAudio(f,false,false,{force:true,resume:true}).catch(error=>{if(!error?.cancelled){f.transcriptionError=error?.message||String(error);}}).finally(()=>renderAttach(c));};}
   }
   else if (f.kind === "video") {
-    const video=document.createElement("video");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=previewUrl(f.blob);video.style.cssText="display:block;width:min(900px,100%);max-height:70vh;margin:16px auto;background:#000;border-radius:10px";body.append(video);
+    const video=document.createElement("video");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=previewUrl(f.blob);video.style.cssText="display:block;width:min(900px,100%);max-height:70vh;margin:16px auto;background:#000;border-radius:10px";let captionTrack=null;if(f.captionVtt){captionTrack=document.createElement("track");captionTrack.kind="captions";captionTrack.label="Local captions";captionTrack.srclang=subtitleLanguageTag(f.detectedLanguage);captionTrack.default=true;captionTrack.src=previewUrl(new Blob([f.captionVtt],{type:"text/vtt"}));video.append(captionTrack);captionTrack.addEventListener("load",()=>{try{captionTrack.track.mode="showing";}catch(_){}});}body.append(video);
     const transcriptTitle=document.createElement("h3");transcriptTitle.textContent="Video audio transcript";transcriptTitle.style.cssText="margin:14px 12px 4px;font:600 14px system-ui";body.append(transcriptTitle);
     const transcript=document.createElement("pre");transcript.style.cssText="white-space:pre-wrap;padding:8px 12px;font:13px/1.5 system-ui";transcript.textContent=f.videoTranscript||f.videoAudioError||"No video speech transcript yet.";body.append(transcript);
+    const captionSection=document.createElement("section");captionSection.style.cssText="margin:14px 12px 20px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#ffffff04";const captionTitle=document.createElement("h3");captionTitle.textContent="Timed captions";captionTitle.style.cssText="margin:0 0 6px;font:600 14px system-ui";captionSection.append(captionTitle);const captionStatus=document.createElement("p");captionStatus.style.cssText="margin:0 0 8px;color:var(--mute);font:12px/1.5 system-ui";captionStatus.textContent=f.captionVtt?"Captions are generated locally. Review the timing and wording before export.":f.videoAudioBlob?"Generate editable captions with local word-level timing.":(f.videoAudioError||"This video has no readable audio track.");captionSection.append(captionStatus);let captionEditor=null;
+    if(f.captionVtt){captionEditor=document.createElement("textarea");captionEditor.value=f.captionVtt;captionEditor.setAttribute("aria-label","Edit WebVTT captions and timing");captionEditor.spellcheck=false;captionEditor.style.cssText="display:block;width:100%;min-height:250px;resize:vertical;padding:10px;border:1px solid var(--line);border-radius:9px;background:#151619;color:var(--text);font:12px/1.55 ui-monospace,Consolas,monospace";captionEditor.addEventListener("input",()=>{f.captionVtt=captionEditor.value;if(!captionTrack)return;clearTimeout(captionEditor._previewTimer);captionEditor._previewTimer=setTimeout(()=>{const old=captionTrack.src,next=URL.createObjectURL(new Blob([f.captionVtt],{type:"text/vtt"}));c.previewUrls.push(next);captionTrack.src=next;try{captionTrack.track.mode="showing";}catch(_){}if(old.startsWith("blob:"))URL.revokeObjectURL(old);},350);});captionSection.append(captionEditor);}
+    body.append(captionSection);
+    const captionButton=btn(f.captionTxState?"Resume timed captions":f.captionVtt?"Regenerate timed captions":"Generate timed captions",()=>{});captionButton.disabled=!f.videoAudioBlob;captionButton.onclick=async()=>{if(!f.videoAudioBlob){captionStatus.textContent="No readable audio track is available for this video.";return;}captionButton.disabled=true;captionButton.textContent="Transcribing and timing locally…";captionStatus.textContent="Reading speech and aligning every word to the video timeline…";try{await ensureVideoCaptions(f,true);renderAttach(c);}catch(error){captionStatus.textContent="Caption generation failed: "+(error?.message||String(error))+(f.captionTxState?" You can retry from the last completed segment.":"");captionButton.disabled=false;captionButton.textContent=f.captionTxState?"Resume timed captions":"Retry timed captions";}};
+    if(f.captionVtt){btn("Download VTT",()=>dl(new Blob([f.captionVtt],{type:"text/vtt;charset=utf-8"}),f.name.replace(/\.[^.]+$/i,"")+".vtt"));btn("Download SRT",()=>dl(new Blob([captionVttToSrt(f.captionVtt)],{type:"text/plain;charset=utf-8"}),f.name.replace(/\.[^.]+$/i,"")+".srt"));}
     if(f.videoAudioBlob){const transcribe=btn(f.videoTranscript?"Transcribe original video audio again":"Transcribe video audio",()=>{});transcribe.onclick=async()=>{transcribe.disabled=true;transcribe.textContent="Transcribing locally…";try{const speech={onLive:t=>{transcript.textContent=t||"Transcribing locally…";},name:f.name+" audio.webm",ext:"webm",blob:f.videoAudioBlob,text:"",extractedText:"",kind:"audio",skipAddToChat:true};await transcribeAudio(speech);f.videoTranscript=speech.extractedText;f.videoAudioError="";f.extractedText=[f.videoBaseText||f.text,"Spoken words transcribed from the video's audio track:\n"+f.videoTranscript].filter(Boolean).join("\n\n");f.text=f.extractedText;PY.mount(f.name+".audio-transcript.txt",new Blob([f.videoTranscript],{type:"text/plain;charset=utf-8"}));updateTemp();renderAttach(c);}catch(error){f.videoAudioError=error?.message||String(error);transcript.textContent="Transcription failed: "+f.videoAudioError;transcribe.disabled=false;transcribe.textContent="Retry video transcription";}};}
     const sheets=tempFiles.filter(item=>item.videoSheet&&item.videoSourcePath===f.name);if(sheets.length){const heading=document.createElement("h3");heading.textContent="Video contact sheets";heading.style.cssText="margin:18px 12px 8px;font:600 14px system-ui";body.append(heading);const grid=document.createElement("div");grid.style.cssText="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:0 12px 16px";for(const sheet of sheets){const card=document.createElement("a");card.href=sheet.img;card.download=sheet.name;card.style.cssText="display:block;color:#f3bd50;text-decoration:none;font:12px system-ui";const image=document.createElement("img");image.src=sheet.img;image.alt=sheet.name;image.style.cssText="display:block;width:100%;height:100px;object-fit:cover;border-radius:7px;margin-bottom:4px";card.append(image,document.createTextNode("Sheet "+sheet.videoSheetNumber+" · "+sheet.videoSheetRange+" · Download"));grid.append(card);}body.append(grid);}
     if(f.videoAudioBlob){const tracks=document.createElement("section");tracks.style.cssText="padding:8px 12px 16px";const separate=btn("Separate vocals from video audio",()=>{});separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){tprog("Turn on Vocal separation in Workspace → Controls first.",true);return;}separate.disabled=true;separate.textContent="Separating locally…";tprog("Pausing Qwen and Whisper and freeing GPU memory before video-audio separation.");try{if(typeof window.__envVocalSeparator?.separate!=="function")throw new Error("vocal-separator.js is not loaded. Deploy it beside index.html and reload.");f.videoVocalStems=await runAudioSeparation(f.videoAudioBlob,f.name+" audio.webm");try{tprog("Transcribing the isolated vocals…");const vt=await transcribeVocalStem(f.videoVocalStems,f.name,null);if(vt&&wordCount(vt)>=wordCount(f.videoTranscript)){f.videoTranscript=vt;f.extractedText=[f.videoBaseText||f.text,"Spoken words transcribed from the isolated vocals of the video's audio track:\n"+vt].filter(Boolean).join("\n\n");f.text=f.extractedText;PY.mount(f.name+".audio-transcript.txt",new Blob([vt],{type:"text/plain;charset=utf-8"}));updateTemp();tprog("✔ Transcript updated from the separated vocals");}}catch(e){tprog("Transcribing the vocals failed · "+(e?.message||e),true);}tracks.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=f.videoVocalStems[key];if(!url)continue;const h=document.createElement("strong");h.textContent=label;const player=document.createElement("audio");player.controls=true;player.preload="metadata";player.src=url;player.style.cssText="display:block;width:min(640px,100%);margin:6px 0 14px";const use=document.createElement("button");use.type="button";use.textContent="Use this output in chat";use.onclick=async()=>{use.disabled=true;try{const response=await fetch(url);if(!response.ok)throw new Error("Could not read the separated output.");const blob=await response.blob();await addFiles([new File([blob],f.name.replace(/\.[^.]+$/,"")+" - "+label.toLowerCase()+".wav",{type:"audio/wav"})]);}catch(error){tprog("Could not use separated output · "+(error?.message||error),true);}finally{use.disabled=false;}};tracks.append(h,player,use);}separate.textContent="Separate vocals from video audio";separate.disabled=false;}catch(error){tprog("Vocal separation failed · "+(error?.message||error),true);separate.textContent="Retry vocal separation";separate.disabled=false;}};body.append(tracks);}
@@ -3036,6 +3041,77 @@ function planAudioSegments(pcm) {
   }
   return out;
 }
+function groupCaptionWords(words) {
+  const cues = []; let current = null;
+  for (const word of words || []) {
+    const text = String(word.text || "").replace(/\s+/g, " ").trim();
+    const start = Number(word.start), end = Number(word.end);
+    if (!text || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const gap = current ? Math.max(0, start - current.end) : 0;
+    const breaks = current && (current.text.length + text.length + 1 > 42 || end - current.start > 4.2 || gap > 0.8 || /[.!?…]$/.test(current.text));
+    if (breaks) { cues.push(current); current = null; }
+    if (!current) current = { start, end, text };
+    else { current.end = end; current.text += (/^[,.;:!?)]/.test(text) ? "" : " ") + text; }
+  }
+  if (current) cues.push(current);
+  return cues;
+}
+function subtitleTime(seconds, separator = ".") {
+  const ms = Math.max(0, Math.round(Number(seconds || 0) * 1000));
+  const hh = Math.floor(ms / 3600000), mm = Math.floor(ms % 3600000 / 60000), ss = Math.floor(ms % 60000 / 1000), mmm = ms % 1000;
+  return String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0") + ":" + String(ss).padStart(2, "0") + separator + String(mmm).padStart(3, "0");
+}
+function captionCuesToVtt(cues) {
+  return "WEBVTT\n\n" + (cues || []).map(c => subtitleTime(c.start) + " --> " + subtitleTime(c.end) + "\n" + c.text).join("\n\n") + "\n";
+}
+function subtitleLanguageTag(value) {
+  const language = String(value || "").trim().toLowerCase();
+  const common = { english:"en", arabic:"ar", french:"fr", spanish:"es", german:"de", urdu:"ur", turkish:"tr", russian:"ru", japanese:"ja", korean:"ko", chinese:"zh", mandarin:"zh", cantonese:"zh", indonesian:"id", hindi:"hi", persian:"fa", bengali:"bn", portuguese:"pt", italian:"it", dutch:"nl", vietnamese:"vi", thai:"th", hebrew:"he", somali:"so", swahili:"sw", tamil:"ta", telugu:"te", punjabi:"pa", greek:"el", polish:"pl", ukrainian:"uk", malay:"ms", filipino:"fil", danish:"da", finnish:"fi", norwegian:"no", swedish:"sv", czech:"cs", romanian:"ro", hungarian:"hu", serbian:"sr", croatian:"hr", bulgarian:"bg", amharic:"am", hausa:"ha", yoruba:"yo", zulu:"zu" };
+  if (common[language]) return common[language];
+  return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(language) ? language : "en";
+}
+function captionVttToSrt(value) {
+  const blocks = String(value || "").replace(/^\uFEFF?WEBVTT[^\n]*\n/i, "").trim().split(/\n\s*\n/).filter(Boolean), out = [];
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/), ti = lines.findIndex(line => line.includes("-->"));
+    if (ti < 0) continue;
+    const times = lines[ti].split("-->").map(x => x.trim().split(/\s+/)[0]);
+    if (times.length !== 2) continue;
+    out.push(String(out.length + 1), times[0].replace(/\./g, ",") + " --> " + times[1].replace(/\./g, ","), ...lines.slice(ti + 1));
+  }
+  return out.join("\n") + (out.length ? "\n" : "");
+}
+async function ensureVideoCaptions(file, force = false) {
+  if (file.captionVtt && !force) return file;
+  if (!file.videoAudioBlob) throw new Error(file.videoAudioError || "This video has no readable audio track.");
+  const speech = { name: file.name + " audio.webm", ext: "webm", blob: file.videoAudioBlob, text: "", extractedText: "", kind: "audio", skipAddToChat: true, txState: file.captionTxState };
+  try {
+    await transcribeAudio(speech, false, false, { returnTimestamps: true, resume: !!speech.txState });
+    file.captionTxState = null;
+    file.videoTranscript = speech.extractedText; file.captionWords = speech.captionWords;
+    file.captionCues = speech.captionCues; file.captionVtt = speech.captionVtt;
+    file.detectedLanguage = speech.detectedLanguage || "";
+    file.extractedText = [file.videoBaseText || file.text, "Timed video transcript:\n" + file.videoTranscript].filter(Boolean).join("\n\n");
+    file.text = file.extractedText;
+    PY.mount(file.name + ".captions.vtt", new Blob([file.captionVtt], { type: "text/vtt" }));
+    PY.mount(file.name + ".audio-transcript.txt", new Blob([file.videoTranscript], { type: "text/plain;charset=utf-8" }));
+    updateTemp();
+    return file;
+  } catch (error) {
+    file.captionTxState = speech.txState || null;
+    throw error;
+  }
+}
+function showCaptionDownloads(box, file) {
+  const root = box.querySelector(".t"), links = document.createElement("div");
+  links.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:10px";
+  for (const [label, mime, ext] of [["Download VTT", "text/vtt;charset=utf-8", "vtt"], ["Download SRT", "text/plain;charset=utf-8", "srt"]]) {
+    const button = document.createElement("button"); button.type = "button"; button.className = "pbtn"; button.textContent = label;
+    button.onclick = () => { const data = ext === "srt" ? captionVttToSrt(file.captionVtt) : file.captionVtt; const url = URL.createObjectURL(new Blob([data], { type: mime })), a = document.createElement("a"); a.href = url; a.download = file.name.replace(/\.[^.]+$/i, "") + "." + ext; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500); };
+    links.append(button);
+  }
+  root.append(links);
+}
 function audioRms(seg) { let sum = 0, n = 0; for (let i = 0; i < seg.length; i += 8) { sum += seg[i] * seg[i]; n++; } return Math.sqrt(sum / Math.max(1, n)); }
 // Run one segment with live token streaming and a stall watchdog (no tokens for a while = dead GPU).
 async function transcribeSegment(transcriber, seg, opts, token, onText, stallMs) {
@@ -3045,12 +3121,14 @@ async function transcribeSegment(transcriber, seg, opts, token, onText, stallMs)
   arm();
   let live = "", streamer = null;
   try {
-    const T = window.__envTransformers;
-    if (T?.TextStreamer && transcriber.tokenizer) streamer = new T.TextStreamer(transcriber.tokenizer, {
-      skip_prompt: true, skip_special_tokens: true,
-      callback_function: txt => { live += txt; arm(); onText(live.trim()); },
-      token_callback_function: () => arm()
-    });
+    if (!opts.return_timestamps) {
+      const T = window.__envTransformers;
+      if (T?.TextStreamer && transcriber.tokenizer) streamer = new T.TextStreamer(transcriber.tokenizer, {
+        skip_prompt: true, skip_special_tokens: true,
+        callback_function: txt => { live += txt; arm(); onText(live.trim()); },
+        token_callback_function: () => arm()
+      });
+    }
   } catch (_) { streamer = null; }
   const exec = withStreamer => transcriber(seg, withStreamer && streamer ? { ...opts, streamer } : opts);
   try {
@@ -3073,7 +3151,9 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
     say("decoding audio…");
     const pcm = await raceCancel(decodeAudio16k(file.blob), token);
     const segs = planAudioSegments(pcm);
-    const st = (opts.resume && file.txState && file.txState.n === segs.length) ? file.txState : { n: segs.length, k: 0, parts: [], lang: language, detected: "" };
+    const timestampMode = opts.returnTimestamps ? "word" : false;
+    const st = (opts.resume && file.txState && file.txState.n === segs.length && Boolean(file.txState.returnTimestamps) === Boolean(timestampMode))
+      ? file.txState : { n: segs.length, k: 0, parts: [], lang: language, detected: "", returnTimestamps: timestampMode, captionWords: [] };
     file.txState = st;            // survives a failure so "Retry" resumes instead of starting over
     file.liveTranscript = st.parts.join(" ");
     let lastPaint = 0;
@@ -3101,7 +3181,7 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
           try {
             say("transcribing · part " + (st.k + 1) + " of " + segs.length + " · " + where() + (attempt ? " (retry " + attempt + ")" : ""));
             const transcriber = await raceCancel(getWhisperPipeline(!background, modelOverride), token);
-            const o = { chunk_length_s: 30, stride_length_s: 5, task: "transcribe", return_language: true, language: st.lang === "auto" ? null : st.lang };
+            const o = { chunk_length_s: 30, stride_length_s: 5, task: "transcribe", return_language: true, return_timestamps: timestampMode, language: st.lang === "auto" ? null : st.lang };
             const stallMs = whisperDevice === "webgpu" ? 60000 : 150000;
             let r = await transcribeSegment(transcriber, seg, o, token, partial => pushLive(partial), stallMs);
             text = String(r?.text || r?.[0]?.text || "").trim();
@@ -3109,6 +3189,15 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
             if (st.lang === "auto" && /^arabic$/i.test(detected) && !/[\u0600-\u06FF]/.test(text)) {
               r = await transcribeSegment(transcriber, seg, { ...o, language: "arabic" }, token, partial => pushLive(partial), stallMs);
               text = String(r?.text || r?.[0]?.text || "").trim();
+            }
+            if (timestampMode) {
+              const result = Array.isArray(r) ? r[0] : r, base = a / 16000;
+              for (const chunk of result?.chunks || []) {
+                const stamp = chunk.timestamp || chunk.timestamps || [];
+                const start = Number(stamp[0]), end = Number(stamp[1]);
+                if (String(chunk.text || "").trim() && Number.isFinite(start) && Number.isFinite(end) && end > start)
+                  st.captionWords.push({ start: base + start, end: base + end, text: String(chunk.text) });
+              }
             }
             break;
           } catch (e) {
@@ -3133,7 +3222,7 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
       // redo the file with whisper-tiny, which is lighter and reliable here.
       if (voicedSec >= 5 && wordsOut <= 2 && !modelOverride && !modelFallbackUsed && !/tiny/i.test(chosenModel)) {
         modelFallbackUsed = true; modelOverride = "whisper-tiny";
-        st.parts = []; st.k = 0; st.lang = language; st.detected = "";
+        st.parts = []; st.k = 0; st.lang = language; st.detected = ""; st.captionWords = [];
         file.modelNote = "Used whisper-tiny because " + chosenModel + " returned almost no text.";
         say(chosenModel + " returned almost nothing · retrying with whisper-tiny…");
         continue;
@@ -3152,6 +3241,12 @@ async function transcribeAudioNow(file, alreadyBusy = false, background = false,
     file.rawTranscript = text;
     const cleaned = collapseWhisperRepetition(text); text = cleaned.text; file.transcriptionRepeatCollapsed = cleaned.collapsed;
     file.extractedText = text; file.text = text; file.liveTranscript = text;
+    if (timestampMode) {
+      file.captionWords = st.captionWords;
+      file.captionCues = groupCaptionWords(st.captionWords);
+      if (!file.captionCues.length) { file.txState = null; throw new Error("The transcript was created, but Whisper did not return usable word timings for subtitles. Try transcribing again."); }
+      file.captionVtt = captionCuesToVtt(file.captionCues);
+    }
     file.detectedLanguage = st.detected || (language !== "auto" ? language : "");
     file.extractionMethod = "transformers_js_local_" + (modelOverride || window.__envAudioModel || "whisper-tiny").split("/").pop();
     file.extractionComplete = true;
@@ -3832,7 +3927,7 @@ function appCapabilityAnswer(question) {
     : imageState.loading ? "Image generation is on and the NanoDiffuser model is loading from your R2 bucket. Once it finishes, describe the image here."
     : "Image generation is on. The model did not finish loading yet; check its status in Settings, then ask for an image here.";
   if (/image|picture|artwork|can you generate/i.test(q)) return "This app can generate images with its local NanoDiffuser model. " + imageLine;
-  if (/video|audio|transcri/i.test(q)) return "This app can read uploaded images, inspect selected video contact sheets, and transcribe audio locally with Whisper. It can also correct likely transcription spelling errors. " + imageLine;
+  if (/video|audio|transcri|caption|subtitle/i.test(q)) return "This app can inspect selected video frames, transcribe speech locally with Whisper, create editable timed captions for attached videos, and export VTT or SRT subtitles. It can also separate vocals from audio when enabled. " + imageLine;
   if (/search|web/i.test(q)) return (pref.allowWeb === false ? "Web search is currently off in Settings. " : "Web search is available when enabled in Settings. ") + imageLine;
   return "I’m the assistant built into this app. Qwen3.5 is the starter chat model I use; the app adds image understanding, selected-frame video analysis, local Whisper transcription, optional image generation, web search when enabled, and code/canvas tools. Capabilities depend on Settings and this device. " + imageLine;
 }
@@ -6246,6 +6341,9 @@ async function send() {
   spin(box.querySelector(".t"), "Reading your request…");
   status("working…");
   const audioFile = [...tempFiles].reverse().find(f => f.kind === "audio");
+  const videoFile = [...tempFiles].reverse().find(f => f.kind === "video");
+  const captionRequested = /\b(?:caption(?:s|ing)?|subtitles?|srt|vtt)\b/i.test(v) && (/^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:mak\w*|create|generate|add|put|produce|export|download|burn|write|prepare|give|transcribe|caption|subtitle)\b/i.test(v) || /\b(?:i need|i want)\b.{0,35}\b(?:captions?|subtitles?|srt|vtt)\b/i.test(v) || /\b(?:captions?|subtitles?)\s+(?:for|on|in)\s+(?:this|my|the|attached)\s+video\b/i.test(v));
+  const wantsVideoCaptions = !!videoFile && captionRequested;
   const previousTurns = history.slice(0, -1);
   const previousUser = [...previousTurns].reverse().find(m => m.role === "user")?.content || "";
   const previousAssistant = [...previousTurns].reverse().find(m => m.role === "assistant")?.content || "";
@@ -6263,7 +6361,7 @@ async function send() {
   const imageGenerationDisabled = imageGenerationRequest && !wantsImageGeneration;
   if (wantsImageGeneration) { progressAction(box, "Preparing image generation", "", "Reading your request and polishing a detailed visual prompt."); showImageGenerationStage(box, "Reading your request…", "Correcting wording and preparing a detailed image prompt."); }
   try {
-    if (!engine && !wantsTranscript && !vocalSeparationRequest && !imageGenerationDisabled && !capabilityQuestion && !imageEditRequest && !openBlankCanvasRequest) {
+    if (!engine && !wantsTranscript && !wantsVideoCaptions && !vocalSeparationRequest && !imageGenerationDisabled && !capabilityQuestion && !imageEditRequest && !openBlankCanvasRequest) {
       status("loading Qwen3.5 for this phone…");
       if (wantsImageGeneration) { progressAction(box, "Warming up the local prompt editor"); showImageGenerationStage(box, "Warming up the local AI…", "Getting the prompt editor ready."); }
       else spin(box.querySelector(".t"), "Loading Qwen3.5 from Cloudflare in small chunks…");
@@ -6275,6 +6373,18 @@ async function send() {
       const blank = newCanvas("text"); blank.name = "Empty canvas"; blank.complete = true; activate(blank.id);
       const answer = "Opened an empty canvas. You can start editing it.";
       plain(box.querySelector(".t"), answer); history.push({ role: "user", content: v }, { role: "assistant", content: answer });
+    } else if (wantsVideoCaptions) {
+      progressAction(box, "Creating timed video captions", videoFile.name, "Running local speech recognition with word-level timing, then preparing editable VTT and SRT files.");
+      spin(box.querySelector(".t"), "Generating timed captions locally…");
+      try {
+        await ensureVideoCaptions(videoFile);
+        const answer = "Timed captions are ready for “" + videoFile.name + "”. Review or edit them in the video panel, or download the VTT and SRT files below.";
+        plain(box.querySelector(".t"), answer); showCaptionDownloads(box, videoFile);
+        history.push({ role: "user", content: v }, { role: "assistant", content: answer });
+      } catch (error) {
+        const answer = "I couldn't create the timed captions: " + (error?.message || String(error));
+        plain(box.querySelector(".t"), answer); history.push({ role: "user", content: v }, { role: "assistant", content: answer });
+      }
     } else if (transcriptStatusQuestion) {
       const transcriptReady = !!audioFile.extractedText && audioFile.extractionMethod !== "not_transcribed" && !/^Audio file .*No transcript is available yet\./i.test(audioFile.extractedText);
       const answer = transcriptReady
