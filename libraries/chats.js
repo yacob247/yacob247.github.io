@@ -2,12 +2,16 @@
    in this browser and exports them as organised JSON / JSONL. No learning, just saving. */
 (() => {
   const ST = "chats";
-  const open = () => new Promise((res, rej) => { const r = indexedDB.open("chatstore", 1); r.onupgradeneeded = () => r.result.createObjectStore(ST, { keyPath: "id" }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const open = () => new Promise((res, rej) => { const r = indexedDB.open("chatstore", 2); r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains(ST)) db.createObjectStore(ST, { keyPath: "id" }); if (!db.objectStoreNames.contains("media")) db.createObjectStore("media"); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   const tx = async (mode, f) => { const d = await open(); return new Promise((res, rej) => { const t = d.transaction(ST, mode); const q = f(t.objectStore(ST)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
   const put = c => tx("readwrite", s => s.put(c)).catch(e => console.warn("save:", e));
-  const del = id => tx("readwrite", s => s.delete(id)).catch(() => {});
-  const clearAll = () => tx("readwrite", s => s.clear()).catch(() => {});
   const all = () => tx("readonly", s => s.getAll()).then(a => a || []).catch(() => []);
+  const mediaTx = async (mode, key, value) => { const d = await open(); return new Promise((res, rej) => { const t = d.transaction("media", mode), s = t.objectStore("media"), q = mode === "readwrite" ? s.put(value, key) : s.get(key); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); };
+  const saveMedia = (key, blob) => mediaTx("readwrite", key, blob).catch(e => console.warn("media save:", e));
+  const getMedia = key => mediaTx("readonly", key).catch(() => null);
+  const mediaWrites = [];
+  const del = async id => { const d=await open(); return new Promise(resolve=>{const t=d.transaction([ST,"media"],"readwrite");t.objectStore(ST).delete(id);const m=t.objectStore("media"),q=m.getAllKeys();q.onsuccess=()=>q.result.filter(k=>String(k).startsWith(id+":")).forEach(k=>m.delete(k));t.oncomplete=resolve;t.onerror=resolve;}); };
+  const clearAll = async () => { const d=await open(); return new Promise(resolve=>{const t=d.transaction([ST,"media"],"readwrite");t.objectStore(ST).clear();t.objectStore("media").clear();t.oncomplete=resolve;t.onerror=resolve;}); };
   async function findRelated(query, limit = 5) {
     const terms = [...new Set((String(query || "").toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter(x => !/^(the|and|for|with|that|this|from|what|when|where|which|have|your|about|into|need|want|tell|show|make|more|than)$/.test(x)))];
     if (!terms.length) return [];
@@ -51,6 +55,7 @@
         video_sample_times: f.videoSampleTimes || undefined,
         extraction: { method: f.extractionMethod || (f.ocr ? "ocr" : "file_text"), confidence: Number.isFinite(f.extractionConfidence) ? f.extractionConfidence : null, complete: f.extractionComplete !== false } };
       if (f.img) { try { Object.assign(rec, await shrink(f.img)); } catch (_) {} }
+      if (f.blob) rec._media_blob = f.blob;
       const extracted = f.extractedText ?? f.text ?? "";
       if (extracted) rec.extracted_text = extracted;
       if (f.ocr) rec.ocr = true;
@@ -62,7 +67,7 @@
   function registerFiles(chat, recs) {                  // each distinct file is stored once per chat
     return recs.map(r => {
       const k = fileKey(r); let hit = chat.files.find(x => x._k === k);
-      if (!hit) { hit = { id: "f" + (chat.files.length + 1), _k: k, ...r, first_seen_message: chat.messages.length + 1 }; chat.files.push(hit); }
+      if (!hit) { const { _media_blob, ...safe } = r; hit = { id: "f" + (chat.files.length + 1), _k: k, ...safe, first_seen_message: chat.messages.length + 1 }; chat.files.push(hit); if (_media_blob) mediaWrites.push(saveMedia(chat.id + ":" + hit.id, _media_blob)); }
       return hit.id;
     });
   }
@@ -71,17 +76,23 @@
   function begin(text, files, before) {
     const last = cur.messages[cur.messages.length - 1];
     if (last && last.role === "assistant" && last.user_feedback == null) last.user_feedback = text;   // your next message = your comment on the previous reply
-    pending = { text, before: before || "", time: now(), filesP: snapshot(files) };
+    pending = { text, before: before || "", time: now(), fileRefs: files };
   }
   async function end(box, code) {
     if (!pending) return;
     const p = pending; pending = null;
-    const files = await p.filesP, ids = registerFiles(cur, files);
+    const files = await snapshot(p.fileRefs || []), ids = registerFiles(cur, files);
     const t = box.querySelector(".t"), isErr = !!(t && t.classList.contains("e"));
     let image_data_url = "";
     let image_prompt = "";
     const generatedCanvas = box.querySelector(".generated-image-result canvas");
     if (generatedCanvas) { try { image_data_url = generatedCanvas.toDataURL("image/png"); image_prompt = box.querySelector(".generated-image-result details p")?.textContent || ""; } catch (e) { console.warn("generated image save:", e); } }
+    else { const generatedImage=box.querySelector(".generated-image-result img"); if(generatedImage?.src){try{const blob=await(await fetch(generatedImage.src)).blob();image_data_url=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsDataURL(blob);});image_prompt=box.querySelector(".generated-image-result details p")?.textContent||"";}catch(e){console.warn("edited image save:",e);}} }
+    let formatted_html = "";
+    const audio_outputs=[];
+    if (t) { const copy = t.cloneNode(true); copy.querySelectorAll(".generated-image-result").forEach(x => x.remove()); copy.querySelectorAll("audio").forEach(x => { let n=x.parentElement, group=null; while(n&&n!==copy){if(n.querySelector?.("a[download]")){group=n;break;}n=n.parentElement;} (group||x.closest("section")||x).remove(); }); formatted_html = copy.innerHTML;
+      for(const [i,a] of [...t.querySelectorAll("audio")].entries()){try{const url=a.currentSrc||a.src;if(!url)continue;const blob=await(await fetch(url)).blob(),key=cur.id+":generated:"+(cur.messages.length+1)+":"+i;let n=a.parentElement,link=null;while(n&&n!==t&&!link){link=n.querySelector?.("a[download]");n=n.parentElement;}const name=link?.download||a.closest(".audio-master-card")?.querySelector(".audio-master-head strong")?.textContent||("audio-output-"+(i+1)+".wav");mediaWrites.push(saveMedia(key,blob));audio_outputs.push({media_key:key,name,mime_type:blob.type});}catch(e){console.warn("generated audio save:",e);}}
+    }
     const reply = generatedCanvas ? "Generated image based on your request." : t ? t.textContent : "";
     const hasImg = files.some(f => f.kind === "image");
     const category = hasImg ? "image" : code ? "code" : files.length ? "file" : "chat";
@@ -90,10 +101,10 @@
     cur.messages.push({ n, role: "user", time: p.time, category, language, text: p.text, file_ids: ids, edited_code_before: p.before || undefined });
     cur.messages.push({ n: n + 1, role: "assistant", time: now(), category, language, text: reply, error: isErr || undefined,
       code: code ? { language: code.lang, filename: code.name, content: code.code } : undefined,
-      image_data_url: image_data_url || undefined, image_prompt: image_prompt || undefined, user_feedback: null });
+      image_data_url: image_data_url || undefined, image_prompt: image_prompt || undefined, formatted_html: formatted_html || undefined, audio_outputs: audio_outputs.length?audio_outputs:undefined, user_feedback: null });
     if (cur.title === "New chat") cur.title = p.text.replace(/\s+/g, " ").slice(0, 60);
     cur.updated = now();
-    await put(strip(cur)); refresh();
+    await Promise.all(mediaWrites.splice(0)); await put(strip(cur)); try{localStorage.setItem("active_chat",cur.id);}catch(_){} refresh();
   }
   const strip = c => JSON.parse(JSON.stringify(c));
   function exportFile(f, chat_id) {
@@ -198,14 +209,21 @@
     </div>`).join("") : `<div class="chat-empty">${query ? "No chats match your search." : "Your saved chats will appear here."}</div>`;
   }
   function busy() { return document.body.classList.contains("busy"); }
-  function newChat(force) { if (busy() && !force) return; cur = blank(); pending = null; window.__chat && window.__chat.reset(); refresh(); }
+  function newChat(force) { if (busy() && !force) return; cur = blank(); pending = null; try{localStorage.removeItem("active_chat");}catch(_){} window.__chat && window.__chat.reset(); refresh(); }
   async function openChat(id) {
     if (busy()) return; const c = (await all()).find(x => x.id === id); if (!c) return;
-    cur = c; pending = null; window.__chat.reset();
-    for (const m of c.messages) m.role === "user" ? window.__chat.show("user", m.text) : window.__chat.show("assistant", m.text, m.code && { lang: m.code.language, name: m.code.filename, code: m.code.content }, m.image_data_url || "", m.image_prompt || "");
+    cur = c; pending = null; try{localStorage.setItem("active_chat",c.id);}catch(_){} window.__chat.reset();
+    for (const m of c.messages) {
+      if (m.role === "user") {
+        const attachments = [];
+        for (const fid of m.file_ids || []) { const f = c.files.find(x => x.id === fid); if (!f) continue; const blob = await getMedia(c.id + ":" + fid); if (blob) attachments.push({ ...f, blob, extractedText: f.extracted_text || "", kind: f.kind }); }
+        window.__chat.show("user", m.text, null, "", "", attachments);
+      } else { const outputs=[];for(const item of m.audio_outputs||[]){const blob=await getMedia(item.media_key);if(blob)outputs.push({...item,blob});}window.__chat.show("assistant", m.text, m.code && { lang: m.code.language, name: m.code.filename, code: m.code.content }, m.image_data_url || "", m.image_prompt || "", [], m.formatted_html || "", outputs); }
+    }
     refresh();
   }
 
-  window.CHATS = { begin, end, newChat, exportJson, exportJsonl, clearAll, findRelated, open: openChat, _build: build, _lines: lines };
+  async function restoreLast(){let id="";try{id=localStorage.getItem("active_chat")||"";}catch(_){}if(id&&!busy())await openChat(id);}
+  window.CHATS = { begin, end, newChat, exportJson, exportJsonl, clearAll, findRelated, open: openChat, restoreLast, _build: build, _lines: lines };
   if (typeof document !== "undefined") (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", ui) : ui());
 })();
