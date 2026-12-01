@@ -1,6 +1,5 @@
 // Browser vocal separation. The ONNX weights are always fetched from this app's R2 bucket.
-const R2_MODEL_URL = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/Demucs2/UVR-MDX-NET-Voc_FT.onnx";
-const MODEL_BYTES = 66762490;
+const R2_MODEL_URL = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/Demucs2/Kim_Vocal_2.onnx";
 let separator = null;
 let separatorPromise = null;
 let enabled = false;
@@ -38,23 +37,23 @@ async function loadModel() {
     if (!R2_MODEL_URL.startsWith("https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/")) {
       throw new Error("The vocal-separation model URL must point to this app's R2 bucket.");
     }
-    separator = createSeparator("UVR-MDX-NET-Voc_FT", {
+    separator = createSeparator("Kim_Vocal_2", {
       common: {
-        modelName: "UVR-MDX-NET-Voc_FT",
+        modelName: "Kim_Vocal_2",
         modelPath: R2_MODEL_URL,
         modelUrl: R2_MODEL_URL,
         logLevel: "error",
         onProgress: p => {
           if (p.stage === "loading-model") {
-            report(p.fraction >= 1 ? "Vocal separator ready · 63.7 MiB cached" : "Loading the 63.7 MiB vocal model from your R2 bucket…", p.fraction >= 1 ? 100 : null, { ready: p.fraction >= 1, loading: p.fraction < 1 });
+            report(p.fraction >= 1 ? "Kim Vocal 2 ready · about 63.7 MiB cached" : "Loading Kim Vocal 2 from your R2 bucket…", p.fraction >= 1 ? 100 : null, { ready: p.fraction >= 1, loading: p.fraction < 1 });
           }
         }
       },
       mdx: { executionProviders: ["webgpu", "wasm"], segmentSize: 256, overlap: 0.25, batchSize: 1, hopLength: 1024 }
     });
-    report("Downloading the 63.7 MiB vocal model from your R2 bucket…", null, { loading: true, ready: false });
+    report("Downloading Kim Vocal 2 from your R2 bucket…", null, { loading: true, ready: false });
     await separator.loadModel();
-    report("Vocal separator ready · 63.7 MiB cached", 100, { ready: true, loading: false });
+    report("Kim Vocal 2 ready · about 63.7 MiB cached", 100, { ready: true, loading: false });
     return separator;
   })();
   try { return await separatorPromise; }
@@ -97,7 +96,7 @@ async function separate(blob, filename = "audio", onProgress) {
       try { onProgress?.(p); } catch (_) {}
     };
     // The MDX library returns the secondary stem first, then the configured primary stem.
-    // Voc_FT's primary stem is vocals, so results are [instrumental, vocals].
+    // Kim_Vocal_2's primary stem is vocals, so results are [instrumental, vocals].
     const outputUrls = await model.separate(sourceUrl, {
       instrumental: `${safe} - instrumental.wav`,
       vocals: `${safe} - vocals.wav`
