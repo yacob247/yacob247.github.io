@@ -424,9 +424,23 @@ function A() {
 		loading: !1
 	});
 }
+async function R(e = !0) {
+	v = !!e, b++;
+	while (y) await new Promise(e => setTimeout(e, 80));
+	let t = g;
+	g = null;
+	if (t) await t.release();
+	m = null;
+	C(v ? "BS-RoFormer memory released · reloads from browser cache when needed" : "Off · BS-RoFormer memory released", null, {
+		ready: !1,
+		loading: !1,
+		enabled: v
+	});
+}
 var j = {
 	enable: k,
 	disable: A,
+	releaseMemory: R,
 	separate: O,
 	getState: () => ({
 		...S,
