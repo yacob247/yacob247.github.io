@@ -2733,8 +2733,16 @@ function runAudioSeparation(blob, name, onProgress) {
     onProgress?.({ stage: "releasing-models", fraction: 0 });
     status("Releasing Qwen and Whisper memory for vocal separation…");
     await releaseModelsForAudioSeparation();
-    onProgress?.({ stage: "demixing", fraction: 0 });
-    return window.__envVocalSeparator.separate(blob, name, onProgress);
+    const separator = window.__envVocalSeparator;
+    try {
+      if (separator.getState?.().enabled !== true || separator.getState?.().ready !== true) await separator.enable();
+      onProgress?.({ stage: "demixing", fraction: 0 });
+      return await separator.separate(blob, name, onProgress);
+    } finally {
+      // Keep the feature preference, but release the active session and model
+      // bytes so later chat/transcription work can use device memory again.
+      await separator.releaseMemory?.(window.__envizionPrefs?.vocalSeparation === true);
+    }
   });
   if (waitsForAudio) onProgress?.({ stage: "waiting-for-audio", fraction: 0 });
   return run.finally(() => { if (!chatOwnsBusy && busy) setBusy(false); status("✔ ready"); });
@@ -2750,11 +2758,18 @@ async function releaseModelsForAudioSeparation() {
   if (releaseErrors.length) throw new Error("Could not fully release model memory before separation ("+releaseErrors.join("; ")+").");
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 }
+async function releaseSeparatorMemoryForOtherWork() {
+  const separator = window.__envVocalSeparator;
+  if (!separator) return;
+  const state = separator.getState?.() || {};
+  if (state.ready || state.loading) await separator.releaseMemory?.(window.__envizionPrefs?.vocalSeparation === true);
+}
 async function getWhisperPipeline(reportProgress = true) {
   const selectedModel=window.__envAudioModel||"whisper-tiny";
   if (whisperPipeline && whisperPipelineModel===selectedModel) return whisperPipeline;
   if (whisperPipelineLoading) return whisperPipelineLoading;
   whisperPipelineLoading = (async () => {
+    await releaseSeparatorMemoryForOtherWork();
     if(whisperPipeline){await whisperPipeline.dispose?.();whisperPipeline=null;whisperPipelineModel="";}
     if (modelLoading) { try { await modelLoading; } catch (_) {} }
     const T = window.__envTransformers || await import(TJS), env = T.env;
@@ -3200,6 +3215,7 @@ async function loadLocalModel() {
   if (whisperPipelineLoading) { try { await whisperPipelineLoading; } catch (_) {} }
   if (modelLoading) return modelLoading;
   modelLoading = (async () => {
+    await releaseSeparatorMemoryForOtherWork();
     if (!navigator.gpu) throw new Error("This browser does not support WebGPU, which Qwen3.5 needs here.");
     preload(); // phones only preconnect; assets stream in as the model requests them
     const T = await import(TJS);
@@ -6212,10 +6228,21 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
       const enabled = data.prefs.vocalSeparation, toggle = panel.querySelector("#env-vocal-separation"), state = panel.querySelector("#env-vocal-separation-state");
       toggle?.setAttribute("aria-checked", String(enabled)); if (state) state.textContent = enabled ? "On" : "Off";
       if (enabled) {
-        const status = panel.querySelector("#env-vocal-separator-status"); if (status) status.textContent = "Loading the vocal model from your R2 bucket…";
+        const statusEl = panel.querySelector("#env-vocal-separator-status"); if (statusEl) statusEl.textContent = "Loading the vocal model from your R2 bucket…";
         const separator = window.__envVocalSeparator;
-        if (!separator) { if (status) status.textContent = "Vocal separator code did not load. Confirm vocal-separator.js is deployed beside index.html, then reload the page."; }
-        else separator.enable().catch(error => { const out = panel.querySelector("#env-vocal-separator-status"); if (out) out.textContent = "Could not load the separator engine or R2 model: " + (error?.message || error); });
+        if (!separator) { if (statusEl) statusEl.textContent = "Vocal separator code did not load. Confirm vocal-separator.js is deployed beside index.html, then reload the page."; }
+        else runAudioWork("separation", async () => {
+          while (busy) await new Promise(resolve => setTimeout(resolve, 120));
+          setBusy(true);
+          try {
+            status("Releasing Qwen and Whisper memory before loading vocal separation…");
+            await releaseModelsForAudioSeparation();
+            await separator.enable();
+          } catch (error) {
+            const out = panel.querySelector("#env-vocal-separator-status");
+            if (out) out.textContent = "Could not load the separator engine or R2 model: " + (error?.message || error);
+          } finally { setBusy(false); status("✔ ready"); }
+        });
       } else if (window.__envVocalSeparator) window.__envVocalSeparator.disable();
       return;
     }

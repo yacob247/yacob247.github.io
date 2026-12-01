@@ -2,7 +2,7 @@
 let runtimePromise = null;
 let runtime = null;
 let progressListener = null;
-let state = { status: "Off", progress: null, ready: false, loading: false, enabled: false };
+let state = { status: window.__envizionPrefs?.vocalSeparation === true ? "Enabled · model loads when needed" : "Off", progress: null, ready: false, loading: false, enabled: window.__envizionPrefs?.vocalSeparation === true };
 function publish(detail) {
   state = { ...state, ...detail };
   window.dispatchEvent(new CustomEvent("env-vocal-separator-progress", { detail: { ...state } }));
@@ -23,10 +23,15 @@ const api = {
     try { const model = await getRuntime(); return await model.enable(); }
     catch (error) { publish({ status: error?.message || "Could not load BS-RoFormer.", ready: false, loading: false, enabled: true, error: true }); throw error; }
   },
-  disable() { state.enabled = false; runtime?.disable(); publish({ status: "Off · model cached in this browser", progress: null, ready: false, loading: false, enabled: false }); },
+  disable() { state.enabled = false; if (runtime?.releaseMemory) runtime.releaseMemory(false).catch(() => {}); else runtime?.disable(); publish({ status: "Off · separator memory released", progress: null, ready: false, loading: false, enabled: false }); },
+  async releaseMemory(keepEnabled = state.enabled) {
+    state.enabled = !!keepEnabled;
+    if (runtime?.releaseMemory) await runtime.releaseMemory(keepEnabled);
+    else runtime?.disable?.();
+    publish({ status: keepEnabled ? "Enabled · model memory released; reloads from browser cache when needed" : "Off · separator memory released", progress: null, ready: false, loading: false, enabled: !!keepEnabled });
+  },
   async separate(blob, filename, onProgress) { return (await getRuntime()).separate(blob, filename, onProgress); },
   getState() { return { ...state, ...(runtime?.getState?.() || {}) }; },
   setProgressListener(fn) { progressListener = typeof fn === "function" ? fn : null; }
 };
 window.__envVocalSeparator = api;
-if (window.__envizionPrefs?.vocalSeparation === true) api.enable().catch(() => {});
