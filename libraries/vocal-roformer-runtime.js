@@ -1,4 +1,4 @@
-import * as e from "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/VocalSeparator/runtime/ort.webgpu.bundle.min.mjs";
+import * as e from "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/Demucs2/runtime/ort.webgpu.bundle.min.mjs";
 // src/engine/net.ts
 var t = !1;
 function n(n) {
@@ -231,7 +231,7 @@ async function u(e, t, n = {}, r) {
 	return h;
 }
 // src/vocal-api.ts
-var d = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/VocalSeparator/bs_roformer_fp16.onnx", f = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/VocalSeparator/runtime/", p = 44100;
+var d = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/Demucs2/bs_roformer_fp16.onnx", f = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/Demucs2/runtime/", p = 44100;
 e.env.wasm.wasmPaths = {
 	"ort-wasm-simd-threaded.asyncify.mjs": f + "ort-wasm-simd-threaded.asyncify.mjs",
 	"ort-wasm-simd-threaded.asyncify.wasm": f + "ort-wasm-simd-threaded.asyncify.wasm"
@@ -285,7 +285,7 @@ async function w() {
 		}
 		let s = new Uint8Array(o), c = 0;
 		for (let e of a) s.set(e, c), c += e.length;
-		if (s.byteLength < 3e8) throw Error("Upload bs_roformer_fp16.onnx to R2 as VocalSeparator/bs_roformer_fp16.onnx.");
+		if (s.byteLength < 3e8) throw Error("Upload bs_roformer_fp16.onnx to R2 as Demucs2/bs_roformer_fp16.onnx.");
 		m = s;
 		try {
 			await e?.put(d, new Response(s, { headers: { "Content-Type": "application/octet-stream" } }));

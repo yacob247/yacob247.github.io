@@ -10,7 +10,7 @@ function publish(detail) {
 }
 async function getRuntime() {
   if (runtime) return runtime;
-  if (!runtimePromise) runtimePromise = import("./vocal-roformer-runtime.js").then(m => {
+  if (!runtimePromise) runtimePromise = import("./vocal-roformer-runtime.js?v=2").then(m => {
     runtime = m.default;
     runtime.setProgressListener(publish);
     return runtime;
