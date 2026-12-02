@@ -2368,9 +2368,9 @@ function searchHistory(query, limit = 8) {
     return { pair, score, recency: n };
   });
   const chosen = new Set();
-  // Keep the recent conversation available even when the newest message is a
-  // long correction. Older relevant exchanges can still be added by scoring.
-  for (const pair of pairs.slice(-3)) chosen.add(pair);
+  // Inherit recent exchanges only for a real follow-up. A new topic must not
+  // carry the previous task's answer into search or conversation.
+  if (followup) for (const pair of pairs.slice(-2)) chosen.add(pair);
   const minimumScore = followup ? 1 : Math.max(2, Math.ceil(terms.length * 0.3));
   for (const item of ranked.filter(x => x.score >= minimumScore).sort((a, b) => b.score - a.score || b.recency - a.recency)) {
     if (chosen.size >= limit) break;
@@ -4051,35 +4051,53 @@ function showContinuationChoices(box, state) {
 }
 async function continueLongResponse(previousBox, state, newChat) {
   if (busy) return;
-  const sourceChat = newChat ? window.CHATS?.current?.() : null;
+  previousBox?.querySelector(".continuation-choices")?.remove();
+  const sourceChat = newChat ? window.CHATS?.current?.() : state.sourceChat;
   if (sourceChat) state.sourceChat = sourceChat;
   const message = newChat ? "Continue using context from my previous chat." : "Continue the previous response.";
   if (newChat) window.CHATS?.newChat(true);
   addUser(message); window.CHATS?.begin(message, newChat ? [] : tempFiles.slice(), "");
   const box = addAssistant();
+  let canvasTarget = null;
+  if (state.canvas) {
+    canvasTarget = newChat ? newCanvas(state.canvas.lang) : getC(state.canvas.id);
+    if (canvasTarget) {
+      if (newChat) { canvasTarget.name = state.canvas.name; canvasTarget.originalPrompt = state.canvas.originalPrompt; canvasTarget.lastPrompt = state.canvas.originalPrompt; canvasTarget.code = state.canvas.code; canvasTarget.complete = false; }
+      linkCard(box, canvasTarget); activate(canvasTarget.id); renderCode();
+    }
+  }
   const t = box.querySelector(".t"); box.querySelector(".continuation-choices")?.remove();
-  setBusy(true); stopFlag = false; liveBox = box; thStart(box); spin(t, "Preparing the next response window…");
+  setBusy(true); status("continuing…"); stopFlag = false; liveBox = box; thStart(box); spin(t, "Preparing the next response window…");
   try {
     progressAction(box, "Preparing the next part", "", "Keeping the original request and recent context connected.");
     await compactContinuationState(state);
     const prefixLength = state.prefix.length, nextPrompt = continuationPrompt(state);
     const result = await stream(nextPrompt, text => {
-      const addition = text.slice(prefixLength); if (addition) plain(t, addition);
+      if (canvasTarget) {
+        const parsed = parse(text);
+        if (parsed.code) { const limited = limitCanvas(parsed.code.code); canvasTarget.code = limited.code; canvasTarget.complete = false; updateCard(canvasTarget); renderCode(); plain(t, ""); }
+        else { const addition = text.slice(prefixLength); if (addition) plain(t, addition); }
+      } else { const addition = text.slice(prefixLength); if (addition) plain(t, addition); }
     }, { completeSystem: state.system, resumeState: state, manualContinue: true, temperature: state.temperature, maxTok: state.maxTok, noImg: state.noImg, useFiles: state.useFiles, images: state.images });
-    const addition = result.out.slice(prefixLength); plain(t, addition || "The model did not add more text.");
+    const addition = result.out.slice(prefixLength);
+    if (canvasTarget) {
+      const complete = finalizeCanvas(canvasTarget, result.finish); canvasTarget.complete = complete; updateCard(canvasTarget); renderTabs();
+      if (result.continuation) result.continuation.canvas = { id: canvasTarget.id, lang: canvasTarget.lang, name: canvasTarget.name, code: canvasTarget.code, originalPrompt: canvasTarget.originalPrompt };
+      if (!complete) plain(t, "The code canvas is still in progress."); else plain(t, "The code canvas is complete.");
+    } else plain(t, addition || "The model did not add more text.");
     if (sourceChat?.id) {
       const link = document.createElement("a"); link.href = "#"; link.dataset.chatRef = sourceChat.id; link.textContent = "Context carried from “" + (sourceChat.title || "previous chat") + "” · Open previous chat"; link.style.cssText = "display:inline-block;margin-top:10px;color:var(--accent);font:12px system-ui";
       link.onclick = event => { event.preventDefault(); window.CHATS?.open(sourceChat.id); }; t.append(link);
     }
-    history.push({ role: "user", content: message }, { role: "assistant", content: addition });
+    history.push({ role: "user", content: message }, { role: "assistant", content: canvasTarget ? "Continued code canvas: " + canvasTarget.name : addition });
     if (result.continuation) showContinuationChoices(box, result.continuation);
     finishProgress(box); liveBox = null;
-    if (window.CHATS) await window.CHATS.end(box, null);
+    if (window.CHATS) await window.CHATS.end(box, canvasTarget ? { lang: canvasTarget.lang, name: canvasTarget.name, code: canvasTarget.code } : null);
   } catch (error) {
     plain(t, "I couldn't continue this response: " + (error?.message || String(error)));
     finishProgress(box); liveBox = null;
-    if (window.CHATS) await window.CHATS.end(box, null);
-  } finally { setBusy(false); }
+    if (window.CHATS) await window.CHATS.end(box, canvasTarget ? { lang: canvasTarget.lang, name: canvasTarget.name, code: canvasTarget.code } : null);
+  } finally { setBusy(false); status("✔ ready"); }
 }
 
 // Every call is a brand-new generation window. Long user-facing replies can pause here
@@ -4158,7 +4176,7 @@ async function stream(userContent, onText, o = {}) {
     lastUiUpdate = 0;
   }
   if (out !== lastUiText) onText(out); // always deliver the exact final text
-  const continuation = finish === "length" && o.manualContinue ? { task: resumeState?.task || userContent, history: resumeState?.history || conversationHistory.slice(-6), summary: resumeState?.summary || "", summaryOffset: resumeState?.summaryOffset || 0, prefix: out, system: resumeState?.system || responseSystem, temperature: resumeState?.temperature ?? o.temperature, maxTok: resumeState?.maxTok ?? o.maxTok, noImg: resumeState?.noImg ?? o.noImg, useFiles: resumeState?.useFiles ?? o.useFiles, images: resumeState?.images || images } : null;
+  const continuation = finish === "length" && o.manualContinue ? { task: resumeState?.task || userContent, history: resumeState?.history || conversationHistory.slice(-6), summary: resumeState?.summary || "", summaryOffset: resumeState?.summaryOffset || 0, prefix: out, system: resumeState?.system || responseSystem, temperature: resumeState?.temperature ?? o.temperature, maxTok: resumeState?.maxTok ?? o.maxTok, noImg: resumeState?.noImg ?? o.noImg, useFiles: resumeState?.useFiles ?? o.useFiles, images: resumeState?.images || images, sourceChat: resumeState?.sourceChat || null, canvas: resumeState?.canvas || null } : null;
   return { out, finish: stopFlag ? "abort" : finish, continuations: generation, continuation };
 }
 
@@ -4467,7 +4485,7 @@ async function generate(v, cv, box, researchQuery = "", includeFiles = false, ar
         if (limited.capped && !hitCanvasCap) { hitCanvasCap = true; try { engine.interruptGenerate(); } catch (_) {} }
       } else spin(t, "Planning the requested file…");
       scrollDown();
-    }, { history: historyFor(v), useFiles: includeFiles, temperature: 0.2 });
+    }, { history: historyFor(v), useFiles: includeFiles, temperature: 0.2, manualContinue: true });
     const htmlDone = tgt ? finalizeCanvas(tgt, res.finish) : false;
     if (!htmlDone && canvasLineCount(tgt?.code || "") >= MAX_CANVAS_LINES && res.finish === "length") hitCanvasCap = true;
     if (hitCanvasCap) res.finish = "cap";
@@ -4480,6 +4498,7 @@ async function generate(v, cv, box, researchQuery = "", includeFiles = false, ar
       if (isHtmlCanvas(tgt) && tgt.complete && !stopFlag) await behaviourLoop(tgt, v, box);
       else if (!tgt.complete && ["html", "htm", "css", "js", "javascript", "svg"].includes((tgt.lang || "").toLowerCase())) { setDevPanel(true); devSetStatus("Generation incomplete"); devAdd("info", "No code checks ran while generation was in progress. Finish generation before verification."); }
       history.push({ role: "user", content: v }, { role: "assistant", content: "AI-generated canvas artifact " + tgt.name + " (" + tgt.lang + ") for the user's request: " + v });
+      if (res.continuation) { res.continuation.canvas = { id: tgt.id, lang: tgt.lang, name: tgt.name, code: tgt.code, originalPrompt: tgt.originalPrompt || v }; showContinuationChoices(box, res.continuation); }
     } else writeAnswer(t, privateText(res.out).trim() || "No response.");
   } catch (e) {
     if (backup && tgt) { tgt.code = backup.code; tgt.complete = backup.complete; }
@@ -5132,8 +5151,9 @@ async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
     else {
       const facts = (r?.out || "").trim();
       spin(t, "explaining the plotted function");
-      const explanation = await stream("The user asked: " + originalTask + "\n\nThe graph has been generated and is displayed above. These are the calculated plotting facts from Python:\n" + facts + "\n\nExplain in a natural, concise math-tutor voice what this graph represents and how to read it. Use only the supplied facts plus elementary interpretation directly supported by the equation. Mention that the displayed range is a viewing window, and do not describe this as solving for a finite list of points. Do not include code or claim features that are not in the facts.", () => {}, { system: "You are a clear, friendly math tutor. Answer the user's request directly in ordinary language, as a helpful chat assistant. No private reasoning or tool narration.", history: [], noImg: true, maxTok: 300, temperature: 0.2 });
+      const explanation = await stream("The user asked: " + originalTask + "\n\nThe graph has been generated and is displayed above. These are the calculated plotting facts from Python:\n" + facts + "\n\nExplain in a natural, concise math-tutor voice what this graph represents and how to read it. Use only the supplied facts plus elementary interpretation directly supported by the equation. Mention that the displayed range is a viewing window, and do not describe this as solving for a finite list of points. Do not include code or claim features that are not in the facts.", () => {}, { system: "You are a clear, friendly math tutor. Answer the user's request directly in ordinary language, as a helpful chat assistant. No private reasoning or tool narration.", history: [], noImg: true, maxTok: 300, temperature: 0.2, manualContinue: true });
       writeAnswer(t, explanation.out.trim() || ("Here is the graph. " + facts));
+      if (explanation.continuation) showContinuationChoices(box, explanation.continuation);
     }
     history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent });
     return;
@@ -5179,12 +5199,18 @@ async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
   const extraMathRules = [mathMode.verify && CALC_VERIFICATION_RULES, mathMode.verify && CALC_MATH_OPERATION_RULES, mathMode.graph && CALC_GRAPH_RULES, mathMode.images?.length && CALC_IMAGE_RULES].filter(Boolean).join("\n\n");
   for (let step = 0; step < PY_STEPS && !stopFlag; step++) {
     status(step ? "reading the result…" : "preparing calculation…");
-    const res = await stream(msg, text => { const p = parse(text); if (p.code) spin(t, lastError ? "Repairing Python…" : "Writing Python…"); else spin(t, lastError ? "Reviewing the error…" : mathResearch ? "Reading sources and planning…" : step ? "Reading the result…" : "Planning the calculation…"); scrollDown(); },
-      { system: CALC_SYSTEM + (extraMathRules ? "\n\n" + extraMathRules : ""), history: hist, noImg: !mathMode.images?.length, images: mathMode.images, maxTok: 2400, temperature: 0.1 });
+    const streamOptions = { system: CALC_SYSTEM + (extraMathRules ? "\n\n" + extraMathRules : ""), history: hist, noImg: !mathMode.images?.length, images: mathMode.images, maxTok: 2400, temperature: 0.1, manualContinue: true };
+    const res = await stream(msg, text => { const p = parse(text); if (p.code) { streamOptions.manualContinue = false; spin(t, lastError ? "Repairing Python…" : "Writing Python…"); } else spin(t, lastError ? "Reviewing the error…" : mathResearch ? "Reading sources and planning…" : step ? "Reading the result…" : "Planning the calculation…"); scrollDown(); }, streamOptions);
     if (stopFlag) { plain(t, ""); return; }
     const p = parse(res.out);
     const code = p.code && /^(python|py|python3|text)$/.test(p.code.lang) ? p.code.code : null;
     if (!code) {
+      if (res.continuation) {
+        writeAnswer(t, res.out.trim() || "The answer reached the current output limit.");
+        showContinuationChoices(box, res.continuation);
+        history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent });
+        return;
+      }
       if (lastError && step < PY_STEPS - 1) {
         hist.push({ role: "assistant", content: res.out });
         msg = timeoutCount && radicalTask
@@ -5336,7 +5362,11 @@ async function rewriteSearchQuery(userText, proposedQuery, retryHint = "") {
     const raw = String(response.choices[0]?.message?.content || "").trim();
     const match = /(?:^|\n)\s*QUERY\s*:\s*(.+)/i.exec(raw);
     const candidate = normalizeSearchQuery((match?.[1] || "").split(/\n/)[0].replace(/^['"“”]|['"“”]$/g, ""), userText);
-    return candidate && candidate.split(/\s+/).length >= 2 && candidate.length <= 180 && !/^(?:i cannot|i can't|unable to|no search query)/i.test(candidate) ? candidate : fallback;
+    const stop = new Set(["what", "when", "where", "who", "how", "about", "tell", "search", "please", "the", "and", "for", "with", "from", "that", "this", "film", "movie", "school", "high", "university", "college", "company", "official"]);
+    const sourceTerms = fallback.toLowerCase().match(/[\p{L}\d]{4,}/gu) || [];
+    const candidateTerms = new Set((candidate.toLowerCase().match(/[\p{L}\d]{4,}/gu) || []).filter(x => !stop.has(x)));
+    const preservesSubject = sourceTerms.some(x => !stop.has(x) && candidateTerms.has(x));
+    return candidate && candidate.split(/\s+/).length >= 2 && candidate.length <= 180 && preservesSubject && !/^(?:i cannot|i can't|unable to|no search query)/i.test(candidate) ? candidate : fallback;
   } catch (_) { return fallback; }
 }
 // Several sources are searched at the same time. A source that is blocked or down is skipped; the others still answer.
@@ -6385,20 +6415,23 @@ const imageWorthy = /\b(?:show|find|search for|get me|display)\b.{0,35}\b(?:pict
   const relevant = hits;
   if (!relevant.length) {
     box.querySelector(".refs").textContent = "No readable results came back for: " + (queries.filter(Boolean).join(" · ") || searchQuery) + (failed.length ? " (some search sources were unavailable: " + failed.join(", ") + ")" : "");
-    let message;
+    let message, fallbackContinuation = null;
     if (localFileContext && !extractWebsite(v)) {
-      const fallback = await stream("Uploaded-file evidence:\n" + localFileContext + "\n\nThe web search returned no usable readable pages. Answer the user's question using the uploaded-file evidence only. Clearly separate file-supported facts from anything that cannot be confirmed online, and cite the file by its exact filename. Do not claim the file proves a web fact.\n\nQuestion: " + v, () => { spin(t, "Reading the uploaded files…"); }, { system: "Answer naturally from the provided uploaded source excerpts. Cite statements from files with their exact filename in parentheses. Do not fabricate missing details. Briefly state that no usable web pages were retrieved for external confirmation.\n\n" + FILE_WEB_RESEARCH_RULES, noImg: true, temperature: 0.2, history: historyFor(v, 8) });
+      const fallback = await stream("Uploaded-file evidence:\n" + localFileContext + "\n\nThe web search returned no usable readable pages. Answer the user's question using the uploaded-file evidence only. Clearly separate file-supported facts from anything that cannot be confirmed online, and cite the file by its exact filename. Do not claim the file proves a web fact.\n\nQuestion: " + v, () => { spin(t, "Reading the uploaded files…"); }, { system: "Answer naturally from the provided uploaded source excerpts. Cite statements from files with their exact filename in parentheses. Do not fabricate missing details. Briefly state that no usable web pages were retrieved for external confirmation.\n\n" + FILE_WEB_RESEARCH_RULES, noImg: true, temperature: 0.2, history: historyFor(v, 8), manualContinue: true });
+      fallbackContinuation = fallback.continuation;
       message = String(fallback.out || "").trim() || "I couldn't answer from the uploaded files, and the web search returned no usable readable pages.";
     } else if (extractWebsite(v)) {
       message = "I couldn't open that website, so I can't describe its contents.";
     } else {
       const fallback = await stream("The live search returned no usable readable pages. Answer the user's actual question directly from general knowledge when you can do so reliably. Do not claim the answer came from search, do not invent facts, and do not mention training data, a cutoff, or inability to browse. If you genuinely do not know, say briefly what specific detail you are unsure about.\n\nUser's question: " + v,
         () => { spin(t, "Writing the answer…"); scrollDown(); },
-        { system: "Respond like a helpful, direct ChatGPT assistant. Answer in a natural voice without narrating tools, search attempts, or sources you did not receive. Use reliable general knowledge if you know the answer; be specific and useful. Never use training-data or knowledge-cutoff boilerplate. Do not make up facts. If you are uncertain, state the specific uncertainty briefly.", noImg: true, temperature: 0.2, history: historyFor(v, 8) });
+        { system: "Respond like a helpful, direct ChatGPT assistant. Answer in a natural voice without narrating tools, search attempts, or sources you did not receive. Use reliable general knowledge if you know the answer; be specific and useful. Never use training-data or knowledge-cutoff boilerplate. Do not make up facts. If you are uncertain, state the specific uncertainty briefly.", noImg: true, temperature: 0.2, history: historyFor(v, 8), manualContinue: true });
+      fallbackContinuation = fallback.continuation;
       message = String(fallback.out || "").trim() || "I’m not sure about that detail.";
     }
     writeAnswer(t, message);
     history.push({ role: "user", content: v }, { role: "assistant", content: message });
+    if (fallbackContinuation) showContinuationChoices(box, fallbackContinuation);
     return;
   }
   result.hits = relevant;                                                    // only relevant results reach the model and the source list
@@ -6416,7 +6449,7 @@ const imageWorthy = /\b(?:show|find|search for|get me|display)\b.{0,35}\b(?:pict
     : "";
   const fileEvidence = localFileContext ? "\n\nUPLOADED FILE EVIDENCE (cite these by exact filename, and keep file claims distinct from web claims):\n" + localFileContext + "\nUploaded filenames: " + localFileNames.join("; ") : "";
   const answer = await stream("Search results:\n" + ctx + imageContext + verificationContext + socialMetricsContext + exactUrlContext + fileEvidence + "\n\nFOCUSED SUBJECT/DETAIL: " + q + (priorAnswer ? "\nPrevious answer to check (unverified; use only to understand what is being corrected): " + priorAnswer.slice(0, 1200) : "") + "\nLatest user message: " + v, text => { spin(t, "Writing the answer…"); scrollDown(); },
-    { system: WEB_SYSTEM + "\n\n" + WEB_QUERY_ANSWER_RULES + (localFileContext ? "\n\n" + FILE_WEB_RESEARCH_RULES : ""), noImg: true, temperature: 0.2, history: historyFor(v, 8) });
+    { system: WEB_SYSTEM + "\n\n" + WEB_QUERY_ANSWER_RULES + (localFileContext ? "\n\n" + FILE_WEB_RESEARCH_RULES : ""), noImg: true, temperature: 0.2, history: historyFor(v, 8), manualContinue: true });
   const finalAnswer = guardExactUrlAnswer(answer.out, top, v);
   if (finalAnswer.trim()) { searchedAnswerContent(t, finalAnswer, images); animateWrittenText(t); } else writeAnswer(t, "No response.");
   const s = document.createElement("div"); s.className = "srcs"; s.append("Sources: ");
@@ -6426,6 +6459,7 @@ const imageWorthy = /\b(?:show|find|search for|get me|display)\b.{0,35}\b(?:pict
   });
   box.insertBefore(s, box.querySelector(".card"));
   history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent });
+  if (answer.continuation) showContinuationChoices(box, answer.continuation);
 }
 
 /* ---------- Browser behavior checks and focused repair ---------- */
@@ -6749,7 +6783,7 @@ const READS_URL = /\b(?:what|tell\s+me\s+about|describe|explain|summari[sz]e|ope
 const NEEDS_FRESH = /\b(?:latest|newest|current(?:ly)?|today|tonight|right now|breaking|news|event(?:s)?|calendar|date|dates|holiday(?:s)?|festival(?:s)?|celebration(?:s)?|observance|ramadan|eid|diwali|easter|lunar|price of|weather|forecast|live score|stock price|exchange rate|who won|release date|just (?:released|announced)|this (?:week|month|year)|subscriber count|subscribers?|follower count|followers?|following count|social media stats|audience size)\b/i;
 const FACT_Q = /^\s*(?:(?:ok|and|so|now|then)\s+)*(?:who\s+(?:is|was|are|were)|when\s+(?:was|did|is)|where\s+(?:is|was)|how\s+(?:old|tall|rich)\s+is|what\s+happened\s+(?:to|with))\s+(?!you\b|i\b|we\b|me\b|your\b)\S+|\bis\s+.{2,60}?\s+(?:married|dating|alive|dead|real|still\s+\w+)\b|\btell\s+me\s+about\s+(?!you\b|yourself\b)\S+/i;
 const SPECIFIC_DEFINITION_Q = /^\s*(?:ok\s+)?what\s+(?:is|are)\s+(?!a\s|an\s|the\s).{0,70}\b(?:ai|website|school|university|company|organization|organisation|app|software|service|brand|platform)\b/i;
-const NAMED_DEFINITION_Q = /^\s*(?:ok\s+)?what\s+(?:is|are)\s+(?!(?:[Aa]|[Aa][Nn]|[Tt][Hh][Ee])\s)[A-Z][\w.-]*(?:\s+[A-Z][\w.-]*){0,3}\s*[?.!]*$/;
+const NAMED_DEFINITION_Q = /^\s*(?:(?:ok|and|so|now)\s+)*what\s+(?:is|are)\s+(?!(?:a|an|the)\s)[\p{L}\d][\p{L}\d'.-]*(?:\s+[\p{L}\d][\p{L}\d'.-]*){0,5}\s*[?.!]*$/iu;
 const ABOUT_ASSISTANT = /\bhow\s+(?:fast|quick|good|smart|big|old)\s+are\s+you\b|\bare\s+you\s+(?:able|fast|smart|an?\s+ai)\b|\bwho\s+(?:made|created|built|trained)\s+you\b|\bwhat\s+(?:model|are)\s+you\b|\bwho\s+are\s+you\b|\byour\s+(?:speed|name|model|abilities|limits)\b/i;
 const ANSWER_FORMAT_ONLY = /^(?:(?:and|so|then|but|also|ok|okay|please)\s+)*(?:tell me\s+)?(?:yes or no|answer yes or no|just yes or no|what is the answer)[?.! ]*$/i;
 function focusSearchQuery(value) {
@@ -6871,7 +6905,7 @@ async function route(v, modes = {}) {
     return { intent: "SEARCH", query: resolveSearchQuery(v), research: true, check: false, useFiles: !!fileMap(v) };
   // Route everyday explanations straight to chat. A model based intent-planning
   // call adds latency but does not help answer stable questions like "what is a monkey?".
-  const commonExplanation = /^\s*(?:(?:ok|and|so)\s+)*(?:what\s+(?:is|are)|why\s+(?:is|are|do|does)|how\s+(?:does|do)|explain|define)\b/i.test(v);
+  const commonExplanation = /^\s*(?:(?:ok|and|so)\s+)*(?:what\s+(?:is|are)\s+(?:a|an|the)\b|why\s+(?:is|are|do|does)|how\s+(?:does|do))\b/i.test(v);
   if (commonExplanation && !pol.asked && !pol.fresh && !SPECIFIC_DEFINITION_Q.test(v) && !NAMED_DEFINITION_Q.test(v))
     return { intent: "CHAT", query: "", research: false, check: false, useFiles: tempFiles.length > 0 };
   const it = await understand(v, { allowSearch: pol.allowed });
