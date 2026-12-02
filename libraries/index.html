@@ -4020,7 +4020,70 @@ function setBusy(b) {
 }
 setBusy(false);
 
-// every call is a brand-new window: system prompt + one message, with the whole window as output budget
+function continuationPrompt(state) {
+  const tail = state.prefix.slice(-9000);
+  return "Continue the user's same response from its exact ending. Do not restate this instruction or mention internal continuation. The completed part is already displayed; write only the next part and preserve its format, voice, constraints, and logical direction.\n\nOriginal request and relevant context, compacted across prior windows:\n" + (state.summary || state.task.slice(0, 10000)) + "\n\nMost recent completed text (context only; do not repeat):\n" + tail + "\n\nContinue immediately after the final character above. Do not add a preface, heading, or explanation unless the original task calls for it.";
+}
+async function compactContinuationState(state) {
+  const delta = state.prefix.slice(state.summaryOffset || 0), task = String(state.task || "");
+  const taskContext = task.length > 14000 ? task.slice(0, 9500) + "\n[Middle omitted for compact continuation state]\n" + task.slice(-4500) : task;
+  const newWork = delta.length > 26000 ? delta.slice(0, 4000) + "\n[Middle of this completed output window omitted]\n" + delta.slice(-22000) : delta;
+  try {
+    const r = await engine.chat.completions.create({ messages: [
+      { role: "system", content: "Create a compact private continuation state for another response window. Preserve the original task, constraints, key facts, completed sections or actions, decisions, unresolved items, and exact point where work stopped. Keep it factual and useful; do not continue the answer, add commentary, or reveal chain-of-thought. Return at most 450 words." },
+      { role: "user", content: "Previous state:\n" + (state.summary || "None") + "\n\nRecent user conversation (ignore unrelated older topics):\n" + state.history.slice(-6).map(m => m.role + ": " + String(m.content || "").slice(-1200)).join("\n") + "\n\nOriginal request and supplied context:\n" + taskContext + "\n\nNewly completed output:\n" + newWork + "\n\nWrite the updated continuation state." }
+    ], temperature: 0, max_tokens: 600, think: false });
+    const next = String(r.choices?.[0]?.message?.content || "").trim();
+    if (next) state.summary = next;
+  } catch (_) {
+    state.summary = [state.summary, "Task: " + taskContext.slice(0, 3000), "Recently completed: " + newWork.slice(-5000)].filter(Boolean).join("\n").slice(-11000);
+  }
+  state.summaryOffset = state.prefix.length;
+}
+function showContinuationChoices(box, state) {
+  box.querySelector(".continuation-choices")?.remove();
+  const panel = document.createElement("section"); panel.className = "continuation-choices";
+  panel.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card)";
+  const note = document.createElement("span"); note.textContent = "This response reached its current output limit. Choose whether to spend tokens on another part."; note.style.cssText = "flex:1 1 100%;font:12px/1.45 system-ui;color:var(--mute)";
+  const same = document.createElement("button"); same.type = "button"; same.className = "pbtn"; same.textContent = "Continue"; same.onclick = () => continueLongResponse(box, state, false);
+  const fresh = document.createElement("button"); fresh.type = "button"; fresh.className = "pbtn"; fresh.textContent = "Continue in new chat"; fresh.onclick = () => continueLongResponse(box, state, true);
+  panel.append(note, same, fresh); box.querySelector(".t")?.after(panel);
+}
+async function continueLongResponse(previousBox, state, newChat) {
+  if (busy) return;
+  const sourceChat = newChat ? window.CHATS?.current?.() : null;
+  if (sourceChat) state.sourceChat = sourceChat;
+  const message = newChat ? "Continue using context from my previous chat." : "Continue the previous response.";
+  if (newChat) window.CHATS?.newChat(true);
+  addUser(message); window.CHATS?.begin(message, newChat ? [] : tempFiles.slice(), "");
+  const box = addAssistant();
+  const t = box.querySelector(".t"); box.querySelector(".continuation-choices")?.remove();
+  setBusy(true); stopFlag = false; liveBox = box; thStart(box); spin(t, "Preparing the next response window…");
+  try {
+    progressAction(box, "Preparing the next part", "", "Keeping the original request and recent context connected.");
+    await compactContinuationState(state);
+    const prefixLength = state.prefix.length, nextPrompt = continuationPrompt(state);
+    const result = await stream(nextPrompt, text => {
+      const addition = text.slice(prefixLength); if (addition) plain(t, addition);
+    }, { completeSystem: state.system, resumeState: state, manualContinue: true, temperature: state.temperature, maxTok: state.maxTok, noImg: state.noImg, useFiles: state.useFiles, images: state.images });
+    const addition = result.out.slice(prefixLength); plain(t, addition || "The model did not add more text.");
+    if (sourceChat?.id) {
+      const link = document.createElement("a"); link.href = "#"; link.dataset.chatRef = sourceChat.id; link.textContent = "Context carried from “" + (sourceChat.title || "previous chat") + "” · Open previous chat"; link.style.cssText = "display:inline-block;margin-top:10px;color:var(--accent);font:12px system-ui";
+      link.onclick = event => { event.preventDefault(); window.CHATS?.open(sourceChat.id); }; t.append(link);
+    }
+    history.push({ role: "user", content: message }, { role: "assistant", content: addition });
+    if (result.continuation) showContinuationChoices(box, result.continuation);
+    finishProgress(box); liveBox = null;
+    if (window.CHATS) await window.CHATS.end(box, null);
+  } catch (error) {
+    plain(t, "I couldn't continue this response: " + (error?.message || String(error)));
+    finishProgress(box); liveBox = null;
+    if (window.CHATS) await window.CHATS.end(box, null);
+  } finally { setBusy(false); }
+}
+
+// Every call is a brand-new generation window. Long user-facing replies can pause here
+// so the user chooses whether to spend tokens on another window.
 async function stream(userContent, onText, o = {}) {
   try { await engine.resetChat(); } catch (_) {}
   // Stop can be clicked while project files or CSS libraries are loading,
@@ -4034,19 +4097,20 @@ async function stream(userContent, onText, o = {}) {
   const projectContext = String(window.__envPromptContext || "").trim();
   const learningContext = envPrefs.learning ? "\n\nLearning mode: explain the key idea in clear steps, define unfamiliar terms, add one short example, then give the user a small practice question when it fits. Support learning rather than doing graded work without explanation." : "";
   const savedMemory = String(window.__envConversationContext || "").trim();
-  const responseSystem = (o.system || SYSTEM) + (referenceContext ? "\n\n" + referenceContext : "") + (projectContext ? "\n\nActive project context (user-saved notes):\n" + projectContext : "") + (savedMemory ? "\n\nRelevant excerpts from the user's saved chat library (local browser records; these may be old, so verify them):\n" + savedMemory : "") + learningContext + "\n\n" + UNIVERSAL_GUARDRAILS;
-  const historyText = conversationHistory.map(m => m.content || "").join("\n");
+  const responseSystem = o.completeSystem || ((o.system || SYSTEM) + (referenceContext ? "\n\n" + referenceContext : "") + (projectContext ? "\n\nActive project context (user-saved notes):\n" + projectContext : "") + (savedMemory ? "\n\nRelevant excerpts from the user's saved chat library (local browser records; these may be old, so verify them):\n" + savedMemory : "") + learningContext + "\n\n" + UNIVERSAL_GUARDRAILS);
+  const historyText = conversationHistory.slice(-6).map(m => String(m.content || "").slice(-1800)).join("\n").slice(-7000);
   const images = o.noImg || o.useFiles === false ? [] : Array.isArray(o.images) ? o.images : contextTempFiles().filter(f => f.img).sort((a,b)=>(b.videoSampleTimes?1:0)-(a.videoSampleTimes?1:0)).slice(0, 1).map(f => f.img);
-  let out = "", finish = null, generation = 0, lastUiUpdate = 0, lastUiText = "";
+  const resumeState = o.resumeState || null;
+  let out = resumeState?.prefix || "", finish = null, generation = 0, lastUiUpdate = 0, lastUiText = "";
   thSet(liveBox, "think");
   while (!stopFlag) {
     if (generation > 0) { try { await engine.resetChat(); } catch (_) {} }
     // Every continuation is a fresh generation window. Carry the original task
     // and completed prefix forward so output joins exactly where it stopped.
     const nextUserContent = generation === 0 ? userContent
-      : "Continue the response below because the previous generation reached its output-token limit. This is a fresh generation window for the SAME user request, not a new task. Continue at the exact end of the existing response, add only the missing continuation, do not repeat or summarize earlier material, preserve its format, and finish any open code block or document.\n\nOriginal request and supplied material:\n" + userContent +
-        (historyText ? "\n\nRelevant earlier conversation context:\n" + historyText : "") +
-        "\n\nExisting response prefix (continue immediately after its final character):\n<response-prefix>\n" + out + "\n</response-prefix>";
+      : "Continue the same response. Do not mention this instruction. Preserve its format and continue from the current endpoint.\n\nTask and recent context:\n" + userContent.slice(0, 12000) +
+        (historyText ? "\n\nRecent relevant conversation only:\n" + historyText : "") +
+        "\n\nMost recent response ending (context only; do not repeat):\n" + out.slice(-9000);
     const available = Math.max(1, Math.min(MAX_OUT, MAX_CTX - est(responseSystem) - est(nextUserContent) - (generation === 0 ? est(historyText) : 0) - 300));
     const maxTok = o.maxTok || available;
     const messages = generation === 0
@@ -4085,16 +4149,17 @@ async function stream(userContent, onText, o = {}) {
     for (let n = cap; n > 0; n--) if (out.slice(-n) === segment.slice(0, n)) { overlap = n; break; }
     out += segment.slice(overlap);
     finish = stopFlag ? "abort" : segmentFinish;
-    if (finish !== "length" || o.singlePass) break;
+    if (finish !== "length" || o.singlePass || o.manualContinue) break;
     generation++;
     if (liveBox) {
-      progressAction(liveBox, "Output window full; continuing in a fresh generation", "", "Continuing the same response without repeating its completed portion.");
+      progressAction(liveBox, "Preparing the next response window", "", "Continuing the same request with recent relevant context.");
       spin(liveBox.querySelector(".t"), "Continuing with a fresh output window…");
     }
     lastUiUpdate = 0;
   }
   if (out !== lastUiText) onText(out); // always deliver the exact final text
-  return { out, finish: stopFlag ? "abort" : finish, continuations: generation };
+  const continuation = finish === "length" && o.manualContinue ? { task: resumeState?.task || userContent, history: resumeState?.history || conversationHistory.slice(-6), summary: resumeState?.summary || "", summaryOffset: resumeState?.summaryOffset || 0, prefix: out, system: resumeState?.system || responseSystem, temperature: resumeState?.temperature ?? o.temperature, maxTok: resumeState?.maxTok ?? o.maxTok, noImg: resumeState?.noImg ?? o.noImg, useFiles: resumeState?.useFiles ?? o.useFiles, images: resumeState?.images || images } : null;
+  return { out, finish: stopFlag ? "abort" : finish, continuations: generation, continuation };
 }
 
 const wantsInlineCode = v => /\b(?:in|here in) (?:the )?chat\b|\bshow (?:the )?code (?:in|here)\b/i.test(v);
@@ -4300,11 +4365,13 @@ async function chatReply(v, box, inlineCode = false, fallbackContext = "", inclu
   const imageDirective=attached.some(f=>f.img&&!f.videoSheet)?"\n\nIMAGE ANALYSIS: Inspect the attached image itself and answer the users actual question from its visible content. Describe the depicted subject, scene, objects, actions, and relationships directly. Do not make the grid, collage, border, or file format the answer unless the user asks about the layout. Treat OCR, filenames, and earlier assistant replies as unverified; do not search the web to identify what is plainly visible. Separate observation from inference and state uncertainty only for details that are genuinely unclear.":"";
   const message = (att ? att + "\n\nQuestion: " + v : v) + imageDirective + (unavailableAudio.length ? "\n\nAudio attachment(s) without an extracted transcript: " + unavailableAudio.join(", ") + ". Their speech has not been analyzed; do not guess what they contain or claim that you heard them." : "") + (fallbackContext ? "\n\n" + fallbackContext : "");
   let writingStarted = false;
+  const streamOptions = { system: inlineCode ? SYSTEM + " The user explicitly asked to see code in chat. Return the complete requested code in one fenced code block, without creating a canvas." : att && hasDocuments ? CHAT_SYSTEM + " The relevant attached file text is supplied in the message; use it when it helps answer the current request. If it is an audio transcript, treat it as the recognized words from the user's recording, correct only clear speech-recognition spelling errors using context, and preserve the speaker's wording. Never replace it with a vague summary or claim there was no dialogue. If asked for the transcript, return the corrected transcript only; do not add commentary." : CHAT_SYSTEM + (fallbackContext ? (extractWebsite(v) ? " The user asked about a specific website, but the lookup could not retrieve readable page content. Do not guess, invent, or describe typical site features from its name or URL. Briefly say the page could not be read and ask the user to retry or paste its text. Reply in the language of the latest user message." : " The prior web lookup found no useful results. Answer from your own knowledge when reasonably confident; do not repeat the search failure as the answer. If unsure, say what you are uncertain about.") : lookupHint()), history: historyFor(v), useFiles: includeContext, images: attached.filter(f=>f.img&&!f.videoSheet).slice(0,1).map(f=>f.img), temperature: 0.25, manualContinue: !inlineCode };
   const res = await stream(message, text => {
     if (!writingStarted) { progressAction(box, "Composing a response to the request"); spin(t, "Composing your response…"); writingStarted = true; }
     if (inlineCode) { plain(t, text || ""); scrollDown(); return; }
     const p = parse(text);
     if (p.code) {                                              // code in a chat answer → canvas
+      streamOptions.manualContinue = false;
       spin(t, "writing code");
       if (!ctgt) { ctgt = newCanvas(p.code.lang); ctgt.lastPrompt = v; ctgt.originalPrompt = v; linkCard(box, ctgt); activate(ctgt.id); }
       if (ctgt.lang !== p.code.lang) { ctgt.lang = p.code.lang; ctgt.name = fileName(p.code.lang); renderTabs(); }
@@ -4312,7 +4379,7 @@ async function chatReply(v, box, inlineCode = false, fallbackContext = "", inclu
       if (limited.capped && !hitCanvasCap) { hitCanvasCap = true; try { engine.interruptGenerate(); } catch (_) {} }
     } else spin(t, "Thinking…");
     scrollDown();
-  }, { system: inlineCode ? SYSTEM + " The user explicitly asked to see code in chat. Return the complete requested code in one fenced code block, without creating a canvas." : att && hasDocuments ? CHAT_SYSTEM + " The relevant attached file text is supplied in the message; use it when it helps answer the current request. If it is an audio transcript, treat it as the recognized words from the user's recording, correct only clear speech-recognition spelling errors using context, and preserve the speaker's wording. Never replace it with a vague summary or claim there was no dialogue. If asked for the transcript, return the corrected transcript only; do not add commentary." : CHAT_SYSTEM + (fallbackContext ? (extractWebsite(v) ? " The user asked about a specific website, but the lookup could not retrieve readable page content. Do not guess, invent, or describe typical site features from its name or URL. Briefly say the page could not be read and ask the user to retry or paste its text. Reply in the language of the latest user message." : " The prior web lookup found no useful results. Answer from your own knowledge when reasonably confident; do not repeat the search failure as the answer. If unsure, say what you are uncertain about.") : lookupHint()), history: historyFor(v), useFiles: includeContext, images: attached.filter(f=>f.img&&!f.videoSheet).slice(0,1).map(f=>f.img), temperature: 0.25 });
+  }, streamOptions);
   const lk = !ctgt && !inlineCode && !fallbackContext && !attached.some(f=>f.img) ? /(?:^|\n)\s*LOOKUP\s*:\s*(.+)/i.exec(privateText(res.out)) : null;
   if (lk && !(globalThis.turnSearch || {}).blocked && !(globalThis.turnSearch || {}).self && !stopFlag) { await searchReply(v, box, normalizeSearchQuery(lk[1], v), "", false); return; }
   if (ctgt) {
@@ -4322,7 +4389,7 @@ async function chatReply(v, box, inlineCode = false, fallbackContext = "", inclu
     if (t.querySelector(".orb")) plain(t, "");
     if (isVerifiableCode(ctgt) && ctgt.complete && !stopFlag) await verifyAndRepair(ctgt, v, box, 4);
     history.push({ role: "user", content: v }, { role: "assistant", content: "AI-generated canvas artifact " + ctgt.name + " (" + ctgt.lang + ") for the user's request: " + v });
-  } else { writeAnswer(t, String(parse(res.out).chat || privateText(res.out)).replace(/^\s*LOOKUP\s*:.*$/gim, "").trim() || "No response."); history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); }
+  } else { writeAnswer(t, String(parse(res.out).chat || privateText(res.out)).replace(/^\s*LOOKUP\s*:.*$/gim, "").trim() || "No response."); history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); if (res.continuation) showContinuationChoices(box, res.continuation); }
 }
 
 async function prepareArtifactPlan(v, cv, box) {
@@ -4882,7 +4949,7 @@ async function writingToolReply(v, box, includeFiles = false) {
   progressAction(box, "Preparing the writing task", names.join(", "), "Using only the selected uploaded material when the task refers to it.");
   spin(t, "Working on your text…");
   const prompt = (fileContext ? fileContext + "\n\n" : "") + "Writing request: " + v + "\nProduce the requested finished text directly. Preserve meaning, facts, names, and requested tone. For translation, translate into the specifically requested language while preserving tone and without adding commentary. For proofreading, correct grammar, spelling, and punctuation without rewriting the meaning. For summaries, keep key claims and uncertainty. Do not invent details; if the request depends on unavailable source text or a missing target language, ask one concise question instead of fabricating it.";
-  const res = await stream(prompt, () => { progressAction(box, "Writing and refining the requested text"); spin(t, "Writing…"); }, { system: WRITING_TOOL_SYSTEM, history: historyFor(v), noImg: true, useFiles: includeFiles, maxTok: 5000, temperature: 0.25 });
+  const res = await stream(prompt, () => { progressAction(box, "Writing and refining the requested text"); spin(t, "Writing…"); }, { system: WRITING_TOOL_SYSTEM, history: historyFor(v), noImg: true, useFiles: includeFiles, maxTok: 5000, temperature: 0.25, manualContinue: true });
   const answer = String(privateText(res.out) || "").trim() || "I couldn't produce the requested text.";
   writeAnswer(t, answer);
   if (names.length) { const note = document.createElement("p"); note.className = "srcs"; note.textContent = "Based on uploaded file" + (names.length === 1 ? ": " : "s: ") + names.join(", "); t.append(note); }
@@ -4891,6 +4958,7 @@ async function writingToolReply(v, box, includeFiles = false) {
     link.href = URL.createObjectURL(blob); link.download = "writing-result.txt"; link.textContent = "Download text"; link.className = "srcs"; link.style.display = "inline-block"; t.append(link);
   }
   history.push({ role: "user", content: v }, { role: "assistant", content: answer });
+  if (res.continuation) showContinuationChoices(box, res.continuation);
 }
 
 /* ---------- Calculator: a separate Python interface (own worker) ---------- */
@@ -7047,6 +7115,7 @@ window.__chat = {
     if (role === "user") { history.push({ role: "user", content: text }); return addUser(text,attachments); }
     const b = addAssistant(text);
     if(formattedHtml)b.querySelector(".t").innerHTML=formattedHtml;else plain(b.querySelector(".t"),text||"");
+    b.querySelectorAll("a[data-chat-ref]").forEach(link=>link.onclick=event=>{event.preventDefault();window.CHATS?.open(link.dataset.chatRef);});
     for(const f of audioOutputs){const card=buildAudioCard({name:f.name,blob:f.blob,extractedText:"Saved generated audio output."});b.querySelector(".t").append(card);}
     if (imageData) {
       const figure = document.createElement("figure"); figure.className = "generated-image-result saved-generated-image";

@@ -224,6 +224,6 @@
   }
 
   async function restoreLast(){let id="";try{id=localStorage.getItem("active_chat")||"";}catch(_){}if(id&&!busy())await openChat(id);}
-  window.CHATS = { begin, end, newChat, exportJson, exportJsonl, clearAll, findRelated, open: openChat, restoreLast, _build: build, _lines: lines };
+  window.CHATS = { begin, end, newChat, current: () => ({ id: cur.id, title: cur.title }), exportJson, exportJsonl, clearAll, findRelated, open: openChat, restoreLast, _build: build, _lines: lines };
   if (typeof document !== "undefined") (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", ui) : ui());
 })();
