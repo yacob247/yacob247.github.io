@@ -4595,6 +4595,8 @@ const CALC_SYSTEM = "You are the browser Python calculator. Read the whole reque
 const CALC_VERIFICATION_RULES = "For every nontrivial math task, include an actual Python verification in the same runnable program and print a final line beginning exactly VERIFICATION: PASS or VERIFICATION: LIMITED. PASS is allowed only after an independent check executes: substitute every equation solution into the original equation, simplify both sides of an identity, check numerical solver residuals against a stated tolerance, verify matrix results by multiplication, check probability/statistics bounds and totals where applicable, or use another suitable independent relation. Do not merely reprint the answer or compare it with a hard-coded expected result. Raise an error when a check fails so the result can be corrected. If the task is a proof or no independent check is possible, print VERIFICATION: LIMITED with a short reason and never imply the proof is machine-verified. Print the requested answer clearly as well as the verification line.";
 const CALC_GRAPH_RULES = "When the user requests a graph, plot, or sketch, generate the requested graph locally in Python with matplotlib and save a uniquely named PNG under /mnt/data so it appears as a downloadable preview. Do not return only plotting code or send the user to another graphing site. Parse the requested function or data carefully; use SymPy to find and verify roots, intercepts, discriminant, and vertex for polynomial/quadratic functions when relevant. Label axes, units, and the title; choose useful ranges and mark important points. For phrases like 'sketch y=x^2-4', infer a clear plot and include roots and vertex. If the expression or range is genuinely missing and materially changes the graph, ask one focused question.";
 const CALC_MATH_OPERATION_RULES = "For exact algebra, equations, roots, discriminants, symbolic simplification, derivatives, integrals, and systems, use SymPy when suitable and retain exact forms. For a quadratic ax^2+bx+c, compute D=b^2-4ac, classify real roots by D, find all requested roots, and substitute them into the original equation. For numerical work, use NumPy/SciPy only when appropriate, state tolerances, and check residuals. Do not try to solve every problem with one generic formula; use the topic and domain requested by the user.";
+const CALC_IMAGE_RULES = "For math from an attached image, inspect the original pixels; OCR text is only a fallible hint. Preserve every visible symbol exactly, especially x versus the multiplication sign ×, minus signs, exponents, subscripts, fraction bars, roots, brackets, decimal points, inequalities, and diagram labels. Do not silently replace an unreadable symbol or solve a guessed transcription. Include a concise 'READ FROM IMAGE:' transcription in the printed result so the user can catch recognition errors. If a symbol that changes the answer remains unclear, ask the user to clarify before calculating.";
+const CALC_IMAGE_OCR_SYSTEM = "Transcribe the visible math from the attached image(s) for the user's requested problem. Read the original pixels carefully; any OCR hint is fallible. Preserve x versus multiplication ×, signs, exponents, subscripts, fraction layout, roots, parentheses, decimals, inequalities, and all diagram labels or givens. Do not solve, simplify, correct, or infer missing marks. Mark any uncertain symbol as [unclear]. Return only the transcription, clearly separating multiple questions and images.";
 const CALC_LOOKUP_SYSTEM = "You are deciding whether a math task needs an external reference lookup before calculation. Use the supplied math toolkit and source directory. Do not solve the problem, calculate values, or reveal private reasoning. Search when a specialized term, formula convention, syllabus-specific rule, domain definition, or unfamiliar method could change the answer. Do not search for plain arithmetic or a fully specified standard operation. Prefer a focused query to an official curriculum, primary documentation, open textbook, or NIST source. Return exactly two lines:\nLOOKUP: YES or NO\nQUERY: a short focused query, or none";
 const CALC_REF_FILES = ["math-toolkit-reference.txt", "math-sources.txt"];
 let calcRefCache = null;
@@ -4637,12 +4639,19 @@ function explicitArithmetic(v) {
   const expr = m[0].replace(/,/g, "").replace(/[×]/g, "*").replace(/[÷]/g, "/").replace(/\^/g, "**").replace(/\s+/g, "");
   return /^[\d.()+\-*\/]+$/.test(expr) && (expr.match(/\d+(?:\.\d+)?/g) || []).length >= 2 ? expr : "";
 }
+async function readMathFromImages(files, request) {
+  const hints = files.map(file => file.extractedText ? file.name + " OCR hint (may be wrong):\n" + String(file.extractedText).slice(0, 1800) : "").filter(Boolean).join("\n\n");
+  const prompt = "User's math request: " + request + (hints ? "\n\nExisting OCR hints to verify against the pixels, never trust blindly:\n" + hints : "") + "\n\nTranscribe the math needed for this request from the attached original image(s). Return the exact visible symbols and wording only.";
+  const result = await stream(prompt, () => {}, { system: CALC_IMAGE_OCR_SYSTEM, history: [], images: files.map(file => file.img), maxTok: 600, temperature: 0, singlePass: true });
+  return String(result.out || "").trim();
+}
 async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
-  const t = box.querySelector(".t"), task = v.replace(/^\/calc\b\s*/i, "").trim() || v;
+  const t = box.querySelector(".t"), originalTask = v.replace(/^\/calc\b\s*/i, "").trim() || v;
+  const task = mathMode.imageText ? originalTask + "\n\nVision transcription to check against the original image (do not trust blindly):\n" + mathMode.imageText : originalTask;
   const thinking = box.querySelector(".progress"), host = document.createElement("div"); host.className = "pyruns";
   if (thinking) { thinking.open = true; (thinking.querySelector(".th-body") || thinking).append(host); }
   else box.insertBefore(host, box.querySelector(".card"));
-  const expression = mathMode.graph ? "" : explicitArithmetic(task);
+  const expression = mathMode.graph || mathMode.images?.length ? "" : explicitArithmetic(task);
   const requiresVerification = !!mathMode.verify && !expression;
   if (expression) {
     const code = "result = " + expression + "\nprint(result)";
@@ -4696,11 +4705,11 @@ async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
   let hist = historyFor(task), retried = false;
   const completed = new Map();
   let lastOutput = "", lastError = "", lastFailedCode = "";
-  const extraMathRules = [mathMode.verify && CALC_VERIFICATION_RULES, mathMode.verify && CALC_MATH_OPERATION_RULES, mathMode.graph && CALC_GRAPH_RULES].filter(Boolean).join("\n\n");
+  const extraMathRules = [mathMode.verify && CALC_VERIFICATION_RULES, mathMode.verify && CALC_MATH_OPERATION_RULES, mathMode.graph && CALC_GRAPH_RULES, mathMode.images?.length && CALC_IMAGE_RULES].filter(Boolean).join("\n\n");
   for (let step = 0; step < PY_STEPS && !stopFlag; step++) {
     status(step ? "reading the result…" : "preparing calculation…");
     const res = await stream(msg, text => { const p = parse(text); if (p.code) spin(t, lastError ? "Repairing Python…" : "Writing Python…"); else spin(t, lastError ? "Reviewing the error…" : mathResearch ? "Reading sources and planning…" : step ? "Reading the result…" : "Planning the calculation…"); scrollDown(); },
-      { system: CALC_SYSTEM + (extraMathRules ? "\n\n" + extraMathRules : ""), history: hist, noImg: true, maxTok: 2400, temperature: 0.1 });
+      { system: CALC_SYSTEM + (extraMathRules ? "\n\n" + extraMathRules : ""), history: hist, noImg: !mathMode.images?.length, images: mathMode.images, maxTok: 2400, temperature: 0.1 });
     if (stopFlag) { plain(t, ""); return; }
     const p = parse(res.out);
     const code = p.code && /^(python|py|python3|text)$/.test(p.code.lang) ? p.code.code : null;
@@ -6418,7 +6427,12 @@ async function send() {
   const videoFile = [...tempFiles].reverse().find(f => f.kind === "video");
   const mathBenchmarkRequest = /^\s*\/math-?bench(?:mark)?\b/i.test(v) || /\b(?:run|start|check)\b.{0,25}\b(?:the\s+)?(?:math|mathematics|calculator)\s+(?:engine\s+)?benchmark\b|\bbenchmark\s+(?:the\s+)?(?:math|mathematics|calculator)\b/i.test(v);
   const graphMathRequest = isGraphingRequest(v), advancedMathRequest = isAdvancedMathRequest(v);
-  const mathToolRequest = !mathBenchmarkRequest && (graphMathRequest || advancedMathRequest);
+  const mathImageFiles = contextTempFiles().filter(file => file.img && !file.videoSheet);
+  const mathImageIntent = /\b(?:solve|calculate|compute|factor|simplify|expand|find|evaluate|differentiate|derivative|integrate|integral|graph|plot|sketch|equation|formula|maths?|mathematics|algebra|quadratic|discriminant|roots?|proof|show\s+(?:your\s+)?working)\b/i.test(v);
+  const imageLooksMathematical = mathImageFiles.some(file => /(?:\b[xy]\s*(?:=|\^|\+|-)|\d\s*[+\-×÷=]\s*\d|\b(?:solve|equation|quadratic|fraction|integral|derivative|root)\b)/i.test(file.extractedText || ""));
+  const mathImageRequest = mathImageFiles.length > 0 && (mathImageIntent || imageLooksMathematical);
+  const graphImageRequest = mathImageRequest && /\b(?:graph|plot|sketch)\b/i.test(v);
+  const mathToolRequest = !mathBenchmarkRequest && (graphMathRequest || advancedMathRequest || mathImageRequest);
   const captionRequested = /\b(?:caption(?:s|ing)?|subtitles?|srt|vtt)\b/i.test(v) && (/^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:mak\w*|create|generate|add|put|produce|export|download|burn|write|prepare|give|transcribe|caption|subtitle)\b/i.test(v) || /\b(?:i need|i want)\b.{0,35}\b(?:captions?|subtitles?|srt|vtt)\b/i.test(v) || /\b(?:captions?|subtitles?)\s+(?:for|on|in)\s+(?:this|my|the|attached)\s+video\b/i.test(v));
   const wantsVideoCaptions = !!videoFile && captionRequested;
   const previousTurns = history.slice(0, -1);
@@ -6455,7 +6469,17 @@ async function send() {
       progressAction(box, "Running the local math engine benchmark", "", "Checking exact arithmetic and symbolic, numerical, and linear-algebra tools.");
       await runMathEngineBenchmark(v, box);
     } else if (mathToolRequest) {
-      await calcAgent(v, box, "", { verify: true, graph: graphMathRequest });
+      if (mathImageRequest) {
+        progressAction(box, "Reading the math from the attached image", mathImageFiles.map(file => file.name).join(", "), "Checking the original pixels so variables and mathematical symbols are not lost in ordinary OCR.");
+        spin(box.querySelector(".t"), "Reading the equation from the image…");
+        const imageText = await readMathFromImages(mathImageFiles, v);
+        if (!imageText || /\[unclear\]/i.test(imageText)) {
+          const message = "I couldn't read every symbol confidently, so I haven't calculated it. Here's what I could read:\n" + (imageText || "No clear math transcription was returned.") + "\nPlease upload a sharper crop or confirm the unclear symbol(s).";
+          writeAnswer(box.querySelector(".t"), message); history.push({ role: "user", content: v }, { role: "assistant", content: message });
+        } else {
+          await calcAgent(v, box, "", { verify: true, graph: graphMathRequest || graphImageRequest, images: mathImageFiles.map(file => file.img), imageText });
+        }
+      } else await calcAgent(v, box, "", { verify: true, graph: graphMathRequest });
     } else if (openBlankCanvasRequest) {
       const blank = newCanvas("text"); blank.name = "Empty canvas"; blank.complete = true; activate(blank.id);
       const answer = "Opened an empty canvas. You can start editing it.";
