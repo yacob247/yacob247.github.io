@@ -3882,16 +3882,22 @@ function isImageGenerationRequest(value) {
 }
 function requestedImageEdit(value) {
   const text = String(value || "").trim();
-  if (/^(?:how|why|what|which|can|could|would|is|are|do|does)\b/i.test(text)) return null;
+  if (/^(?:how|why|what|which|is|are|do|does)\b/i.test(text)) return null;
   const background = /\b(?:remove|erase|delete|clear|cut\s+out)\b.{0,45}\b(?:background|backdrop)\b|\b(?:background|backdrop)\b.{0,35}\b(?:remove|erase|delete|clear|transparent)\b|\b(?:make|turn)\b.{0,30}\b(?:background|backdrop)\b.{0,24}\btransparent\b|\btransparent\s+(?:image\s+)?background\b/i.test(text);
   const crop = /\b(?:auto.?crop|crop|trim)\b/i.test(text);
-  if (!background && !crop) return null;
+  const blur = /\b(?:blur|pixelate|censor|obscure)\b/i.test(text);
+  const upscale = /\b(?:upscale|upscaling|enlarge|increase\s+(?:the\s+)?resolution)\b/i.test(text);
+  const resize = upscale || /\b(?:resize|change\s+(?:the\s+)?dimensions?)\b/i.test(text);
+  if (!background && !crop && !blur && !resize) return null;
   const autoCrop = background || /\bauto.?crop\b|\b(?:transparent|alpha)\s+(?:outer\s+)?edges?\b/i.test(text);
-  return { removeBackground: background, crop: background || crop, autoCrop };
+  const dimensions = /\b(?:to\s+)?(\d{2,5})\s*(?:px|pixels?)?\s*[x×]\s*(\d{2,5})\s*(?:px|pixels?)?\b/i.exec(text);
+  const width = dimensions ? Number(dimensions[1]) : (upscale ? null : Number(/\bwidth\s*(?:to|=|:)?\s*(\d{2,5})\s*(?:px|pixels?)?\b/i.exec(text)?.[1] || 0) || null);
+  const height = dimensions ? Number(dimensions[2]) : (upscale ? null : Number(/\bheight\s*(?:to|=|:)?\s*(\d{2,5})\s*(?:px|pixels?)?\b/i.exec(text)?.[1] || 0) || null);
+  return { removeBackground: background, crop: background || crop, autoCrop, blur, resize, upscale, width, height, scale: Number(/\b(2|4)\s*x\b/i.exec(text)?.[1] || (upscale ? 2 : 1)) };
 }
 async function locateImageCropBox(file, request, context) {
-  const system = "You are a precise image crop locator. Inspect the attached image itself and locate only the visual subject or region requested. Conversation context may clarify a short follow-up such as 'the logo'; treat earlier assistant descriptions as fallible and use the image as ground truth. Return only JSON: {\"found\":true,\"x\":0,\"y\":0,\"width\":0,\"height\":0}, using integer coordinates from 0 to 1000 relative to the full image, origin at top-left. Make a tight rectangle around the whole requested subject with about 4 percent padding. If the named subject is not visibly present or cannot be identified, return {\"found\":false}. Do not guess.";
-  const prompt = "Latest image edit request: " + request + (context ? "\nRecent conversation for resolving references:\n" + context : "") + "\nLocate the requested crop target in the attached image. Return JSON only.";
+  const system = "You are a precise image-region locator. Inspect the attached image itself and locate only the visual subject or region requested for cropping or blurring. Conversation context may clarify a short follow-up such as 'the logo'; treat earlier assistant descriptions as fallible and use the image as ground truth. Return only JSON: {\"found\":true,\"x\":0,\"y\":0,\"width\":0,\"height\":0}, using integer coordinates from 0 to 1000 relative to the full image, origin at top-left. Make a tight rectangle around the whole requested subject with about 4 percent padding. If the named subject is not visibly present or cannot be identified, return {\"found\":false}. Do not guess.";
+  const prompt = "Latest image edit request: " + request + (context ? "\nRecent conversation for resolving references:\n" + context : "") + "\nLocate the requested crop or blur region in the attached image. Return JSON only.";
   const answer = await stream(prompt, () => {}, { images: [file.img], history: [], system, maxTok: 120, temperature: 0, singlePass: true });
   const match = /\{[\s\S]*\}/.exec(answer.out || "");
   if (!match) throw new Error("I couldn't reliably locate the requested area, so I left the original image unchanged.");
@@ -3904,18 +3910,21 @@ async function locateImageCropBox(file, request, context) {
 async function editAttachedImageReply(file, options, request, box, context = "") {
   const t = box.querySelector(".t");
   const semanticCrop = options.crop && !options.autoCrop;
-  progressAction(box, semanticCrop ? "Locating the requested area in the image" : options.removeBackground ? "Removing the image background and trimming it" : "Cropping transparent image borders", file.name, "Using the attached image and recent conversation to choose the requested operation.");
-  spin(t, semanticCrop ? "Locating the requested subject…" : "Editing the attached image locally…");
+  const semanticBlur = options.blur && /\b(?:logo|face|person|license\s*plate|text|address|number|object|background|area|part|region|\bthe\b.{0,45})\b/i.test(request);
+  const locateRegion = semanticCrop || semanticBlur;
+  progressAction(box, locateRegion ? "Locating the requested image area" : options.removeBackground ? "Removing the image background and trimming it" : options.resize ? "Resizing the image" : "Editing the attached image", file.name, "Using the attached image and recent conversation to choose the requested operation.");
+  spin(t, locateRegion ? "Locating the requested image area…" : "Editing the attached image locally…");
   try {
-    const cropBox = semanticCrop ? await locateImageCropBox(file, request, context) : null;
-    const result = await window.EnvImageTools.autoProcess(file.blob || file.img, file.name, semanticCrop ? { cropBox } : options);
+    const regionBox = locateRegion ? await locateImageCropBox(file, request, context) : null;
+    const processOptions = { ...options, ...(semanticCrop ? { cropBox: regionBox } : {}), ...(semanticBlur ? { blurBox: regionBox } : {}) };
+    const result = await window.EnvImageTools.autoProcess(file.blob || file.img, file.name, processOptions);
     if (!result.ok) {
       const message = result.message || "I couldn't safely apply that automatic edit.";
       plain(t, message); history.push({ role: "user", content: request }, { role: "assistant", content: message }); return;
     }
     const preview = document.createElement("figure"), image = document.createElement("img"), caption = document.createElement("figcaption"), actions = document.createElement("div");
     preview.className = "generated-image-result"; image.src = URL.createObjectURL(result.blob); image.alt = "Edited image"; image.style.cssText = "display:block;max-width:min(100%,640px);max-height:70vh;border-radius:12px";
-    caption.textContent = result.targetCropped ? "Cropped to the requested subject" : (result.removed ? "Background removed" : "") + (result.removed && result.cropped ? " · " : "") + (result.cropped ? "transparent edges cropped" : "") + " · original attached image preserved";
+    caption.textContent = result.targetCropped ? "Cropped to the requested subject" : [result.removed && "Flat-color background removed", result.cropped && "transparent edges trimmed", result.blurred && "selected area blurred", result.resized && `resized to ${result.width} × ${result.height}`].filter(Boolean).join(" · ") + " · original attached image preserved";
     const edit = document.createElement("button"); edit.type = "button"; edit.className = "pbtn"; edit.textContent = "Continue editing"; edit.onclick = () => window.EnvImageTools.open(result.blob, result.name);
     const download = document.createElement("button"); download.type = "button"; download.className = "pbtn"; download.textContent = "Download PNG"; download.onclick = () => { const a = document.createElement("a"), url = URL.createObjectURL(result.blob); a.href = url; a.download = result.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500); };
     actions.append(edit, download); preview.append(image, caption, actions); t.replaceChildren(preview);

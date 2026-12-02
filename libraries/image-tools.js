@@ -33,7 +33,7 @@
   modal.innerHTML = `<section class="ie-window" role="dialog" aria-modal="true" aria-label="Image editor">
     <header><strong>Image editor</strong><span class="ie-name"></span><button type="button" data-ie="close">Close</button></header>
     <nav class="ie-tools" aria-label="Image editing tools">
-      <button type="button" data-ie="auto-bg">Auto remove flat background</button><button type="button" data-ie="auto-crop">Auto-crop transparent edges</button><button type="button" data-ie="crop">Crop selection</button><button type="button" data-ie="copy">Copy selection as layer</button><button type="button" data-ie="move">Move selection</button><button type="button" data-ie="sample">Pick background color</button><span class="ie-swatch" aria-label="No color sampled"></span><button type="button" data-ie="remove-bg" disabled>Remove picked color</button><button type="button" data-ie="undo" disabled>Undo</button>
+      <button type="button" data-ie="auto-bg">Remove flat background</button><button type="button" data-ie="auto-crop">Trim transparent edges</button><button type="button" data-ie="crop">Crop selection</button><button type="button" data-ie="blur">Blur selection</button><button type="button" data-ie="copy">Copy selection as layer</button><button type="button" data-ie="move">Move selection</button><button type="button" data-ie="sample">Pick background color</button><span class="ie-swatch" aria-label="No color sampled"></span><button type="button" data-ie="remove-bg" disabled>Remove picked color</button><button type="button" data-ie="undo" disabled>Undo</button>
     </nav>
     <div class="ie-work"><div class="ie-stage"><canvas></canvas></div><aside class="ie-side">
       <label for="ie-element-prompt">Generate an object to add</label><input id="ie-element-prompt" type="text" maxlength="350" placeholder="e.g. three small cats">
@@ -42,6 +42,12 @@
       <div class="ie-sep"></div>
       <label for="ie-tolerance">Background color tolerance <span class="ie-tolerance-value">38</span></label><input id="ie-tolerance" type="range" min="5" max="120" value="38">
       <p class="ie-hint">Auto removal detects a mostly uniform color touching the image edges, then removes only connected matching pixels. It is designed for flat generated backdrops; detailed photo backgrounds need a segmentation model. Manual picking works on the active layer, or the base image if no layer is active.</p>
+      <label for="ie-blur-radius">Blur strength <span class="ie-blur-value">12</span> px</label><input id="ie-blur-radius" type="range" min="2" max="48" value="12">
+      <div class="ie-sep"></div>
+      <label for="ie-width">Resize dimensions · pixels</label><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><input id="ie-width" type="number" min="1" max="8192" step="1" style="width:100%;box-sizing:border-box;padding:7px;border:1px solid #484848;border-radius:8px;background:#111;color:#eee"><input id="ie-height" type="number" min="1" max="8192" step="1" style="width:100%;box-sizing:border-box;padding:7px;border:1px solid #484848;border-radius:8px;background:#111;color:#eee"></div>
+      <label><input id="ie-lock-ratio" type="checkbox" checked> Keep aspect ratio</label><button type="button" data-ie="resize">Apply resize</button><button type="button" data-ie="enlarge">Enlarge 2× · standard resampling</button><p class="ie-hint">Standard enlargement adds pixels using browser resampling; it does not invent image detail. AI upscaling needs a separate model.</p>
+      <label for="ie-format">Download format</label><select id="ie-format" style="width:100%;box-sizing:border-box;padding:7px;border:1px solid #484848;border-radius:8px;background:#111;color:#eee"><option value="image/png">PNG · lossless</option><option value="image/jpeg">JPEG · smaller files</option><option value="image/webp">WebP · smaller files</option></select>
+      <label for="ie-quality">JPEG/WebP quality <span class="ie-quality-value">88</span>%</label><input id="ie-quality" type="range" min="40" max="100" value="88">
       <div class="ie-sep"></div><div class="ie-status" role="status" aria-live="polite">Drag on the image to select an area. Drag a layer to place it.</div>
     </aside></div>
     <footer><span>Edits stay in this browser.</span><span style="flex:1"></span><button type="button" data-ie="attach">Add edited image to chat</button><button type="button" data-ie="save">Download PNG</button>
@@ -52,7 +58,7 @@
   const base = document.createElement("canvas"), baseCtx = base.getContext("2d", { willReadFrequently: true });
   const status = modal.querySelector(".ie-status"), removeBg = modal.querySelector('[data-ie="remove-bg"]'), undoBtn = modal.querySelector('[data-ie="undo"]');
   let sourceName = "edited-image.png", selection = null, drag = null, layer = null, sample = null, picking = false, undoStack = [];
-  const maxSide = 2048;
+  const maxSide = 4096, maxPixels = 16777216;
   const say = text => { status.textContent = text; };
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   const cloneLayer = value => {
@@ -93,6 +99,27 @@
   function doCrop() {
     commitLayer(); const r = rectFromSelection(); if (!r) return say("Drag to select the area you want to crop first.");
     remember(); const image = baseCtx.getImageData(r.x, r.y, r.w, r.h); canvas.width = base.width = r.w; canvas.height = base.height = r.h; baseCtx.putImageData(image, 0, 0); selection = null; paint(); say("Cropped to the selected area.");
+  }
+  function blurSelection() {
+    commitLayer(); const r = rectFromSelection(); if (!r) return say("Drag around the area you want blurred first.");
+    const radius = clamp(Number(modal.querySelector("#ie-blur-radius")?.value || 12), 2, 48);
+    remember(); const blurred = document.createElement("canvas"); blurred.width = base.width; blurred.height = base.height;
+    const bctx = blurred.getContext("2d"); bctx.filter = `blur(${radius}px)`; bctx.drawImage(base, 0, 0); bctx.filter = "none";
+    const patch = bctx.getImageData(r.x, r.y, r.w, r.h); baseCtx.putImageData(patch, r.x, r.y); selection = null; paint(); say("Blurred the selected area. You can undo this edit.");
+  }
+  function resizeTo(width, height, preserve = true) {
+    commitLayer(); width = Math.round(Number(width)); height = Math.round(Number(height));
+    if (!(width > 0 && height > 0) || width > 8192 || height > 8192 || width * height > 16777216) return say("Choose dimensions up to 8,192 pixels per side and 16 megapixels total.");
+    if (preserve) { const ratio = Math.min(width / base.width, height / base.height); width = Math.max(1, Math.round(base.width * ratio)); height = Math.max(1, Math.round(base.height * ratio)); }
+    remember(); const resized = document.createElement("canvas"); resized.width = width; resized.height = height;
+    const rctx = resized.getContext("2d"); rctx.imageSmoothingEnabled = true; rctx.imageSmoothingQuality = "high"; rctx.drawImage(base, 0, 0, width, height);
+    canvas.width = base.width = width; canvas.height = base.height = height; baseCtx.drawImage(resized, 0, 0); selection = null; paint();
+    modal.querySelector("#ie-width").value = width; modal.querySelector("#ie-height").value = height; say(`Resized to ${width} × ${height} px using high-quality browser resampling.`);
+  }
+  function applyResize() {
+    const width = Number(modal.querySelector("#ie-width").value), height = Number(modal.querySelector("#ie-height").value);
+    if (!width || !height) return say("Enter both the output width and height first.");
+    resizeTo(width, height, modal.querySelector("#ie-lock-ratio").checked);
   }
   function createLayer(move) {
     commitLayer(); const r = rectFromSelection(); if (!r) return say("Drag to select the part you want first.");
@@ -203,7 +230,11 @@
     finally { button.disabled = false; }
   }
   function download() {
-    commitLayer(); base.toBlob(blob => { if (!blob) return; const a = document.createElement("a"), url = URL.createObjectURL(blob); a.href = url; a.download = sourceName.replace(/\.[^.]+$/, "") + "-edited.png"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500); }, "image/png");
+    commitLayer(); const format = modal.querySelector("#ie-format").value, quality = Number(modal.querySelector("#ie-quality").value) / 100;
+    const extension = format === "image/jpeg" ? "jpg" : format === "image/webp" ? "webp" : "png";
+    let output = base;
+    if (format === "image/jpeg") { output = document.createElement("canvas"); output.width = base.width; output.height = base.height; const out = output.getContext("2d"); out.fillStyle = "#fff"; out.fillRect(0, 0, output.width, output.height); out.drawImage(base, 0, 0); }
+    output.toBlob(blob => { if (!blob) return say("This browser could not export that format."); const a = document.createElement("a"), url = URL.createObjectURL(blob); a.href = url; a.download = sourceName.replace(/\.[^.]+$/, "") + "-edited." + extension; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500); say(`Downloaded ${extension.toUpperCase()} image${format === "image/png" ? "" : " at " + Math.round(quality * 100) + "% quality"}.`); }, format, quality);
   }
   async function attach() {
     commitLayer(); base.toBlob(async blob => {
@@ -224,14 +255,15 @@
       sourceName = String(name || "image.png"); selection = null; layer = null; sample = null; picking = false; undoStack = []; undoBtn.disabled = true; removeBg.disabled = true;
     modal.querySelector(".ie-name").textContent = sourceName; modal.querySelector("#ie-element-prompt").value = ""; modal.querySelector(".ie-swatch").style.background = "transparent"; paint();
       modal.classList.add("open"); say("Use Auto remove flat background for a plain backdrop, then Auto-crop transparent edges. Use Pick background color for a specific region.");
+      modal.querySelector("#ie-width").value = base.width; modal.querySelector("#ie-height").value = base.height;
     } catch (error) { say(error?.message || "Could not open the image."); modal.classList.add("open"); }
   }
   async function autoProcess(source, name, options = {}) {
     const bitmap = typeof source === "string" ? await createImageBitmap(await (async () => { const r = await fetch(source); if (!r.ok) throw new Error("Could not read the attached image."); return r.blob(); })()) : await createImageBitmap(source);
-    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height)), target = document.createElement("canvas");
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height), Math.sqrt(maxPixels / (bitmap.width * bitmap.height))), target = document.createElement("canvas");
     target.width = Math.max(1, Math.round(bitmap.width * scale)); target.height = Math.max(1, Math.round(bitmap.height * scale));
     target.getContext("2d", { willReadFrequently: true }).drawImage(bitmap, 0, 0, target.width, target.height); bitmap.close?.();
-    let removed = false, cropped = false;
+    let removed = false, cropped = false, blurred = false, resized = false;
     if (options.removeBackground) {
       const image = target.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, target.width, target.height), detected = edgeBackground(image, target.width, target.height);
       if (!detected) return { ok: false, message: "I couldn't find a flat background touching the image edges. This photo needs a subject-segmentation model for a reliable automatic cutout." };
@@ -246,10 +278,29 @@
       const cut = document.createElement("canvas"); cut.width = w; cut.height = h; cut.getContext("2d").drawImage(target, x, y, w, h, 0, 0, w, h);
       target.width = w; target.height = h; target.getContext("2d").drawImage(cut, 0, 0); cropped = true; targetCropped = true;
     } else if (options.crop) cropped = !!cropCanvasToAlpha(target);
-    if (!removed && !cropped) return { ok: false, message: options.crop ? "There are no transparent outer edges to crop. Specify which part of the image you want cropped." : "No automatic image edit was requested." };
+    if (options.blur || options.blurBox) {
+      const b = options.blurBox || { x: 0, y: 0, width: 1000, height: 1000 };
+      const x = Math.round(clamp(Number(b.x), 0, 1000) * target.width / 1000), y = Math.round(clamp(Number(b.y), 0, 1000) * target.height / 1000), right = Math.round(clamp(Number(b.x) + Number(b.width), 0, 1000) * target.width / 1000), bottom = Math.round(clamp(Number(b.y) + Number(b.height), 0, 1000) * target.height / 1000), w = right - x, h = bottom - y;
+      if (![b.x, b.y, b.width, b.height].every(value => Number.isFinite(Number(value))) || w < 2 || h < 2) return { ok: false, message: "I couldn't locate a reliable area to blur, so the original is unchanged." };
+      const blurredCanvas = document.createElement("canvas"); blurredCanvas.width = target.width; blurredCanvas.height = target.height;
+      const blurCtx = blurredCanvas.getContext("2d"); blurCtx.filter = `blur(${clamp(Number(options.blurRadius || 14), 2, 48)}px)`; blurCtx.drawImage(target, 0, 0); blurCtx.filter = "none";
+      const patch = blurCtx.getImageData(x, y, w, h); target.getContext("2d").putImageData(patch, x, y); blurred = true;
+    }
+    if (options.resize || options.upscale || options.width || options.height) {
+      let width = Number(options.width) || (options.upscale ? Math.round(target.width * clamp(Number(options.scale || 2), 2, 4)) : target.width);
+      let height = Number(options.height) || (options.upscale ? Math.round(target.height * clamp(Number(options.scale || 2), 2, 4)) : target.height);
+      if (!options.width && options.height) width = Math.round(target.width * height / target.height);
+      if (!options.height && options.width) height = Math.round(target.height * width / target.width);
+      if (options.preserveAspect !== false) { const fit = Math.min(width / target.width, height / target.height); width = Math.max(1, Math.round(target.width * fit)); height = Math.max(1, Math.round(target.height * fit)); }
+      if (!(width > 0 && height > 0) || width > 8192 || height > 8192 || width * height > maxPixels) return { ok: false, message: "The requested size exceeds the browser's safe limit (8,192 px per side and 16 megapixels). Nothing was changed." };
+      const scaled = document.createElement("canvas"); scaled.width = width; scaled.height = height;
+      const scaledCtx = scaled.getContext("2d"); scaledCtx.imageSmoothingEnabled = true; scaledCtx.imageSmoothingQuality = "high"; scaledCtx.drawImage(target, 0, 0, width, height);
+      target.width = width; target.height = height; target.getContext("2d").drawImage(scaled, 0, 0); resized = width !== bitmap.width || height !== bitmap.height;
+    }
+    if (!removed && !cropped && !blurred && !resized) return { ok: false, message: options.crop ? "There are no transparent outer edges to crop. Specify which part of the image you want cropped." : "No automatic image edit was requested." };
     const blob = await new Promise(resolve => target.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("The edited image could not be exported.");
-    return { ok: true, blob, name: String(name || "image.png").replace(/\.[^.]+$/, "") + "-edited.png", removed, cropped, targetCropped };
+    return { ok: true, blob, name: String(name || "image.png").replace(/\.[^.]+$/, "") + "-edited.png", removed, cropped, targetCropped, blurred, resized, width: target.width, height: target.height };
   }
 
   canvas.addEventListener("pointerdown", event => {
@@ -281,6 +332,9 @@
     const action = button.dataset.ie;
     if (action === "close") { modal.classList.remove("open"); return; }
     if (action === "crop") doCrop();
+    if (action === "blur") blurSelection();
+    if (action === "resize") applyResize();
+    if (action === "enlarge") resizeTo(base.width * 2, base.height * 2, false);
     if (action === "auto-crop") autoCrop();
     if (action === "auto-bg") removeAutoBackground().catch(error => say(error?.message || "Automatic background removal failed."));
     if (action === "copy") createLayer(false);
@@ -293,6 +347,8 @@
     if (action === "attach") attach();
   });
   modal.querySelector("#ie-tolerance").addEventListener("input", event => { modal.querySelector(".ie-tolerance-value").textContent = event.target.value; });
+  modal.querySelector("#ie-quality").addEventListener("input", event => { modal.querySelector(".ie-quality-value").textContent = event.target.value; });
+  modal.querySelector("#ie-blur-radius")?.addEventListener("input", event => { modal.querySelector(".ie-blur-value").textContent = event.target.value; });
   modal.addEventListener("click", event => { if (event.target === modal) modal.classList.remove("open"); });
   document.addEventListener("keydown", event => { if (event.key === "Escape") modal.classList.remove("open"); });
   window.EnvImageTools = { open, autoProcess };
