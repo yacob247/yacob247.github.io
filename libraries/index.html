@@ -2703,6 +2703,17 @@ function renderAttach(c) {
     btn("Open audio in player", () => window.open(URL.createObjectURL(f.blob), "_blank", "noopener"));
     const note=document.createElement("p");note.style.cssText="padding:0 16px;color:var(--mute);font:13px system-ui";note.textContent=f.transcriptionLoading?"Transcribing locally in the background. You can keep chatting; this audio is excluded from chat context until its transcript is ready.":f.extractedText?"Transcript is ready and available to the assistant."+(f.detectedLanguage?" Detected language: "+f.detectedLanguage+".":"")+(f.modelNote?" "+f.modelNote:"")+(f.transcriptionRepeatCollapsed?" An obvious repeated decoding loop was shortened; the source audio is available to rerun.":""):"The audio stays in this browser. It is transcribed automatically when auto-transcription is enabled in Workspace settings.";body.append(note);
     audioCard.setTranscript(audioShownText(f),f.transcriptionLoading,f.transcriptionInfo);
+    const cleanupPanel=document.createElement("section");cleanupPanel.style.cssText="margin:10px 12px 14px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card)";
+    const cleanupTitle=document.createElement("strong");cleanupTitle.textContent="Audio cleanup";
+    const cleanupHelp=document.createElement("p");cleanupHelp.style.cssText="margin:5px 0 10px;color:var(--mute);font:12px/1.5 system-ui";cleanupHelp.textContent="Runs locally in your browser. This uses a gentle noise gate, rumble filter, compression, and volume leveling; it is not AI denoising, so steady background noise may remain.";
+    const cleanupRow=document.createElement("div");cleanupRow.style.cssText="display:flex;gap:8px;flex-wrap:wrap;align-items:center";
+    const cleanupMode=document.createElement("select");cleanupMode.setAttribute("aria-label","Audio cleanup mode");cleanupMode.style.cssText="padding:7px 9px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--line)";
+    for(const [value,label] of [["speech","Speech cleanup"],["level","Normalize volume"],["trim","Trim silence"]]){const option=document.createElement("option");option.value=value;option.textContent=label;cleanupMode.append(option);}
+    const trimSilence=document.createElement("label");trimSilence.style.cssText="display:flex;gap:6px;align-items:center;color:var(--text);font:12px system-ui";const trimCheck=document.createElement("input");trimCheck.type="checkbox";trimSilence.append(trimCheck,document.createTextNode("Trim leading and trailing silence"));
+    const cleanupButton=document.createElement("button");cleanupButton.type="button";cleanupButton.className="pbtn";cleanupButton.textContent="Clean audio";
+    const cleanupResult=document.createElement("div");cleanupResult.style.cssText="margin-top:8px";
+    cleanupButton.onclick=async()=>{cleanupButton.disabled=true;cleanupButton.textContent="Cleaning locally…";cleanupResult.replaceChildren();try{const mode=cleanupMode.value;const result=await runAudioWork("audio cleanup",()=>cleanAudioBlob(f.blob,{gate:mode==="speech",highpass:mode==="speech",compress:mode==="speech",normalize:mode!=="trim",trim:mode==="trim"||trimCheck.checked,thresholdDb:-48}));cleanupResult.append(audioCleanupResultCard(result,f.name.replace(/\.[^.]+$/i,"")+" - cleaned.wav",previewUrl));cleanupButton.textContent="Clean audio";}catch(error){cleanupHelp.textContent="Cleanup could not be completed: "+(error?.message||String(error));cleanupButton.textContent="Try again";}finally{cleanupButton.disabled=false;}};
+    cleanupRow.append(cleanupMode,trimSilence,cleanupButton);cleanupPanel.append(cleanupTitle,cleanupHelp,cleanupRow,cleanupResult);body.append(cleanupPanel);
     const stemResults=document.createElement("div");stemResults.style.cssText="padding:4px 12px 16px";body.append(stemResults);
     const showStems=stems=>{stemResults.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=stems?.[key];if(!url)continue;const section=document.createElement("section");section.style.cssText="margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card)";const title=document.createElement("strong");title.textContent=label;const player=buildAudioCard({name:f.name+" · "+label,transcript:"Separated "+label.toLowerCase()+" track."},url);player.style.width="100%";const link=document.createElement("a");link.href=url;link.download=f.name.replace(/\.[^.]+$/,"" )+" - "+label.toLowerCase()+".wav";link.textContent="Download "+label+" WAV";const use=document.createElement("button");use.type="button";use.textContent="Use this output in chat";use.onclick=async()=>{use.disabled=true;try{const response=await fetch(url);if(!response.ok)throw new Error("Could not read the separated output.");const blob=await response.blob();await addFiles([new File([blob],f.name.replace(/\.[^.]+$/,"")+" - "+label.toLowerCase()+".wav",{type:"audio/wav"})]);}catch(error){note.textContent="Could not use separated output: "+(error?.message||error);}finally{use.disabled=false;}};section.append(title,player,link,use);stemResults.append(section);}};
     const separatorEnabled=window.__envizionPrefs?.vocalSeparation===true;
@@ -2713,7 +2724,10 @@ function renderAttach(c) {
     else { const restart=btn("Stop & restart transcription",()=>{});restart.onclick=()=>{restart.disabled=true;restart.textContent="Restarting…";cancelTranscription(f,"restarted by you");f.transcriptionError="";transcribeAudio(f,false,false,{force:true,resume:true}).catch(error=>{if(!error?.cancelled){f.transcriptionError=error?.message||String(error);}}).finally(()=>renderAttach(c));};}
   }
   else if (f.kind === "video") {
-    const video=document.createElement("video");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=previewUrl(f.blob);video.style.cssText="display:block;width:min(900px,100%);max-height:70vh;margin:16px auto;background:#000;border-radius:10px";let captionTrack=null;if(f.captionVtt){captionTrack=document.createElement("track");captionTrack.kind="captions";captionTrack.label="Local captions";captionTrack.srclang=subtitleLanguageTag(f.detectedLanguage);captionTrack.default=true;captionTrack.src=previewUrl(new Blob([f.captionVtt],{type:"text/vtt"}));video.append(captionTrack);captionTrack.addEventListener("load",()=>{try{captionTrack.track.mode="showing";}catch(_){}});}body.append(video);
+    const video=document.createElement("video"); video.controls=true; video.playsInline=true; video.preload="metadata"; video.src=previewUrl(f.blob); video.style.cssText="display:block;width:min(900px,100%);max-height:70vh;margin:16px auto;background:#000;border-radius:10px";
+    let captionTrack=null;
+    if(f.captionVtt){captionTrack=document.createElement("track");captionTrack.kind="captions";captionTrack.label="Local captions";captionTrack.srclang=subtitleLanguageTag(f.detectedLanguage);captionTrack.default=true;captionTrack.src=previewUrl(new Blob([f.captionVtt],{type:"text/vtt"}));video.append(captionTrack);captionTrack.addEventListener("load",()=>{try{captionTrack.track.mode="showing";}catch(_){}});}
+    body.append(video, buildVideoClipEditor(f, previewUrl));
     const transcriptTitle=document.createElement("h3");transcriptTitle.textContent="Video audio transcript";transcriptTitle.style.cssText="margin:14px 12px 4px;font:600 14px system-ui";body.append(transcriptTitle);
     const transcript=document.createElement("pre");transcript.style.cssText="white-space:pre-wrap;padding:8px 12px;font:13px/1.5 system-ui";transcript.textContent=f.videoTranscript||f.videoAudioError||"No video speech transcript yet.";body.append(transcript);
     const captionSection=document.createElement("section");captionSection.style.cssText="margin:14px 12px 20px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#ffffff04";const captionTitle=document.createElement("h3");captionTitle.textContent="Timed captions";captionTitle.style.cssText="margin:0 0 6px;font:600 14px system-ui";captionSection.append(captionTitle);const captionStatus=document.createElement("p");captionStatus.style.cssText="margin:0 0 8px;color:var(--mute);font:12px/1.5 system-ui";captionStatus.textContent=f.captionVtt?"Captions are generated locally. Review the timing and wording before export.":f.videoAudioBlob?"Generate editable captions with local word-level timing.":(f.videoAudioError||"This video has no readable audio track.");captionSection.append(captionStatus);let captionEditor=null;
@@ -2726,7 +2740,27 @@ function renderAttach(c) {
     if(f.videoAudioBlob){const tracks=document.createElement("section");tracks.style.cssText="padding:8px 12px 16px";const separate=btn("Separate vocals from video audio",()=>{});separate.onclick=async()=>{if(window.__envizionPrefs?.vocalSeparation!==true){tprog("Turn on Vocal separation in Workspace → Controls first.",true);return;}separate.disabled=true;separate.textContent="Separating locally…";tprog("Pausing Qwen and Whisper and freeing GPU memory before video-audio separation.");try{if(typeof window.__envVocalSeparator?.separate!=="function")throw new Error("vocal-separator.js is not loaded. Deploy it beside index.html and reload.");f.videoVocalStems=await runAudioSeparation(f.videoAudioBlob,f.name+" audio.webm");try{tprog("Transcribing the isolated vocals…");const vt=await transcribeVocalStem(f.videoVocalStems,f.name,null);if(vt&&wordCount(vt)>=wordCount(f.videoTranscript)){f.videoTranscript=vt;f.extractedText=[f.videoBaseText||f.text,"Spoken words transcribed from the isolated vocals of the video's audio track:\n"+vt].filter(Boolean).join("\n\n");f.text=f.extractedText;PY.mount(f.name+".audio-transcript.txt",new Blob([vt],{type:"text/plain;charset=utf-8"}));updateTemp();tprog("✔ Transcript updated from the separated vocals");}}catch(e){tprog("Transcribing the vocals failed · "+(e?.message||e),true);}tracks.innerHTML="";for(const [key,label] of [["vocalsUrl","Vocals"],["instrumentalUrl","Instrumental"]]){const url=f.videoVocalStems[key];if(!url)continue;const h=document.createElement("strong");h.textContent=label;const player=document.createElement("audio");player.controls=true;player.preload="metadata";player.src=url;player.style.cssText="display:block;width:min(640px,100%);margin:6px 0 14px";const use=document.createElement("button");use.type="button";use.textContent="Use this output in chat";use.onclick=async()=>{use.disabled=true;try{const response=await fetch(url);if(!response.ok)throw new Error("Could not read the separated output.");const blob=await response.blob();await addFiles([new File([blob],f.name.replace(/\.[^.]+$/,"")+" - "+label.toLowerCase()+".wav",{type:"audio/wav"})]);}catch(error){tprog("Could not use separated output · "+(error?.message||error),true);}finally{use.disabled=false;}};tracks.append(h,player,use);}separate.textContent="Separate vocals from video audio";separate.disabled=false;}catch(error){tprog("Vocal separation failed · "+(error?.message||error),true);separate.textContent="Retry vocal separation";separate.disabled=false;}};body.append(tracks);}
   }
   else if (f.kind === "image") { btn("Edit / crop image", () => window.EnvImageTools?.open(f.blob || f.img, f.name)); body.innerHTML = '<div style="padding:16px;text-align:center"><img src="' + f.img + '" style="max-width:100%;border-radius:8px"></div>'; }
-  else if (f.kind === "pdf") { const u = URL.createObjectURL(f.blob); body.innerHTML = '<iframe src="' + u + '" style="width:100%;height:calc(100vh - 120px);border:0;background:#fff"></iframe>'; }
+  else if (f.kind === "pdf") {
+    const u = URL.createObjectURL(f.blob), note = document.createElement("p");
+    note.style.cssText = "margin:10px 14px;color:var(--mute);font:12px/1.5 system-ui";
+    const updatePdfNote = () => { note.textContent = `Text extracted from pages ${f.pagesRead ? "1–" + f.pagesRead : "0"} of ${f.totalPages || "?"}. Scanned pages use local OCR; check extracted text for recognition errors.`; };
+    updatePdfNote(); body.append(note);
+    if (f.pagesRead < f.totalPages) {
+      const more = btn("Read next 30 pages", () => {});
+      more.onclick = async () => {
+        more.disabled = true; more.textContent = "Reading more pages…";
+        try {
+          const result = await readMorePdf(f);
+          if (!result.ok) throw new Error(result.message);
+          updatePdfNote();
+          more.textContent = f.extractionComplete ? "All PDF pages read" : `Read pages ${result.pagesRead - Math.min(MAX_PDF_PAGES, result.pagesRead - 1) + 1}–${result.pagesRead} · read next 30`;
+          more.disabled = f.extractionComplete;
+        } catch (error) { note.textContent = error?.message || "Could not read more PDF pages."; more.textContent = "Retry reading next pages"; more.disabled = false; }
+      };
+    }
+    if (f.extractedText) btn("Download extracted text", () => dl(new Blob([f.extractedText], { type: "text/plain;charset=utf-8" }), f.name.replace(/\.pdf$/i, "") + "-extracted.txt"));
+    const frame = document.createElement("iframe"); frame.src = u; frame.title = f.name; frame.style.cssText = "width:100%;height:calc(100vh - 160px);border:0;background:#fff"; body.append(frame);
+  }
   else if (f.kind === "bin") body.innerHTML = '<div id="empty">No preview for this file type. Download it, or use it with Python.</div>';
   else if (f.kind === "zip") {
     if (f.fromZip) btn("Save changes to zip", () => {});
@@ -2797,30 +2831,206 @@ async function videoStoryboard(file, label) {
     return {sheets,duration,sampleTimes:stamps,audioBlob,audioError};
   } finally { URL.revokeObjectURL(url);video.removeAttribute("src");video.load(); }
 }
+function videoTranscriptRows(words, maxRows = 120) {
+  const rows = []; let row = null;
+  for (const word of words || []) {
+    const start = Number(word.start), end = Number(word.end), text = String(word.text || "").trim();
+    if (!text || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    if (!row || start - row.end > 0.8 || end - row.start > 6 || /[.!?]["')\]]*$/.test(row.text)) {
+      if (row) rows.push(row); row = { start, end, text };
+    } else { row.end = end; row.text += " " + text; }
+  }
+  if (row) rows.push(row);
+  if (rows.length <= maxRows) return rows;
+  return Array.from({ length: maxRows }, (_, i) => rows[Math.round(i * (rows.length - 1) / (maxRows - 1))]);
+}
+function fallbackVideoHighlights(rows, count, duration, total) {
+  const wordRows = rows.map(row => ({ ...row, words: (row.text.match(/[\p{L}\p{N}']+/gu) || []).length }));
+  const candidates = wordRows.filter(row => row.start + duration <= total).map(row => {
+    const end = row.start + duration, text = wordRows.filter(part => part.start < end && part.end > row.start).map(part => part.text).join(" ");
+    const words = (text.match(/[\p{L}\p{N}']+/gu) || []).length;
+    const hooks = (text.match(/\b(?:why|how|what|secret|mistake|never|best|worst|because|but|actually|first|finally|incredible|amazing|important|problem|solution|surprise|imagine|remember|learned|realized)\b/gi) || []).length;
+    const score = Math.min(words, 70) * 0.12 + hooks * 1.7 + (/[!?]/.test(text) ? 1 : 0) + (/[.!?]["')\]]*$/.test(text) ? 1.5 : 0) - (words < 8 ? 4 : 0);
+    return { start: row.start, reason: text.slice(0, 210), score };
+  }).sort((a, b) => b.score - a.score);
+  const chosen = [];
+  for (const candidate of candidates) {
+    if (chosen.every(item => Math.abs(item.start - candidate.start) >= duration * 0.7)) chosen.push(candidate);
+    if (chosen.length >= count) break;
+  }
+  return chosen.sort((a, b) => a.start - b.start).map(item => ({ start: item.start, reason: item.reason || "Transcript window selected for review." }));
+}
+async function findVideoHighlights(file, count, duration, onStatus = () => {}) {
+  if (!file.captionWords?.length) { onStatus("Creating a timestamped transcript locally…"); await ensureVideoCaptions(file, true); }
+  const rows = videoTranscriptRows(file.captionWords);
+  if (!rows.length) throw new Error("No usable word timestamps were found. Generate timed captions first, then try again.");
+  const input = rows.map(row => `[${row.start.toFixed(2)}–${row.end.toFixed(2)}] ${row.text}`).join("\n");
+  onStatus("Choosing distinct, self-contained moments from the timestamped transcript…");
+  let picks = [];
+  try {
+    const result = await stream("Select " + count + " distinct highlight moments from this video's timestamped transcript. Each resulting clip must be exactly " + duration + " seconds long, start within the video, and end no later than " + Number(file.videoDuration || 0).toFixed(2) + " seconds. Choose starts that preserve a clear hook and enough context for a standalone clip. Avoid repeated or overlapping selections. Use the transcript evidence only; do not promise virality or infer visual events. Return only a JSON array of objects with numeric start (seconds) and a concise evidence-based reason.\n\nTimestamped transcript:\n" + input,
+      () => {}, { system: "You are a short-form video editor. Select strong, coherent transcript moments and return valid JSON only. Respect exact time bounds and distinctness. If the transcript does not support a compelling moment, still choose the clearest complete passage and say why. No markdown fences or extra prose.", history: [], maxTok: 550, temperature: 0.15, noImg: true, singlePass: true });
+    const match = /\[[\s\S]*\]/.exec(result.out || "");
+    if (match) {
+      const parsed = JSON.parse(match[0]);
+      if (Array.isArray(parsed)) picks = parsed.map(item => ({ start: Number(item.start ?? item.start_time), reason: String(item.reason || "Selected from the transcript.").slice(0, 220) }))
+        .filter(item => Number.isFinite(item.start) && item.start >= 0 && item.start + duration <= Number(file.videoDuration || 0))
+        .sort((a, b) => a.start - b.start)
+        .filter((item, i, list) => !i || item.start - list[i - 1].start >= duration * 0.7).slice(0, count);
+    }
+  } catch (error) { console.warn("AI video moment selection; using transcript scoring:", error); }
+  if (picks.length < count) {
+    const fallback = fallbackVideoHighlights(rows, count, duration, Number(file.videoDuration || 0));
+    for (const item of fallback) if (picks.every(pick => Math.abs(pick.start - item.start) >= duration * 0.7)) picks.push(item);
+  }
+  picks = picks.slice(0, count).sort((a, b) => a.start - b.start);
+  if (!picks.length) throw new Error("I couldn't find a full transcript window that fits the requested clip length. Try a shorter clip.");
+  return picks;
+}
+async function recordVideoClip(file, start, duration, aspect = "original", onProgress = () => {}) {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) throw new Error("This browser cannot export locally recorded WebM clips.");
+  const url = URL.createObjectURL(file.blob), video = document.createElement("video"), canvas = document.createElement("canvas");
+  video.preload = "auto"; video.muted = true; video.playsInline = true; video.src = url;
+  let canvasStream = null, audioStream = null, audioContext = null, raf = 0, hardStop = 0;
+  try {
+    await new Promise((resolve, reject) => { video.onloadedmetadata = resolve; video.onerror = () => reject(new Error("The browser could not decode this video.")); });
+    const total = Number(video.duration || file.videoDuration || 0), clipStart = Math.max(0, Number(start) || 0), clipLength = Math.max(1, Number(duration) || 0);
+    if (!(clipLength > 0) || clipStart + clipLength > total + 0.05) throw new Error("The selected time range extends past the video. Adjust its start or length.");
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) throw new Error("The video has no readable frame dimensions.");
+    if (aspect === "vertical") { canvas.width = 720; canvas.height = 1280; }
+    else if (aspect === "square") { canvas.width = 1080; canvas.height = 1080; }
+    else { const scale = Math.min(1, 1920 / Math.max(vw, vh)); canvas.width = Math.max(2, Math.round(vw * scale)); canvas.height = Math.max(2, Math.round(vh * scale)); }
+    const ctx = canvas.getContext("2d");
+    const draw = () => { if (video.readyState < 2) return; const scale = Math.max(canvas.width / vw, canvas.height / vh), w = vw * scale, h = vh * scale; ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(video, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h); };
+    await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error("Seeking to the clip start timed out.")), 10000); video.onseeked = () => { clearTimeout(timer); resolve(); }; video.currentTime = clipStart; });
+    draw(); canvasStream = canvas.captureStream(30);
+    try {
+      const AudioContextType = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextType) { audioContext = new AudioContextType(); const source = audioContext.createMediaElementSource(video), destination = audioContext.createMediaStreamDestination(); source.connect(destination); await audioContext.resume(); video.muted = false; audioStream = destination.stream; }
+    } catch (_) { audioContext?.close?.(); audioContext = null; audioStream = null; }
+    if (!audioStream) { const capture = video.captureStream || video.mozCaptureStream; if (capture) audioStream = capture.call(video); }
+    for (const track of audioStream?.getAudioTracks() || []) canvasStream.addTrack(track);
+    const mime = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find(type => MediaRecorder.isTypeSupported(type)) || "";
+    const recorder = mime ? new MediaRecorder(canvasStream, { mimeType: mime }) : new MediaRecorder(canvasStream), chunks = [];
+    const output = new Promise((resolve, reject) => {
+      recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
+      recorder.onerror = () => reject(new Error("The browser's local video encoder failed."));
+      recorder.onstop = () => { const blob = new Blob(chunks, { type: recorder.mimeType || "video/webm" }); blob.size ? resolve(blob) : reject(new Error("No clip data was recorded.")); };
+    });
+    const finish = () => { if (recorder.state !== "inactive") recorder.stop(); };
+    const paint = () => { draw(); onProgress(Math.min(100, Math.round((video.currentTime - clipStart) / clipLength * 100))); if (video.currentTime >= clipStart + clipLength || video.ended) finish(); else raf = requestAnimationFrame(paint); };
+    video.ontimeupdate = () => { if (video.currentTime >= clipStart + clipLength) finish(); };
+    hardStop = setTimeout(finish, clipLength * 3000 + 10000);
+    recorder.start(250);
+    try { await video.play(); } catch (_) { finish(); throw new Error("The browser blocked playback needed to render this clip. Click Export clip again to retry."); }
+    raf = requestAnimationFrame(paint);
+    const blob = await output;
+    return { blob, mime: blob.type, width: canvas.width, height: canvas.height, hasAudio: !!audioStream?.getAudioTracks().length };
+  } finally {
+    clearTimeout(hardStop); cancelAnimationFrame(raf);
+    for (const track of canvasStream?.getTracks() || []) track.stop();
+    for (const track of audioStream?.getTracks() || []) track.stop();
+    audioContext?.close?.();
+    video.pause(); video.removeAttribute("src"); video.load(); URL.revokeObjectURL(url);
+  }
+}
+function buildVideoClipEditor(file, previewUrl) {
+  const section = document.createElement("section"); section.style.cssText = "margin:14px 12px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#ffffff04";
+  const makeButton = label => { const element = document.createElement("button"); element.type = "button"; element.textContent = label; element.className = "pbtn"; return element; };
+  const title = document.createElement("h3"); title.textContent = "Find and export clips"; title.style.cssText = "margin:0 0 6px;font:600 14px system-ui"; section.append(title);
+  const note = document.createElement("p"); note.style.cssText = "margin:0 0 10px;color:var(--mute);font:12px/1.5 system-ui"; note.textContent = "Choose a clip count and length. The AI suggests moments from the timed transcript; review or adjust each start time before exporting. Clips are rendered locally as WebM."; section.append(note);
+  const controls = document.createElement("div"); controls.style.cssText = "display:flex;align-items:end;gap:8px;flex-wrap:wrap";
+  const field = (labelText, type, value, min, max, step) => { const wrap = document.createElement("label"); wrap.style.cssText = "display:grid;gap:3px;color:var(--mute);font:11px system-ui"; wrap.append(document.createTextNode(labelText)); const input = document.createElement("input"); input.type = type; input.value = value; input.min = min; input.max = max; input.step = step; input.style.cssText = "width:86px;box-sizing:border-box;padding:7px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text)"; wrap.append(input); return { wrap, input }; };
+  const count = field("Number of clips", "number", file.clipCount || 3, 1, 12, 1), seconds = field("Seconds each", "number", file.clipSeconds || 30, 3, 600, 1); controls.append(count.wrap, seconds.wrap);
+  const aspectWrap = document.createElement("label"); aspectWrap.style.cssText = "display:grid;gap:3px;color:var(--mute);font:11px system-ui"; aspectWrap.append(document.createTextNode("Frame shape")); const aspect = document.createElement("select"); aspect.style.cssText = "padding:7px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text)"; aspect.innerHTML = '<option value="original">Keep original</option><option value="vertical">Vertical 9:16 · center crop</option><option value="square">Square · center crop</option>'; aspect.value = file.clipAspect || "original"; aspectWrap.append(aspect); controls.append(aspectWrap);
+  const find = makeButton("Find best moments"); controls.append(find); section.append(controls);
+  const manual = document.createElement("div"); manual.style.cssText = "display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin-top:10px";
+  const start = field("Manual start · seconds", "number", 0, 0, Math.floor(file.videoDuration || 0), 0.1), exportManual = makeButton("Export this range"); manual.append(start.wrap, exportManual); section.append(manual);
+  const statusLine = document.createElement("p"); statusLine.style.cssText = "margin:10px 0 0;color:var(--mute);font:12px/1.5 system-ui"; section.append(statusLine);
+  const results = document.createElement("div"); results.style.cssText = "display:grid;gap:9px;margin-top:10px"; section.append(results);
+  const makeCard = (pick, index) => {
+    const card = document.createElement("div"); card.style.cssText = "padding:10px;border:1px solid var(--line);border-radius:9px;background:#0002";
+    const why = document.createElement("p"); why.textContent = `Clip ${index + 1} · ${pick.reason}`; why.style.cssText = "margin:0 0 8px;font:12px/1.5 system-ui"; card.append(why);
+    const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap"; const label = document.createElement("label"); label.style.cssText = "font:11px system-ui;color:var(--mute)"; label.textContent = "Start seconds "; const at = document.createElement("input"); at.type = "number"; at.min = "0"; at.max = String(Math.max(0, file.videoDuration - Number(seconds.input.value))); at.step = "0.1"; at.value = Number(pick.start).toFixed(1); at.style.cssText = "width:90px;padding:6px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text)"; label.append(at); row.append(label);
+    const save = makeButton("Export clip"); row.append(save); card.append(row);
+    save.onclick = async () => {
+      const clipLength = Number(seconds.input.value), clipStart = Number(at.value); save.disabled = true; save.textContent = "Rendering locally…"; statusLine.textContent = "Recording the selected interval. Keep this tab open until export finishes.";
+      try {
+        if (!Number.isFinite(clipStart) || clipStart < 0 || clipStart + clipLength > file.videoDuration + 0.05) throw new Error("Adjust the start or clip length so the full range fits inside the video.");
+        const result = await recordVideoClip(file, clipStart, clipLength, aspect.value, percent => { statusLine.textContent = "Rendering clip · " + percent + "%"; });
+        const ext = result.mime.includes("mp4") ? "mp4" : "webm", name = file.name.replace(/\.[^.]+$/, "") + `-clip-${String(index + 1).padStart(2, "0")}.${ext}`, url = previewUrl(result.blob);
+        const preview = document.createElement("video"); preview.controls = true; preview.playsInline = true; preview.src = url; preview.style.cssText = "display:block;width:min(480px,100%);max-height:360px;margin-top:8px;background:#000;border-radius:8px"; card.append(preview);
+        const download = document.createElement("a"); download.href = url; download.download = name; download.textContent = "Download " + name; download.style.cssText = "display:inline-block;margin-top:7px;color:#f3bd50"; card.append(download);
+        statusLine.textContent = "Clip ready as WebM." + (result.hasAudio ? " Original audio included." : " No audio track was available."); save.textContent = "Export again";
+      } catch (error) { statusLine.textContent = error?.message || "Could not export this clip."; save.textContent = "Retry export"; }
+      finally { save.disabled = false; }
+    };
+    results.append(card);
+  };
+  (file.clipPicks || []).forEach(makeCard);
+  find.onclick = async () => {
+    const n = Math.max(1, Math.min(12, Math.round(Number(count.input.value) || 1))), length = Math.max(3, Math.min(600, Number(seconds.input.value) || 30));
+    if (!file.videoDuration || length > file.videoDuration) { statusLine.textContent = "Choose a clip length no longer than this video."; return; }
+    file.clipCount = n; file.clipSeconds = length; file.clipAspect = aspect.value; find.disabled = true; find.textContent = "Reading transcript…"; results.replaceChildren(); statusLine.textContent = "";
+    try {
+      const picks = await findVideoHighlights(file, n, length, message => { statusLine.textContent = message; find.textContent = message.includes("timestamped") ? "Choosing moments…" : "Reading transcript…"; });
+      file.clipPicks = picks; picks.forEach(makeCard); statusLine.textContent = `Found ${picks.length} distinct transcript moments. Review the starts and reasons, then export each clip.`;
+    } catch (error) { statusLine.textContent = error?.message || "Could not choose video moments."; }
+    finally { find.disabled = false; find.textContent = "Find best moments"; }
+  };
+  exportManual.onclick = () => makeCard({ start: Number(start.input.value), reason: "Manual time range." }, results.children.length);
+  return section;
+}
+function parseVideoClipSettings(request) {
+  const text = String(request || "");
+  const count = /\b(\d{1,2})\s+(?:clips?|shorts?|highlights?)\b/i.exec(text);
+  const seconds = /\b(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)\b/i.exec(text);
+  const minutes = /\b(\d+(?:\.\d+)?)\s*(?:minutes?|mins?)\b/i.exec(text);
+  return { count: Math.max(1, Math.min(12, Number(count?.[1] || 3))), seconds: Math.max(3, Math.min(600, Number(seconds?.[1] || 0) || Number(minutes?.[1] || 0) * 60 || 30) };
+}
 async function ocr(src, label) {
   ocrLabel = label; const w = await getOcr();
   const d = (await w.recognize(src)).data;
   return { text: (d.text || "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(), conf: d.confidence || 0 };
 }
-async function readPdf(file, label) {
+async function readPdf(file, label, options = {}) {
   await loadScript(PDFJS);
   pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-  const n = Math.min(pdf.numPages, MAX_PDF_PAGES), out = [], extracted = []; let scanned = 0;
-  for (let p = 1; p <= n; p++) {
-    tprog("📄 " + label + " · page " + p + "/" + n);
+  const startPage = Math.max(1, Number(options.startPage) || 1), limit = Math.max(1, Number(options.pageLimit) || MAX_PDF_PAGES);
+  const endPage = Math.min(pdf.numPages, startPage + limit - 1), out = [], extracted = []; let scanned = 0;
+  for (let p = startPage; p <= endPage; p++) {
+    tprog("📄 " + label + " · page " + p + "/" + pdf.numPages);
     const page = await pdf.getPage(p);
     let txt = (await page.getTextContent()).items.map(i => i.str + (i.hasEOL ? "\n" : " ")).join("").replace(/[ \t]+/g, " ").trim();
     if (txt.length < 25) {                                   // no text layer (scanned page): render it and run OCR
       const vp = page.getViewport({ scale: 2 }), c = document.createElement("canvas");
       c.width = vp.width; c.height = vp.height;
       await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
-      txt = (await ocr(c, label + " p" + p + "/" + n)).text; scanned++;
+      txt = (await ocr(c, label + " p" + p + "/" + pdf.numPages)).text; scanned++;
     }
     out.push("[page " + p + "]\n" + txt); extracted.push(txt);
   }
-  if (pdf.numPages > n) out.push("[" + (pdf.numPages - n) + " more pages not read]");
-  return { text: out.join("\n\n"), extractedText: extracted.join("\n\n"), scanned, pagesRead: n, totalPages: pdf.numPages };
+  if (pdf.numPages > endPage) out.push("[" + (pdf.numPages - endPage) + " more pages not read]");
+  return { text: out.join("\n\n"), extractedText: extracted.join("\n\n"), scanned, pagesRead: endPage, totalPages: pdf.numPages };
+}
+async function readMorePdf(file) {
+  if (!file || file.kind !== "pdf" || file.readingMore) return { ok: false, message: "This PDF is not ready for more extraction." };
+  const startPage = Number(file.pagesRead || 0) + 1;
+  if (startPage > Number(file.totalPages || 0)) return { ok: false, message: "All pages in this PDF have already been read." };
+  file.readingMore = true;
+  try {
+    const result = await readPdf(file.blob, file.name, { startPage, pageLimit: MAX_PDF_PAGES });
+    file.text = String(file.text || "").replace(/\n\n\[\d+ more pages not read\]$/, "");
+    file.extractedText = [file.extractedText, result.extractedText].filter(Boolean).join("\n\n");
+    file.text = [file.text, result.text].filter(Boolean).join("\n\n");
+    file.pagesRead = result.pagesRead; file.totalPages = result.totalPages; file.extractionComplete = file.pagesRead >= file.totalPages;
+    file.ocr = file.ocr || result.scanned > 0; file.always = file.ocr;
+    PY.mount(file.name + ".extracted.txt", new Blob([file.extractedText], { type: "text/plain;charset=utf-8" }));
+    updateTemp();
+    return { ok: true, pagesRead: file.pagesRead, totalPages: file.totalPages, scanned: result.scanned };
+  } finally { file.readingMore = false; }
 }
 let audioWorkTail = Promise.resolve();
 let audioWorkPending = 0;
@@ -3021,6 +3231,62 @@ async function decodeAudio16k(blob){
   const off=new AC(1,Math.max(1,Math.ceil(buf.duration*16000)),16000),src=off.createBufferSource();
   src.buffer=buf;src.connect(off.destination);src.start();
   const pcm=(await off.startRendering()).getChannelData(0);PCM_CACHE.set(blob,pcm);return pcm;
+}
+async function cleanAudioBlob(blob, options = {}) {
+  if (!blob || blob.size > 150 * 1024 * 1024) throw new Error("Audio cleanup supports files up to 150 MB in this browser.");
+  const Decoder = window.AudioContext || window.webkitAudioContext, Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Decoder || !Offline) throw new Error("This browser does not provide the local audio processing tools needed here.");
+  const decoder = new Decoder(); let decoded;
+  try { decoded = await decoder.decodeAudioData(await blob.arrayBuffer()); }
+  finally { await decoder.close().catch(() => {}); }
+  const sr = decoded.sampleRate, channels = decoded.numberOfChannels, total = decoded.length, frameSize = Math.max(1, Math.round(sr * 0.02)), gateOn = options.gate === true, trimOn = options.trim === true, thresholdDb = Math.max(-60, Math.min(-25, Number(options.thresholdDb ?? -45))), threshold = Math.pow(10, thresholdDb / 20);
+  const rmsFrames = [];
+  for (let begin = 0; begin < total; begin += frameSize) {
+    const end = Math.min(total, begin + frameSize); let sum = 0, n = 0;
+    for (let ch = 0; ch < channels; ch++) { const samples = decoded.getChannelData(ch); for (let i = begin; i < end; i += 2) { sum += samples[i] * samples[i]; n++; } }
+    rmsFrames.push(Math.sqrt(sum / Math.max(1, n)));
+  }
+  let firstFrame = 0, lastFrame = rmsFrames.length - 1;
+  if (trimOn) {
+    let first = rmsFrames.findIndex(value => value >= threshold), last = -1;
+    for (let i = rmsFrames.length - 1; i >= 0; i--) if (rmsFrames[i] >= threshold) { last = i; break; }
+    if (first >= 0 && last >= first) { const pad = Math.ceil(0.18 * sr / frameSize); firstFrame = Math.max(0, first - pad); lastFrame = Math.min(rmsFrames.length - 1, last + pad); }
+  }
+  const firstSample = firstFrame * frameSize, lastSample = Math.min(total, (lastFrame + 1) * frameSize), frames = lastFrame - firstFrame + 1;
+  if (frames < 1) throw new Error("No usable audio samples were found.");
+  const input = new Offline(channels, lastSample - firstSample, sr).createBuffer(channels, lastSample - firstSample, sr);
+  for (let ch = 0; ch < channels; ch++) input.copyToChannel(decoded.getChannelData(ch).subarray(firstSample, lastSample), ch);
+  if (gateOn) {
+    let smoothed = 1;
+    for (let frame = 0; frame < frames; frame++) {
+      const sourceFrame = firstFrame + frame, rms = rmsFrames[sourceFrame] || 0, target = rms < threshold * 1.5 ? Math.max(0.18, rms / Math.max(1e-8, threshold * 1.5)) : 1;
+      smoothed += (target - smoothed) * (target < smoothed ? 0.72 : 0.28);
+      const a = frame * frameSize, b = Math.min(input.length, a + frameSize);
+      for (let ch = 0; ch < channels; ch++) { const data = input.getChannelData(ch); for (let i = a; i < b; i++) data[i] *= smoothed; }
+    }
+  }
+  const context = new Offline(channels, input.length, sr), source = context.createBufferSource(); source.buffer = input;
+  let node = source;
+  if (options.highpass !== false) { const high = context.createBiquadFilter(); high.type = "highpass"; high.frequency.value = 75; high.Q.value = 0.707; node.connect(high); node = high; }
+  if (options.compress !== false) { const comp = context.createDynamicsCompressor(); comp.threshold.value = -22; comp.knee.value = 16; comp.ratio.value = 2.5; comp.attack.value = 0.008; comp.release.value = 0.14; node.connect(comp); node = comp; }
+  node.connect(context.destination); source.start();
+  const processed = await context.startRendering(); let peak = 0;
+  for (let ch = 0; ch < channels; ch++) for (const sample of processed.getChannelData(ch)) peak = Math.max(peak, Math.abs(sample));
+  const gain = options.normalize === false || peak < 1e-7 ? 1 : Math.min(12, 0.8912509 / peak), dataBytes = processed.length * channels * 2, wav = new ArrayBuffer(44 + dataBytes), view = new DataView(wav);
+  const write = (offset, text) => { for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i)); };
+  write(0, "RIFF"); view.setUint32(4, 36 + dataBytes, true); write(8, "WAVE"); write(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, channels, true); view.setUint32(24, sr, true); view.setUint32(28, sr * channels * 2, true); view.setUint16(32, channels * 2, true); view.setUint16(34, 16, true); write(36, "data"); view.setUint32(40, dataBytes, true);
+  let offset = 44;
+  for (let i = 0; i < processed.length; i++) for (let ch = 0; ch < channels; ch++) { const value = Math.max(-1, Math.min(1, processed.getChannelData(ch)[i] * gain)); view.setInt16(offset, value < 0 ? value * 32768 : value * 32767, true); offset += 2; }
+  return { blob: new Blob([wav], { type: "audio/wav" }), duration: processed.duration, trimmedStart: firstSample / sr, trimmedEnd: (total - lastSample) / sr, thresholdDb, applied: [gateOn && "gentle noise gate", options.highpass !== false && "low-frequency rumble filter", options.compress !== false && "light compression", options.normalize !== false && "peak normalization", trimOn && "silence trimming"].filter(Boolean) };
+}
+function audioCleanupResultCard(result, name, addPreviewUrl = blob => URL.createObjectURL(blob)) {
+  const section = document.createElement("section"); section.style.cssText = "margin:10px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card)";
+  const title = document.createElement("strong"); title.textContent = name; section.append(title);
+  const player = document.createElement("audio"); player.controls = true; player.preload = "metadata"; player.src = addPreviewUrl(result.blob); player.style.cssText = "display:block;width:min(620px,100%);margin:8px 0"; section.append(player);
+  const detail = document.createElement("p"); detail.style.cssText = "margin:5px 0;color:var(--mute);font:12px/1.5 system-ui"; detail.textContent = result.applied.join(" · ") + (result.trimmedStart || result.trimmedEnd ? ` · trimmed ${result.trimmedStart.toFixed(1)} s from start and ${result.trimmedEnd.toFixed(1)} s from end` : ""); section.append(detail);
+  const download = document.createElement("a"); download.href = player.src; download.download = name; download.textContent = "Download cleaned WAV"; download.style.cssText = "color:#f3bd50;margin-right:12px"; section.append(download);
+  const attach = document.createElement("button"); attach.type = "button"; attach.className = "pbtn"; attach.textContent = "Add cleaned audio to chat"; attach.onclick = async () => { attach.disabled = true; try { await addFiles([new File([result.blob], name, { type: "audio/wav" })]); attach.textContent = "Added to chat"; } catch (error) { attach.disabled = false; attach.textContent = "Retry · " + (error?.message || "could not attach"); } }; section.append(attach);
+  return section;
 }
 // Cut the audio into <=30 s windows (Whisper's native window), preferring the quietest
 // moment near the end of each window so words are not split in half.
@@ -3358,9 +3624,9 @@ async function addFiles(list) {
     const ext = (name.includes(".") ? name.split(".").pop() : "").toLowerCase();
     if ((file.type || "").startsWith("audio/") || (file.type || "").startsWith("video/") || AUDIO_EXT.has(ext) || VIDEO_EXT.has(ext)) tprog("Uploading file · " + name);
     try {
-      let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text", videoSampleTimes = null, videoAudioBlob = null, videoAudioError = "", videoSheets = [];
+      let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text", videoSampleTimes = null, videoAudioBlob = null, videoAudioError = "", videoSheets = [], videoDuration = 0, pdfPagesRead = 0, pdfTotalPages = 0;
       if ((file.type || "").startsWith("video/") || VIDEO_EXT.has(ext)) {
-        const result = await videoStoryboard(file, name); videoSampleTimes = result.sampleTimes; videoSheets = result.sheets; videoAudioBlob = result.audioBlob; videoAudioError = result.audioError || ""; kind = "video";
+        const result = await videoStoryboard(file, name); videoSampleTimes = result.sampleTimes; videoSheets = result.sheets; videoAudioBlob = result.audioBlob; videoAudioError = result.audioError || ""; videoDuration = result.duration || 0; kind = "video";
         text = "Video " + name + " is " + Math.round(result.duration) + " seconds long. Generated " + videoSheets.length + " contact sheets covering the complete timeline, with one sampled frame per second. Choose which sheets the AI should read in the selection panel before sending a question. " + (videoAudioBlob ? "The video's audio track will be transcribed with the local Whisper model." : "Video audio transcript unavailable: " + (videoAudioError || "no audio track was captured."));
         extractedText = text; extractionMethod = "video_contact_sheets_and_audio";
       } else if ((file.type || "").startsWith("audio/") || AUDIO_EXT.has(ext)) {
@@ -3374,6 +3640,7 @@ async function addFiles(list) {
         } catch (_) {}
       } else if (file.type === "application/pdf" || ext === "pdf") {
         kind = "pdf"; tprog("Reading PDF text · " + name); const r = await readPdf(file, name); text = r.text; extractedText = r.extractedText; extractionMethod = r.scanned ? "pdf_text_and_ocr" : "pdf_text"; extractionComplete = r.pagesRead === r.totalPages; isOcr = !!r.scanned;
+        pdfPagesRead = r.pagesRead; pdfTotalPages = r.totalPages;
         if (text.replace(/\[page \d+\]|\s/g, "").length < 2) throw new Error("no readable text found in the PDF");
       } else if (ZIP_EXT.has(ext)) {
         kind = "zip"; tprog("Reading document text · " + name); const r = await readZip(file, ext); text = r.text; extractedText = r.extractedText || ""; extractionMethod = extractedText ? "office_or_archive_text" : "archive_listing"; zip = r.zip;
@@ -3387,7 +3654,7 @@ async function addFiles(list) {
       tprog("Updating extracted text · " + name);
       for(const old of tempFiles.filter(f=>f.path===name||f.videoSourcePath===name))if(old.img)URL.revokeObjectURL(old.img);
       tempFiles = tempFiles.filter(f => f.path !== name && f.videoSourcePath !== name);
-      const addedFile = { path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted, videoAudioBlob: kind === "video" ? videoAudioBlob : null, videoAudioError: kind === "video" ? videoAudioError : "", videoBaseText: kind === "video" ? text : "", videoSampleTimes };
+      const addedFile = { path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pagesRead: pdfPagesRead, totalPages: pdfTotalPages, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted, videoDuration, videoAudioBlob: kind === "video" ? videoAudioBlob : null, videoAudioError: kind === "video" ? videoAudioError : "", videoBaseText: kind === "video" ? text : "", videoSampleTimes };
       tempFiles.push(addedFile);
       videoSheets.forEach(sheet=>{const first=sheet.sampleTimes[0],last=sheet.sampleTimes.at(-1),range=first.toFixed(1)+"–"+last.toFixed(1)+"s",sheetName=name+" · contact sheet "+String(sheet.number).padStart(3,"0")+".jpg",sheetUrl=URL.createObjectURL(sheet.blob),caption="Frames from "+name+" · "+range+" · "+sheet.sampleTimes.length+" sampled frames.";const item={path:sheetName,name:sheetName,ext:"jpg",size:sheet.blob.size,text:caption,extractedText:caption,extractionMethod:"video_contact_sheet",extractionComplete:true,pathLow:flat(sheetName),ocr:false,always:false,img:sheetUrl,blob:sheet.blob,kind:"image",videoSheet:true,videoSheetNumber:sheet.number,videoSheetRange:range,videoSourcePath:name,videoSampleTimes:sheet.sampleTimes,selected:true};tempFiles.push(item);PY.mount(sheetName,sheet.blob);PY.mount(sheetName+".extracted.txt",new Blob([caption],{type:"text/plain;charset=utf-8"}));});
       if (videoAudioBlob && window.__envizionPrefs?.useFiles !== false) {
@@ -4492,6 +4759,10 @@ function pyRender(d, r, errMsg, eng = PY) {
   scrollDown();
 }
 const TEXTF = f => f.kind === "text" || f.kind === "pdf" || f.kind === "audio" && !!f.extractedText || !!(f.extractedText || f.text) && ["image", "zip"].includes(f.kind) || (!f.kind && /^(txt|md|html?|css|js|json|py|csv|xml|svg|ts|tsx|jsx|ya?ml)$/.test(f.ext || ""));
+const DATA_ANALYST_RULES = "For spreadsheet and delimited-data tasks, inspect the complete selected CSV/TSV/XLSX file in Python where possible instead of relying on excerpts. State row/column counts, missing values, duplicates, and numeric summaries only when relevant. Validate cleaned transformations and save output as a new downloadable file without altering the original. Use pandas/matplotlib only when installed. If XLSX reading libraries are unavailable, use the provided extracted-text companion and disclose that workbook formatting/formulas may not be preserved.";
+const TOOL_INTENT_RULES = "Tool routing details: when an attached CSV/TSV/XLSX is being analyzed, cleaned, calculated, charted, or compared, choose PYODIDE and FILES: YES so Python reads the actual file. For an explicit web research task that also asks about relevant uploaded material, choose SEARCH and FILES: YES; keep web and file evidence distinct. Ordinary translation, proofreading, rewriting, summarizing, and tone adaptation are writing tasks; preserve the requested language and meaning, and use a selected file only when the request refers to it. Never search for a writing task unless the user also asks for facts or current research.";
+const FILE_WEB_RESEARCH_RULES = "When relevant uploaded files accompany web research, answer the combined question from both evidence sets. Cite web claims with their numbered source citations and file claims with the exact uploaded filename. Keep these evidence types distinct, compare matching claims directly, state conflicts and unsupported details, and never use a file to assert an external fact it does not establish. If web pages are unavailable, say so and answer only what the uploaded files support.";
+const WRITING_TOOL_SYSTEM = "You are a careful writing and language assistant. Understand the whole request and its context before writing. Return only the finished requested text, except for a concise clarification when essential information is missing. Preserve the user's meaning, facts, names, language, and requested tone. Translation must use the requested target language and retain tone; proofreading corrects mechanics without rewriting meaning; rewriting adapts only the requested style or audience; summaries keep key claims and uncertainty. Do not invent details or expose hidden reasoning.";
 const SEC_JS = /^\s*(#{1,6}\s.+|<h[1-6][^>]*>|<(section|header|footer|nav|main|article|style|script)\b|(async\s+)?def\s+\w+|class\s+\w+|(async\s+)?function\s+\w+|[.#a-zA-Z][^{;()]*\{\s*$)/i;
 const pyName = f => f.name.replace(/[\\/]/g, "_");
 function fileMap(task, limit = 3) {                 // search attachments and pass only short, relevant context to the model
@@ -4568,7 +4839,7 @@ async function pyAgent(v, box, researchQuery = "") {
           spin(t, action.label + "…");
         } else spin(t, "Planning the Python operation…");
         scrollDown();
-      }, { system: PY_SYSTEM + PY_HELP_DOC, history: hist, noImg: true, maxTok: explicitDocumentTask(task) ? 4500 : 2400, temperature: 0.15 });
+      }, { system: PY_SYSTEM + (isSpreadsheetAnalysisRequest(task) ? "\n\n" + DATA_ANALYST_RULES : "") + PY_HELP_DOC, history: hist, noImg: true, maxTok: explicitDocumentTask(task) ? 4500 : 2400, temperature: 0.15 });
       if (stopFlag) { plain(t, ""); return; }
       reply = res.out;
       const p = parse(reply);
@@ -4595,6 +4866,31 @@ async function pyAgent(v, box, researchQuery = "") {
       (err ? "Fix the code and send ONE new python block. Keep it short and use the built-in helpers (view, outline, find, edit_lines, replace_text) with the exact file name; do not write regex or parsers." : "Compare this output with the original request. If the requested result is complete, answer in plain text using only the actual output. If another calculation, read, or file action is still required, send ONE new python block for that next step.");
   }
   writeAnswer(t, stopFlag ? "Stopped." : "I ran the code but could not finish in " + PY_STEPS + " tries. The output is shown above.");
+}
+
+function isSpreadsheetAnalysisRequest(task) {
+  const hasDataFile = tempFiles.some(f => f.selected !== false && /^(?:csv|tsv|xlsx|xls)$/.test(f.ext || ""));
+  return hasDataFile && /\b(?:analy[sz]e|clean|summari[sz]e|chart|graph|plot|calculate|count|compare|sort|filter|missing values?|duplicates?|average|median|statistics|trend|pivot|columns?|rows?|dataset|spreadsheet|data)\b/i.test(task);
+}
+function isWritingToolRequest(task) {
+  return /\b(?:translate|proofread|copyedit|rewrite|rephrase|paraphrase|summari[sz]e|polish|make\s+(?:this|it|the\s+(?:text|writing|paragraph))\s+(?:more\s+)?(?:professional|clear|concise|formal|friendly)|adapt\s+(?:this|it|the\s+text)\s+(?:for|to)\s+(?:an?\s+)?(?:audience|reader)|turn\s+(?:these\s+)?notes\s+into)\b/i.test(task) && !/\b(?:code|script|program|website|web\s+page)\b/i.test(task);
+}
+async function writingToolReply(v, box, includeFiles = false) {
+  const t = box.querySelector(".t"), files = includeFiles ? contextTempFiles().filter(f => !f.img || f.extractedText) : [];
+  const fileContext = includeFiles ? attachBlock(queryTokens(v), 16000, false) : "";
+  const names = files.map(f => f.name);
+  progressAction(box, "Preparing the writing task", names.join(", "), "Using only the selected uploaded material when the task refers to it.");
+  spin(t, "Working on your text…");
+  const prompt = (fileContext ? fileContext + "\n\n" : "") + "Writing request: " + v + "\nProduce the requested finished text directly. Preserve meaning, facts, names, and requested tone. For translation, translate into the specifically requested language while preserving tone and without adding commentary. For proofreading, correct grammar, spelling, and punctuation without rewriting the meaning. For summaries, keep key claims and uncertainty. Do not invent details; if the request depends on unavailable source text or a missing target language, ask one concise question instead of fabricating it.";
+  const res = await stream(prompt, () => { progressAction(box, "Writing and refining the requested text"); spin(t, "Writing…"); }, { system: WRITING_TOOL_SYSTEM, history: historyFor(v), noImg: true, useFiles: includeFiles, maxTok: 5000, temperature: 0.25 });
+  const answer = String(privateText(res.out) || "").trim() || "I couldn't produce the requested text.";
+  writeAnswer(t, answer);
+  if (names.length) { const note = document.createElement("p"); note.className = "srcs"; note.textContent = "Based on uploaded file" + (names.length === 1 ? ": " : "s: ") + names.join(", "); t.append(note); }
+  if (answer !== "I couldn't produce the requested text.") {
+    const link = document.createElement("a"), blob = new Blob([answer], { type: "text/plain;charset=utf-8" });
+    link.href = URL.createObjectURL(blob); link.download = "writing-result.txt"; link.textContent = "Download text"; link.className = "srcs"; link.style.display = "inline-block"; t.append(link);
+  }
+  history.push({ role: "user", content: v }, { role: "assistant", content: answer });
 }
 
 /* ---------- Calculator: a separate Python interface (own worker) ---------- */
@@ -6002,8 +6298,10 @@ async function collectReviewedWebResults(v, query, onActivity = () => {}) {
   if (cacheable && result.hits.length) { WEB_RESULT_CACHE.set(cacheKey, { at: Date.now(), result }); if (WEB_RESULT_CACHE.size > 40) WEB_RESULT_CACHE.delete(WEB_RESULT_CACHE.keys().next().value); }
   return result;
 }
-async function searchReply(v, box, qo, priorAnswer = "", allowRecheck = true) {
+async function searchReply(v, box, qo, priorAnswer = "", allowRecheck = true, includeFiles = false) {
   const t = box.querySelector(".t");
+  const localFileContext = includeFiles ? attachBlock(queryTokens(v), 12000, false) : "";
+  const localFileNames = includeFiles ? contextTempFiles().map(f => f.name) : [];
   status("searching…"); spin(t, "searching");
   progressAction(box, "Understanding what you want to find");
   const searchQuery = await rewriteSearchQuery(v, qo || webQuery(v) || v);
@@ -6020,7 +6318,10 @@ const imageWorthy = /\b(?:show|find|search for|get me|display)\b.{0,35}\b(?:pict
   if (!relevant.length) {
     box.querySelector(".refs").textContent = "No readable results came back for: " + (queries.filter(Boolean).join(" · ") || searchQuery) + (failed.length ? " (some search sources were unavailable: " + failed.join(", ") + ")" : "");
     let message;
-    if (extractWebsite(v)) {
+    if (localFileContext && !extractWebsite(v)) {
+      const fallback = await stream("Uploaded-file evidence:\n" + localFileContext + "\n\nThe web search returned no usable readable pages. Answer the user's question using the uploaded-file evidence only. Clearly separate file-supported facts from anything that cannot be confirmed online, and cite the file by its exact filename. Do not claim the file proves a web fact.\n\nQuestion: " + v, () => { spin(t, "Reading the uploaded files…"); }, { system: "Answer naturally from the provided uploaded source excerpts. Cite statements from files with their exact filename in parentheses. Do not fabricate missing details. Briefly state that no usable web pages were retrieved for external confirmation.\n\n" + FILE_WEB_RESEARCH_RULES, noImg: true, temperature: 0.2, history: historyFor(v, 8) });
+      message = String(fallback.out || "").trim() || "I couldn't answer from the uploaded files, and the web search returned no usable readable pages.";
+    } else if (extractWebsite(v)) {
       message = "I couldn't open that website, so I can't describe its contents.";
     } else {
       const fallback = await stream("The live search returned no usable readable pages. Answer the user's actual question directly from general knowledge when you can do so reliably. Do not claim the answer came from search, do not invent facts, and do not mention training data, a cutoff, or inability to browse. If you genuinely do not know, say briefly what specific detail you are unsure about.\n\nUser's question: " + v,
@@ -6045,8 +6346,9 @@ const imageWorthy = /\b(?:show|find|search for|get me|display)\b.{0,35}\b(?:pict
   const exactUrlContext = /\b(?:exact|official|main)\b.{0,35}\b(?:url|website|site|homepage|home page)\b|\b(?:url|website|homepage)\b.{0,25}\b(?:for|of)\b/i.test(v || "")
     ? "\n\nExact-URL request: use only URLs from pages that were actually opened and read. Never make up a page path. If the main homepage was not among the verified pages, say so instead of guessing. Verified opened page URLs: " + top.filter(h => h.read).map(h => h.url).join(" | ")
     : "";
-  const answer = await stream("Search results:\n" + ctx + imageContext + verificationContext + socialMetricsContext + exactUrlContext + "\n\nFOCUSED SUBJECT/DETAIL: " + q + (priorAnswer ? "\nPrevious answer to check (unverified; use only to understand what is being corrected): " + priorAnswer.slice(0, 1200) : "") + "\nLatest user message: " + v, text => { spin(t, "Writing the answer…"); scrollDown(); },
-    { system: WEB_SYSTEM + "\n\n" + WEB_QUERY_ANSWER_RULES, noImg: true, temperature: 0.2, history: historyFor(v, 8) });
+  const fileEvidence = localFileContext ? "\n\nUPLOADED FILE EVIDENCE (cite these by exact filename, and keep file claims distinct from web claims):\n" + localFileContext + "\nUploaded filenames: " + localFileNames.join("; ") : "";
+  const answer = await stream("Search results:\n" + ctx + imageContext + verificationContext + socialMetricsContext + exactUrlContext + fileEvidence + "\n\nFOCUSED SUBJECT/DETAIL: " + q + (priorAnswer ? "\nPrevious answer to check (unverified; use only to understand what is being corrected): " + priorAnswer.slice(0, 1200) : "") + "\nLatest user message: " + v, text => { spin(t, "Writing the answer…"); scrollDown(); },
+    { system: WEB_SYSTEM + "\n\n" + WEB_QUERY_ANSWER_RULES + (localFileContext ? "\n\n" + FILE_WEB_RESEARCH_RULES : ""), noImg: true, temperature: 0.2, history: historyFor(v, 8) });
   const finalAnswer = guardExactUrlAnswer(answer.out, top, v);
   if (finalAnswer.trim()) { searchedAnswerContent(t, finalAnswer, images); animateWrittenText(t); } else writeAnswer(t, "No response.");
   const s = document.createElement("div"); s.className = "srcs"; s.append("Sources: ");
@@ -6313,7 +6615,7 @@ async function understand(v, modes = {}) {
     const searchPermission = modes.allowSearch ? "\nThe user enabled the optional Search control for this turn. This permits a lookup if the actual request benefits from one; it is not itself a search request." : "\nThe optional Search control being off does not prohibit useful factual lookups. Search automatically for exact URLs, specific organizations or schools, named people in public professional contexts, current facts, and obscure or locally specific questions. Do not fabricate an answer when search is needed. Use CHAT without searching for conversation, ordinary writing, stable common knowledge, or when the user explicitly asks you not to research.";
     const historyContext = historyFor(v), referenceContext = historyContext.filter(m => m.role === "system").map(m => m.content || "").join("\n\n");
     const priorTurns = historyContext.filter(m => m.role !== "system");
-    const r = await engine.chat.completions.create({ messages: [{ role: "system", content: INTENT_SYSTEM + searchPermission + (referenceContext ? "\n\n" + referenceContext : "") }, ...priorTurns, { role: "user", content: "Latest user message: " + v + attachments + (canvasContext ? "\n\nExisting assistant-created canvases (choose one only if the user's whole message refers to or revises it; otherwise choose NONE):\n" + canvasContext : "") + (matches ? "\n\nPossible attachment context (use only if the request is actually about an attachment; do not copy a pasted transcript as code):\n" + matches.slice(0, 1400) : "") }], temperature: 0, max_tokens: 230 });
+    const r = await engine.chat.completions.create({ messages: [{ role: "system", content: INTENT_SYSTEM + "\n\n" + TOOL_INTENT_RULES + searchPermission + (referenceContext ? "\n\n" + referenceContext : "") }, ...priorTurns, { role: "user", content: "Latest user message: " + v + attachments + (canvasContext ? "\n\nExisting assistant-created canvases (choose one only if the user's whole message refers to or revises it; otherwise choose NONE):\n" + canvasContext : "") + (matches ? "\n\nPossible attachment context (use only if the request is actually about an attachment; do not copy a pasted transcript as code):\n" + matches.slice(0, 1400) : "") }], temperature: 0, max_tokens: 230 });
     return parseIntent(r.choices[0]?.message?.content || "", v);
   } catch (_) { return null; }
 }
@@ -6476,6 +6778,7 @@ async function route(v, modes = {}) {
   if (/^\/web\b/i.test(v)) return { intent: "SEARCH", query: normalizeSearchQuery(webQuery(v), v), research: true, check: false, useFiles: tempFiles.length > 0 };
   if (/^\/py\b/i.test(v)) return { intent: "PYODIDE", query: "", research: false, useFiles: tempFiles.length > 0 };
   if (/^\/calc\b/i.test(v)) return { intent: "PYTHON", query: "", research: false, useFiles: tempFiles.length > 0 };
+  if (isSpreadsheetAnalysisRequest(v)) return { intent: "PYODIDE", query: "", research: false, useFiles: true };
   if (isConversationClosure(v)) return { intent: "CHAT", query: "", research: false, useFiles: false };
   const continuation = recentArtifactContext(v);
   if (continuation) return { intent: "CODE", query: "", research: false, useFiles: false, canvasId: null, artifactContext: continuation.text, newCanvas: continuation.newCanvas };
@@ -6490,14 +6793,14 @@ async function route(v, modes = {}) {
     }
   }
   if (SEARCH_DIRECTIVE.test(String(v || "")) && !pol.blocked)
-    return { intent: "SEARCH", query: resolveSearchQuery(v), research: true, check: false, useFiles: false };
+    return { intent: "SEARCH", query: resolveSearchQuery(v), research: true, check: false, useFiles: !!fileMap(v) };
   if (SUBJECT_CORRECTION.test(String(v || "")) && !pol.blocked) {
     const query = resolveSearchQuery(v);
-    if (query) return { intent: "SEARCH", query, research: true, check: false, useFiles: false };
+    if (query) return { intent: "SEARCH", query, research: true, check: false, useFiles: !!fileMap(v) };
   }
   // Explicit search ask or a plain fact question about a person/place/thing: look it up directly, no extra routing call.
   if ((pol.asked || pol.factual || pol.fresh) && !pol.blocked && !pol.self && !/\b(?:create|make|build|write|code|calculate|draw)\b/i.test(v))
-    return { intent: "SEARCH", query: resolveSearchQuery(v), research: true, check: false, useFiles: false };
+    return { intent: "SEARCH", query: resolveSearchQuery(v), research: true, check: false, useFiles: !!fileMap(v) };
   // Route everyday explanations straight to chat. A model based intent-planning
   // call adds latency but does not help answer stable questions like "what is a monkey?".
   const commonExplanation = /^\s*(?:(?:ok|and|so)\s+)*(?:what\s+(?:is|are)|why\s+(?:is|are|do|does)|how\s+(?:does|do)|explain|define)\b/i.test(v);
@@ -6553,6 +6856,7 @@ async function send() {
   const mathToolRequest = !mathBenchmarkRequest && (graphMathRequest || advancedMathRequest || mathImageRequest);
   const captionRequested = /\b(?:caption(?:s|ing)?|subtitles?|srt|vtt)\b/i.test(v) && (/^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:mak\w*|create|generate|add|put|produce|export|download|burn|write|prepare|give|transcribe|caption|subtitle)\b/i.test(v) || /\b(?:i need|i want)\b.{0,35}\b(?:captions?|subtitles?|srt|vtt)\b/i.test(v) || /\b(?:captions?|subtitles?)\s+(?:for|on|in)\s+(?:this|my|the|attached)\s+video\b/i.test(v));
   const wantsVideoCaptions = !!videoFile && captionRequested;
+  const videoClipRequested = !!videoFile && /\b(?:clips?|shorts?|highlight clips?)\b/i.test(v) && /\b(?:make|create|generate|cut|find|select|extract|turn|edit|produce|give|pick)\b/i.test(v);
   const previousTurns = history.slice(0, -1);
   const previousUser = [...previousTurns].reverse().find(m => m.role === "user")?.content || "";
   const previousAssistant = [...previousTurns].reverse().find(m => m.role === "assistant")?.content || "";
@@ -6562,6 +6866,7 @@ async function send() {
   const wantsTranscript = !!audioFile && !transcriptStatusQuestion && (isExplicitTranscriptRequest(v) || transcriptFollowup);
   const openBlankCanvasRequest = isOpenBlankCanvasRequest(v);
   const vocalSeparationRequest = !!audioFile && !wantsTranscript && /\b(?:separat\w*|remov\w*|isolat\w*|extract\w*|strip)\b.{0,48}\b(?:vocal\w*|singing|voice|instrumental|acapella|stems?)\b|\b(?:vocal\w*|singing|voice|instrumental|acapella|stems?)\b.{0,40}\b(?:separat\w*|remov\w*|isolat\w*|extract\w*|strip)\b/i.test(v);
+  const audioCleanupRequest = !!audioFile && !wantsTranscript && !vocalSeparationRequest && /\b(?:clean\s*(?:up)?\s*(?:the\s*)?(?:audio|recording|voice|sound)|(?:remove|reduce|lower)\s+(?:the\s+)?(?:background\s+)?(?:noise|hiss|hum|static)|denois\w*|normalize\s+(?:the\s+)?(?:audio|volume)|normalise\s+(?:the\s+)?(?:audio|volume)|(?:trim|cut)\s+(?:the\s+)?(?:leading\s+and\s+trailing\s+)?silence|improve\s+(?:the\s+)?(?:audio|recording|voice))\b/i.test(v);
   const imageGenerationRequest = !wantsTranscript && isImageGenerationRequest(v);
   const directImageEdit = requestedImageEdit(v);
   const priorImageCrop = previousTurns.slice(-8).some(turn => turn.role === "user" && /\b(?:crop|trim|cut\s+out)\b/i.test(turn.content || ""));
@@ -6575,7 +6880,7 @@ async function send() {
   const imageGenerationDisabled = imageGenerationRequest && !wantsImageGeneration;
   if (wantsImageGeneration) { progressAction(box, "Preparing image generation", "", "Reading your request and polishing a detailed visual prompt."); showImageGenerationStage(box, "Reading your request…", "Correcting wording and preparing a detailed image prompt."); }
   try {
-    if (!engine && !wantsTranscript && !wantsVideoCaptions && !mathBenchmarkRequest && !vocalSeparationRequest && !imageGenerationDisabled && !capabilityQuestion && (!imageEditRequest || imageNeedsVision) && !openBlankCanvasRequest) {
+    if (!engine && !wantsTranscript && !wantsVideoCaptions && !mathBenchmarkRequest && !vocalSeparationRequest && !audioCleanupRequest && !imageGenerationDisabled && !capabilityQuestion && (!imageEditRequest || imageNeedsVision) && !openBlankCanvasRequest) {
       status("loading Qwen3.5 for this phone…");
       if (wantsImageGeneration) { progressAction(box, "Warming up the local prompt editor"); showImageGenerationStage(box, "Warming up the local AI…", "Getting the prompt editor ready."); }
       else spin(box.querySelector(".t"), "Loading Qwen3.5 from Cloudflare in small chunks…");
@@ -6602,6 +6907,12 @@ async function send() {
       const blank = newCanvas("text"); blank.name = "Empty canvas"; blank.complete = true; activate(blank.id);
       const answer = "Opened an empty canvas. You can start editing it.";
       plain(box.querySelector(".t"), answer); history.push({ role: "user", content: v }, { role: "assistant", content: answer });
+    } else if (videoClipRequested) {
+      const settings = parseVideoClipSettings(v); videoFile.clipCount = settings.count; videoFile.clipSeconds = settings.seconds;
+      progressAction(box, "Preparing the local video clip editor", videoFile.name, "The AI will choose transcript moments; review each suggestion and export clips in this browser.");
+      const t = box.querySelector(".t"); t.replaceChildren(document.createTextNode(`Set up ${settings.count} clip${settings.count === 1 ? "" : "s"} at ${settings.seconds} seconds each from “${videoFile.name}”. Find moments to get timestamp-based suggestions, adjust starts, then export each selected clip locally as WebM.`));
+      t.append(buildVideoClipEditor(videoFile, blob => URL.createObjectURL(blob)));
+      history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent });
     } else if (wantsVideoCaptions) {
       progressAction(box, "Creating timed video captions", videoFile.name, "Running local speech recognition with word-level timing, then preparing editable VTT and SRT files.");
       spin(box.querySelector(".t"), "Generating timed captions locally…");
@@ -6613,6 +6924,19 @@ async function send() {
       } catch (error) {
         const answer = "I couldn't create the timed captions: " + (error?.message || String(error));
         plain(box.querySelector(".t"), answer); history.push({ role: "user", content: v }, { role: "assistant", content: answer });
+      }
+    } else if (audioCleanupRequest) {
+      progressAction(box, "Cleaning attached audio locally", audioFile.name, "Applying browser-based filtering and leveling; this does not use an AI noise-removal model.");
+      try {
+        const trim = /\b(?:trim|cut)\b.{0,30}\bsilence\b/i.test(v);
+        const levelOnly = /\b(?:normalize|normalise)\b/i.test(v) && !/\b(?:noise|hiss|hum|static|denois|clean|filter)\b/i.test(v);
+        const result = await runAudioWork("audio cleanup", () => cleanAudioBlob(audioFile.blob, { gate: !levelOnly, highpass: !levelOnly, compress: !levelOnly, normalize: true, trim, thresholdDb: -48 }));
+        const outputName = audioFile.name.replace(/\.[^.]+$/i, "") + " - cleaned.wav";
+        const answer = `I made a cleaned copy of “${audioFile.name}”. It uses ${result.applied.join(", ")}. The original is unchanged. This lightweight local cleanup can reduce low-level noise and rumble, but it may not remove constant background noise as well as a dedicated denoising model.`;
+        plain(box.querySelector(".t"), answer); box.querySelector(".t").append(audioCleanupResultCard(result, outputName));
+        history.push({ role: "user", content: v }, { role: "assistant", content: answer });
+      } catch (error) {
+        const answer = "I couldn't clean the attached audio: " + (error?.message || String(error)); plain(box.querySelector(".t"), answer); history.push({ role: "user", content: v }, { role: "assistant", content: answer });
       }
     } else if (transcriptStatusQuestion) {
       const transcriptReady = !!audioFile.extractedText && audioFile.extractionMethod !== "not_transcribed" && !/^Audio file .*No transcript is available yet\./i.test(audioFile.extractedText);
@@ -6671,7 +6995,8 @@ async function send() {
       } else if(hasVideoSheets) v += "\n\nVideo contact sheets are attached, but the user selected none. Do not guess what the video shows. Ask the user to select one or more sheets in the contact-sheet panel first.";
       const hasAttachedVisual=prefs.useFiles!==false&&contextTempFiles().some(f=>f.img);
       const directVisualAnswer=hasAttachedVisual&&!/\b(?:run (?:this|python)|execute|calculate|compute|write code|program|edit this file|search the web)\b/i.test(v);
-      const it = directVisualAnswer?{intent:"CHAT",useFiles:true}:await route(v, modes);
+      const writingRequest=isWritingToolRequest(v)&&!extractWebsite(v)&&!explicitDocumentTask(v);
+      const it = writingRequest?{intent:"WRITING",useFiles:tempFiles.some(f=>f.selected!==false)}:directVisualAnswer?{intent:"CHAT",useFiles:true}:await route(v, modes);
     // A general "what is this/showing?" question with selected video frames
     // should be answered from the inspected frames, not sent to web search.
       if((visualNotes||hasVideoSheets)&&it?.intent==="SEARCH"&&!/^\s*\/(?:web|search)\b/i.test(v))it.intent="CHAT";
@@ -6685,11 +7010,12 @@ async function send() {
     else {
       if (window.CHATS && !editing && canvasTarget) window.CHATS.begin(v, tempFiles.slice(), canvasTarget.code);
       if (it && it.intent !== "CHAT") {
-        const phase = { PYTHON: "Checking the requested calculation", PYODIDE: "Reading the relevant attached file", CODE: "Creating or revising the requested file", SEARCH: "Looking up relevant information" }[it.intent] || "Preparing the requested response";
+        const phase = { PYTHON: "Checking the requested calculation", PYODIDE: "Reading the relevant attached file", CODE: "Creating or revising the requested file", SEARCH: "Looking up relevant information", WRITING: "Preparing the requested writing task" }[it.intent] || "Preparing the requested response";
         await addProgress(box, v, phase);
         spin(box.querySelector(".t"), ({ PYTHON: "Planning the calculation…", PYODIDE: "Reading the attached files…", CODE: "Planning the code…", SEARCH: "Searching the web…" })[it.intent] || "Working…");
       }
-      if (it?.intent === "PYTHON") await calcAgent(v, box, it.research ? it.query : "");
+      if (it?.intent === "WRITING") await writingToolReply(v, box, !!it.useFiles && prefs.useFiles !== false);
+      else if (it?.intent === "PYTHON") await calcAgent(v, box, it.research ? it.query : "");
       else if (it?.intent === "PYODIDE" && pyOn && prefs.useFiles !== false) await pyAgent(v, box, it.research ? it.query : "");
       else if (it?.intent === "PYODIDE" && prefs.useFiles === false) await chatReply(v, box, false, "File access is turned off in Workspace controls, so no attachment contents were read. The user can enable file access or ask a question that does not need the file.", false);
       else if (it?.intent === "CODE") {
@@ -6697,7 +7023,7 @@ async function send() {
         else await generate(v, canvasTarget, box, it.research ? it.query : "", !!it.useFiles, it.artifactContext || "", taskPlan);
       } else if (it?.intent === "SEARCH" && webOn) {
         const previous = [...history].reverse().find(m => m.role === "assistant")?.content || "";
-        await searchReply(v, box, it.query, it.check ? previous : "");
+        await searchReply(v, box, it.query, it.check ? previous : "", true, !!it.useFiles && prefs.useFiles !== false);
       } else await chatReply(v, box, false, "", !!it?.useFiles||!!visualNotes);
     }
     }
