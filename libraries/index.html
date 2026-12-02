@@ -4594,7 +4594,7 @@ const CALC = Object.assign(Object.create(PY), { w: null, seq: 0, ready: false, p
 const CALC_SYSTEM = "You are the browser Python calculator. Read the whole request and compute exactly what it asks. Plain arithmetic should use one short Python block, run once, and print the result. Python integers have arbitrary precision; number size alone is never a reason to refuse. Do not factor numbers, discuss primes, or add unrelated calculations unless asked. For broader math, identify the quantities, units, definitions, formula relationships, and ambiguity that could change the answer; ask one focused question only when needed. Choose ordinary Python, Fraction, Decimal, SymPy, or another supported package as the task requires. Preserve all input digits and decimal places, and never silently round or repair values. For multi-step work, name intermediate quantities and check meaningful relationships. Do not invent missing variables or expose private chain-of-thought. Return exactly one Python block when calculation is needed. After seeing the Python output, give a concise, complete answer based on it. If another calculation is genuinely needed, send one distinct block; never repeat or rerun completed code.";
 const CALC_VERIFICATION_RULES = "For every nontrivial math task, include an actual Python verification in the same runnable program and print a final line beginning exactly VERIFICATION: PASS or VERIFICATION: LIMITED. PASS is allowed only after an independent check executes: substitute every equation solution into the original equation, simplify both sides of an identity, check numerical solver residuals against a stated tolerance, verify matrix results by multiplication, check probability/statistics bounds and totals where applicable, or use another suitable independent relation. Do not merely reprint the answer or compare it with a hard-coded expected result. Raise an error when a check fails so the result can be corrected. If the task is a proof or no independent check is possible, print VERIFICATION: LIMITED with a short reason and never imply the proof is machine-verified. Print the requested answer clearly as well as the verification line.";
 const CALC_GRAPH_RULES = "When the user requests a graph, plot, or sketch, generate the requested graph locally in Python with matplotlib and save a uniquely named PNG under /mnt/data so it appears as a downloadable preview. Do not return only plotting code or send the user to another graphing site. Parse the requested function or data carefully; use SymPy to find and verify roots, intercepts, discriminant, and vertex for polynomial/quadratic functions when relevant. Label axes, units, and the title; choose useful ranges and mark important points. For phrases like 'sketch y=x^2-4', infer a clear plot and include roots and vertex. If the expression or range is genuinely missing and materially changes the graph, ask one focused question.";
-const CALC_MATH_OPERATION_RULES = "For exact algebra, equations, roots, discriminants, symbolic simplification, derivatives, integrals, and systems, use SymPy when suitable and retain exact forms. For a quadratic ax^2+bx+c, compute D=b^2-4ac, classify real roots by D, find all requested roots, and substitute them into the original equation. For numerical work, use NumPy/SciPy only when appropriate, state tolerances, and check residuals. Do not try to solve every problem with one generic formula; use the topic and domain requested by the user.";
+const CALC_MATH_OPERATION_RULES = "For exact algebra, equations, roots, discriminants, symbolic simplification, derivatives, integrals, and systems, use SymPy when suitable and retain exact forms. For a quadratic ax^2+bx+c, compute D=b^2-4ac, classify real roots by D, find all requested roots, and substitute them into the original equation. For equations containing radicals, do not begin with a generic solve(Eq(...), x) call. Let expr = lhs-rhs, use sympy.solvers.solvers.unrad(expr, x) to eliminate radicals, solve the resulting radical-free polynomial exactly (including all real roots), then filter every candidate against the original equation and real-domain constraints; unrad may introduce extraneous candidates. If unrad is unsupported, explain that limitation and try a distinct exact method, not the same solve call again. Use .subs(x, candidate) for substitution; Eq.lhs and Eq.rhs are properties, not functions. Never assume the solution list is nonempty or has only one answer. For numerical work, use NumPy/SciPy only when appropriate, state tolerances, and check residuals. Do not try to solve every problem with one generic formula; use the topic and domain requested by the user.";
 const CALC_IMAGE_RULES = "For math from an attached image, inspect the original pixels; OCR text is only a fallible hint. Preserve every visible symbol exactly, especially x versus the multiplication sign ×, minus signs, exponents, subscripts, fraction bars, roots, brackets, decimal points, inequalities, and diagram labels. Do not silently replace an unreadable symbol or solve a guessed transcription. Include a concise 'READ FROM IMAGE:' transcription in the printed result so the user can catch recognition errors. If a symbol that changes the answer remains unclear, ask the user to clarify before calculating.";
 const CALC_IMAGE_OCR_SYSTEM = "Transcribe the visible math from the attached image(s) for the user's requested problem. Read the original pixels carefully; any OCR hint is fallible. Preserve x versus multiplication ×, signs, exponents, subscripts, fraction layout, roots, parentheses, decimals, inequalities, and all diagram labels or givens. Do not solve, simplify, correct, or infer missing marks. Mark any uncertain symbol as [unclear]. Return only the transcription, clearly separating multiple questions and images.";
 const CALC_LOOKUP_SYSTEM = "You are deciding whether a math task needs an external reference lookup before calculation. Use the supplied math toolkit and source directory. Do not solve the problem, calculate values, or reveal private reasoning. Search when a specialized term, formula convention, syllabus-specific rule, domain definition, or unfamiliar method could change the answer. Do not search for plain arithmetic or a fully specified standard operation. Prefer a focused query to an official curriculum, primary documentation, open textbook, or NIST source. Return exactly two lines:\nLOOKUP: YES or NO\nQUERY: a short focused query, or none";
@@ -4704,7 +4704,8 @@ async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
   }
   let hist = historyFor(task), retried = false;
   const completed = new Map();
-  let lastOutput = "", lastError = "", lastFailedCode = "";
+  let lastOutput = "", lastError = "", lastFailedCode = "", timeoutCount = 0;
+  const radicalTask = mathMode.verify && /sqrt|radical|root|√/i.test(task);
   const extraMathRules = [mathMode.verify && CALC_VERIFICATION_RULES, mathMode.verify && CALC_MATH_OPERATION_RULES, mathMode.graph && CALC_GRAPH_RULES, mathMode.images?.length && CALC_IMAGE_RULES].filter(Boolean).join("\n\n");
   for (let step = 0; step < PY_STEPS && !stopFlag; step++) {
     status(step ? "reading the result…" : "preparing calculation…");
@@ -4716,7 +4717,9 @@ async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
     if (!code) {
       if (lastError && step < PY_STEPS - 1) {
         hist.push({ role: "assistant", content: res.out });
-        msg = "The previous Python attempt failed. Do not answer yet. Return a corrected Python code block that fixes this traceback, using only variables defined in the code or supplied by the task.\nFailed code:\n" + lastFailedCode + "\nTraceback:\n" + lastError;
+        msg = timeoutCount && radicalTask
+          ? "The prior generic SymPy solve timed out. Do not call solve() on the original radical equation again, and do not repeat that approach with cosmetic edits. Restart with a different exact algorithm: define expr=lhs-rhs, call sympy.solvers.solvers.unrad(expr, x), solve the returned radical-free polynomial for every candidate, and verify/filter all candidates by substitution into the original equation. Handle unrad's documented superset/covariates correctly; if it is unsupported or still too slow, print VERIFICATION: LIMITED and state the precise computational limit instead of retrying. Return one complete Python block with a real verification.\nPrevious code:\n" + lastFailedCode + "\nTimeout:\n" + lastError
+          : "The previous Python attempt failed. Do not answer yet. Return a corrected Python code block that fixes this traceback, using only variables defined in the code or supplied by the task.\nFailed code:\n" + lastFailedCode + "\nTraceback:\n" + lastError;
         continue;
       }
       if (step === 0 && !retried) {                       // the calculator was chosen: make sure the numbers really go through it
@@ -4755,7 +4758,7 @@ async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
     spin(t, "running the Python calculation");
     progressAction(box, "Running the calculation in Pyodide");
     let r = null, errMsg = "";
-    try { r = await CALC.run(code, 60000); } catch (e) { errMsg = e.message; }
+    try { r = await CALC.run(code, timeoutCount && radicalTask ? 90000 : 60000); } catch (e) { errMsg = e.message; }
     if (stopFlag) { pyRender(card, r, errMsg || "Stopped.", CALC); plain(t, "Stopped."); return; }
     pyRender(card, r, errMsg, CALC);
     const err = errMsg || (r && r.err) || "";
@@ -4775,7 +4778,16 @@ async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
       writeAnswer(t, "Result:\n" + readableCalcOutput(lastOutput.trim()) + (verified ? "" : "\n\nVerification was not completed; treat this result as unchecked."));
       history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); return;
     }
-    if (err) { lastError = err; lastFailedCode = code; }
+    if (err) {
+      lastError = err; lastFailedCode = code;
+      if (/timed?\s*out|timeout/i.test(err)) {
+        timeoutCount++;
+        if (radicalTask && timeoutCount >= 2) {
+          writeAnswer(t, "The exact radical-solving attempt timed out twice, including after switching to a different method. I can't verify all real solutions within the available Python runtime. The calculation attempts are shown above; no answer is being presented as proven.");
+          history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); return;
+        }
+      }
+    }
     msg = "Output:\n" + clip((r && r.out) || "(nothing was printed)") + (err ? "\nError:\n" + err.slice(-1500) : "") + "\n\n" +
       (err ? "Fix the code and send ONE new python block." : "Compare this output with the original request. If it fully answers it, reply in plain text using only the actual output. If another calculation is still needed, send ONE new python block.");
   }
