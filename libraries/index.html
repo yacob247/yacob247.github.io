@@ -6935,6 +6935,199 @@ function searchPolicy(v, modes = {}) {
   const factual = !blocked && !self && (FACT_Q.test(text) || SPECIFIC_DEFINITION_Q.test(text) || NAMED_DEFINITION_Q.test(text));
   return { blocked, self, asked, fresh, factual, allowed: !blocked && !self && (asked || fresh || factual || !!modes.search) };
 }
+const LANGUAGE_CODES = new Map(Object.entries({
+  english:"en", en:"en", arabic:"ar", ar:"ar", french:"fr", fr:"fr", spanish:"es", es:"es", german:"de", de:"de", urdu:"ur", ur:"ur", turkish:"tr", tr:"tr", russian:"ru", ru:"ru", hindi:"hi", hi:"hi", japanese:"ja", ja:"ja", korean:"ko", ko:"ko", chinese:"zh-CN", mandarin:"zh-CN", "simplified chinese":"zh-CN", "traditional chinese":"zh-TW", cantonese:"zh-TW", portuguese:"pt", pt:"pt", "brazilian portuguese":"pt-BR", italian:"it", it:"it", dutch:"nl", nl:"nl", indonesian:"id", id:"id", malay:"ms", ms:"ms", persian:"fa", farsi:"fa", hebrew:"he", bengali:"bn", swahili:"sw", somali:"so", tamil:"ta", telugu:"te", punjabi:"pa", greek:"el", polish:"pl", ukrainian:"uk", filipino:"tl", tagalog:"tl", danish:"da", finnish:"fi", norwegian:"no", swedish:"sv", czech:"cs", romanian:"ro", hungarian:"hu", serbian:"sr", croatian:"hr", bulgarian:"bg", amharic:"am", hausa:"ha", yoruba:"yo", zulu:"zu", thai:"th", vietnamese:"vi", nepali:"ne", burmese:"my", khmer:"km", lao:"lo", afrikaans:"af", albanian:"sq", armenian:"hy", azerbaijani:"az", basque:"eu", belarusian:"be", bosnian:"bs", catalan:"ca", estonian:"et", georgian:"ka", gujarati:"gu", icelandic:"is", irish:"ga", kazakh:"kk", kannada:"kn", lithuanian:"lt", macedonian:"mk", malayalam:"ml", maltese:"mt", marathi:"mr", mongolian:"mn", pashto:"ps", slovak:"sk", slovenian:"sl", uzbek:"uz", welsh:"cy", luxembourgish:"lb", "haitian creole":"ht", esperanto:"eo", frisian:"fy", galician:"gl", hawaiian:"haw", hmong:"hmn", igbo:"ig", javanese:"jv", kinyarwanda:"rw", kurdish:"ku", kyrgyz:"ky", latvian:"lv", malagasy:"mg", maori:"mi", odia:"or", samoan:"sm", "scots gaelic":"gd", sesotho:"st", shona:"sn", sindhi:"sd", sinhala:"si", sundanese:"su", tajik:"tg", tatar:"tt", turkmen:"tk", uyghur:"ug", xhosa:"xh", yiddish:"yi", cebuano:"ceb", ceb:"ceb", "haitian":"ht", haw:"haw", hmn:"hmn"
+}).map(([name, code]) => [name.toLowerCase(), code]));
+function languageCode(value) {
+  const label = String(value || "").trim().replace(/\s+language$/i, "").toLowerCase();
+  return LANGUAGE_CODES.get(label) || (/^[a-z]{2,3}(?:-[a-z]{2})?$/i.test(label) ? label : "");
+}
+function parseTranslationRequest(value) {
+  const text = String(value || "").trim();
+  if (!/\b(?:translate|translation|how\s+(?:(?:do|would)\s+(?:i|you)\s+say|to\s+say))\b/i.test(text)) return null;
+  const aliases = [...new Set([...LANGUAGE_CODES.keys(), ...LANGUAGE_CODES.values()])].sort((a, b) => b.length - a.length);
+  let target = "", source = "", prefix = "", directContent = "";
+  const targetFirst = /^\s*(?:please\s+)?translate\s+(?:this\s+)?(?:to|into)\s+([^:—]+)\s*[:—]\s*([\s\S]+)$/i.exec(text);
+  if (targetFirst && languageCode(targetFirst[1])) { target = languageCode(targetFirst[1]); directContent = targetFirst[2].trim(); }
+  if (!target) {
+    for (const alias of aliases) {
+      const separated = new RegExp("\\b(?:to|into|in)\\s+" + alias.replace(/\s+/g, "\\s+") + "\\s*[:—]\\s*([\\s\\S]+)$", "i").exec(text);
+      if (separated) { target = languageCode(alias); prefix = text.slice(0, separated.index).trim(); directContent = separated[1].trim(); break; }
+    }
+  }
+  if (!target) {
+    for (const alias of aliases) {
+      const re = new RegExp("\\b(?:to|into|in)\\s+" + alias.replace(/\s+/g, "\\s+") + "[?.!]*$", "i");
+      const match = re.exec(text);
+      if (match) { target = languageCode(alias); prefix = text.slice(0, match.index).trim(); break; }
+    }
+  }
+  if (!target) return null;
+  for (const alias of aliases) {
+    const re = new RegExp("\\bfrom\\s+" + alias.replace(/\s+/g, "\\s+") + "\\s*$", "i");
+    const match = re.exec(prefix);
+    if (match) { source = languageCode(alias); prefix = prefix.slice(0, match.index).trim(); break; }
+  }
+  let content = prefix
+    .replace(/^\s*(?:please\s+)?(?:can|could)\s+you\s+/i, "")
+    .replace(/^\s*(?:please\s+)?(?:translate|translation\s+of|how\s+(?:(?:do|would)\s+(?:i|you)\s+say|to\s+say)|what\s+does)\s*/i, "")
+    .replace(/\s+(?:mean|say)\s*$/i, "")
+    .replace(/^\s*(?:this|that|it|the following|the above|the attached (?:file|document|image|audio|transcript)|the (?:last|previous) (?:answer|reply|message))\s*$/i, "");
+  content = content.replace(/^(?:["'“‘])([\s\S]*)(?:["'”’])$/, "$1").trim();
+  return { source, target, text: directContent || content, requestedText: text };
+}
+function parseDictionaryRequest(value) {
+  const text = String(value || "").trim();
+  const locale = /\s+in\s+([a-z-]+)\s*[?.!]*$/i.exec(text);
+  const language = locale ? languageCode(locale[1]) : "en";
+  const queryText = locale && language ? text.slice(0, locale.index).trim() : text;
+  let match = /^(?:please\s+)?(?:define|definition\s+of|meaning\s+of)\s+(.+?)[?.!]*$/i.exec(queryText);
+  if (!match) match = /^(?:please\s+)?what\s+does\s+(.+?)\s+mean[?.!]*$/i.exec(queryText);
+  if (!match || /[+*/=\d]/.test(match[1])) return null;
+  const term = match[1].trim().replace(/\s+mean$/i, "").replace(/^["'“‘]|["'”’]$/g, "");
+  if (!term || term.split(/\s+/).length > 3) return null;
+  return { term, language: language || "en" };
+}
+async function wikipediaTermLookup(term, language = "en") {
+  const wikiLanguage = String(language || "en").split("-")[0].toLowerCase();
+  const base = "https://" + wikiLanguage + ".wikipedia.org/w/api.php";
+  try {
+    const search = new URLSearchParams({ action:"query", list:"search", srsearch:term, srlimit:"1", format:"json", origin:"*" });
+    const result = await getJson(base + "?" + search);
+    const title = result.query?.search?.[0]?.title;
+    if (!title) return null;
+    const params = new URLSearchParams({ action:"query", prop:"extracts|info", exintro:"1", explaintext:"1", inprop:"url", titles:title, format:"json", origin:"*" });
+    const pageData = await getJson(base + "?" + params);
+    const page = Object.values(pageData.query?.pages || {})[0];
+    if (!page || page.missing !== undefined || !page.extract) return null;
+    return { title:page.title, url:page.fullurl || "https://" + wikiLanguage + ".wikipedia.org/wiki/" + encodeURIComponent(page.title.replace(/ /g,"_")), extract:String(page.extract).slice(0,5000) };
+  } catch (_) { return null; }
+}
+async function detectTextLanguage(text) {
+  const allowed = [...new Set(LANGUAGE_CODES.values())];
+  try {
+    const result = await engine.chat.completions.create({ messages: [
+      { role: "system", content: "Identify the main language of the supplied text. Return only its ISO 639-1 code, optionally with a region when needed. If the text is too short or ambiguous, return unknown. Do not translate or explain." },
+      { role: "user", content: String(text || "").slice(0, 1200) }
+    ], temperature: 0, max_tokens: 16, think: false });
+    const answer = String(result.choices?.[0]?.message?.content || "").trim().toLowerCase();
+    const exactCode = /^\s*(?:language\s*:\s*)?([a-z]{2,3}(?:-[a-z]{2})?)\s*[.!]?\s*$/.exec(answer)?.[1] || "";
+    const code = languageCode(exactCode);
+    if (code && allowed.includes(code)) return code;
+    const names = [...LANGUAGE_CODES.keys()].filter(name => name.length > 2 && !/^[a-z]{2}(?:-[a-z]{2})?$/i.test(name)).sort((a, b) => b.length - a.length);
+    const detectedName = names.find(name => new RegExp("\\b" + name.replace(/\s+/g, "\\s+") + "\\b", "i").test(answer));
+    if (detectedName) return languageCode(detectedName);
+  } catch (_) {}
+  return "";
+}
+function splitTranslationText(text, maxBytes = 430) {
+  const encoder = new TextEncoder(), chunks = [];
+  let current = "";
+  const tokens = String(text || "").match(/\s+|[^\s]+/gu) || [];
+  for (const token of tokens) {
+    if (encoder.encode(token).length > maxBytes) {
+      if (current) { chunks.push(current); current = ""; }
+      let piece = "";
+      for (const char of token) {
+        if (encoder.encode(piece + char).length > maxBytes && piece) { chunks.push(piece); piece = ""; }
+        piece += char;
+      }
+      if (piece) chunks.push(piece);
+    } else if (encoder.encode(current + token).length > maxBytes && current) {
+      chunks.push(current); current = token;
+    } else current += token;
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+async function translationToolReply(request, box, canReadFiles = true) {
+  const t = box.querySelector(".t");
+  let sourceText = request.text || "";
+  if (!sourceText && tempFiles.length && !canReadFiles) {
+    writeAnswer(t, "File access is turned off in Workspace controls, so I couldn't read the attachment for translation."); return;
+  }
+  if (!sourceText && canReadFiles && tempFiles.length) {
+    sourceText = attachBlock(queryTokens(request.requestedText), 12000, false).trim();
+    if (!sourceText) { writeAnswer(t, "I couldn't extract readable text from that attachment. Paste the text here or upload a text-readable document."); return; }
+  }
+  if (!sourceText) {
+    const refersToAssistant = /\b(?:your|the last|previous)\s+(?:answer|reply|message)\b/i.test(request.requestedText);
+    const previous = [...history].reverse().find(message => message.role === (refersToAssistant ? "assistant" : "user") && String(message.content || "").trim() && !parseTranslationRequest(message.content));
+    sourceText = String(previous?.content || "").trim();
+  }
+  if (!sourceText || /^(?:this|that|it|the attached (?:file|document|image|audio))$/i.test(sourceText)) {
+    writeAnswer(t, "Send the text you want translated, or attach the document and say which language you want."); return;
+  }
+  const source = request.source || await detectTextLanguage(sourceText);
+  if (!source) {
+    writeAnswer(t, "I couldn't identify the source language confidently. Tell me the language (for example, ‘from Arabic to English’) and I’ll translate it."); return;
+  }
+  if (source === request.target) {
+    writeAnswer(t, sourceText); history.push({ role: "user", content: request.requestedText }, { role: "assistant", content: sourceText }); return;
+  }
+  const chunks = splitTranslationText(sourceText), translated = [];
+  const sourceName = [...LANGUAGE_CODES].find(([, code]) => code === source)?.[0] || source;
+  const targetName = [...LANGUAGE_CODES].find(([, code]) => code === request.target)?.[0] || request.target;
+  progressAction(box, "Translating from " + sourceName + " to " + targetName, "MyMemory Translation API", "The text is sent to the translation service; longer passages are translated in short consecutive sections.");
+  for (let i = 0; i < chunks.length && !stopFlag; i++) {
+    spin(t, chunks.length > 1 ? "Translating part " + (i + 1) + " of " + chunks.length + "…" : "Translating…");
+    const params = new URLSearchParams({ q: chunks[i], langpair: source + "|" + request.target, mt: "1" });
+    const response = await fetch("https://api.mymemory.translated.net/get?" + params, { signal: AbortSignal.timeout(15000) });
+    const data = await response.json();
+    if (!response.ok || Number(data.responseStatus) !== 200 || !data.responseData?.translatedText)
+      throw new Error(String(data.responseDetails || "The translation service could not translate this language pair. A daily service limit may also have been reached."));
+    translated.push(String(data.responseData.translatedText));
+  }
+  if (stopFlag) { writeAnswer(t, "Translation stopped."); return; }
+  const output = translated.join("");
+  writeAnswer(t, output || "The translation service returned no translated text.");
+  const sources = document.createElement("div"); sources.className = "srcs";
+  const label = document.createElement("span"); label.textContent = "Translation service: ";
+  const link = document.createElement("a"); link.href = "https://mymemory.translated.net/doc/spec.php"; link.target = "_blank"; link.rel = "noopener"; link.textContent = "MyMemory";
+  sources.append(label, link); box.insertBefore(sources, box.querySelector(".card"));
+  history.push({ role: "user", content: request.requestedText }, { role: "assistant", content: output });
+}
+async function dictionaryToolReply(request, box) {
+  const t = box.querySelector(".t"), url = "https://api.dictionaryapi.dev/api/v2/entries/" + encodeURIComponent(request.language) + "/" + encodeURIComponent(request.term);
+  progressAction(box, "Looking up the word", "Free Dictionary API", "Retrieving available definitions, pronunciation, and usage examples.");
+  spin(t, "Looking up “" + request.term + "”…");
+  let response, data;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(12000) });
+    data = await response.json();
+  } catch (_) { response = { ok: false }; data = []; }
+  if (!response.ok || !Array.isArray(data) || !data.length) {
+    spin(t, "Checking Wikipedia…");
+    const page = await wikipediaTermLookup(request.term, request.language);
+    if (!page) {
+      const answer = "I couldn't find a dictionary entry or a matching Wikipedia article for “" + request.term + "” in " + request.language + ".";
+      writeAnswer(t, answer); history.push({ role: "user", content: request.term }, { role: "assistant", content: answer }); return;
+    }
+    const answer = "**" + page.title + "**\n\n" + page.extract;
+    writeAnswer(t, answer);
+    const sources = document.createElement("div"); sources.className = "srcs";
+    const label = document.createElement("span"); label.textContent = "Wikipedia: ";
+    const link = document.createElement("a"); link.href = page.url; link.target = "_blank"; link.rel = "noopener"; link.textContent = page.title;
+    sources.append(label, link); box.insertBefore(sources, box.querySelector(".card"));
+    history.push({ role: "user", content: request.term }, { role: "assistant", content: answer }); return;
+  }
+  const lines = [];
+  for (const entry of data.slice(0, 2)) {
+    lines.push("**" + (entry.word || request.term) + "**" + (entry.phonetic ? " · " + entry.phonetic : ""));
+    for (const meaning of (entry.meanings || []).slice(0, 5)) {
+      lines.push("\n*" + (meaning.partOfSpeech || "Meaning") + "*");
+      for (const definition of (meaning.definitions || []).slice(0, 3)) {
+        lines.push("• " + definition.definition + (definition.example ? "\n  Example: “" + definition.example + "”" : ""));
+      }
+    }
+  }
+  const answer = lines.join("\n"); writeAnswer(t, answer);
+  const sources = document.createElement("div"); sources.className = "srcs";
+  const label = document.createElement("span"); label.textContent = "Dictionary: ";
+  const link = document.createElement("a"); link.href = url; link.target = "_blank"; link.rel = "noopener"; link.textContent = "Free Dictionary API";
+  sources.append(label, link); box.insertBefore(sources, box.querySelector(".card"));
+  history.push({ role: "user", content: request.term }, { role: "assistant", content: answer });
+}
 // Subject for a lookup: the user's wording minus filler; "search him up" borrows the subject from the last real question.
 function resolveSearchQuery(v) {
   const clean = x => cleanQuery(webQuery(String(x || "").replace(/\banswer\s+["'“]?yes["'”]?\s+or\s+["'“]?no["'”]?(?:\s+only)?/ig, " ")));
@@ -6988,6 +7181,10 @@ function lookupHint() {
 }
 async function route(v, modes = {}) {
   globalThis.turnSearch = searchPolicy(v, modes);
+  const translation = parseTranslationRequest(v);
+  if (translation) return { intent: "TRANSLATE", translation, research: false, useFiles: tempFiles.length > 0 };
+  const dictionary = parseDictionaryRequest(v);
+  if (dictionary) return { intent: "DICTIONARY", dictionary, research: false, useFiles: false };
   if (/^\/web\b/i.test(v)) return { intent: "SEARCH", query: normalizeSearchQuery(webQuery(v), v), research: true, check: false, useFiles: tempFiles.length > 0 };
   if (/^\/py\b/i.test(v)) return { intent: "PYODIDE", query: "", research: false, useFiles: tempFiles.length > 0 };
   if (/^\/calc\b/i.test(v)) return { intent: "PYTHON", query: "", research: false, useFiles: tempFiles.length > 0 };
@@ -7213,7 +7410,8 @@ async function send() {
       const hasAttachedVisual=prefs.useFiles!==false&&contextTempFiles().some(f=>f.img);
       const directVisualAnswer=hasAttachedVisual&&!/\b(?:run (?:this|python)|execute|calculate|compute|write code|program|edit this file|search the web)\b/i.test(v);
       const writingRequest=isWritingToolRequest(v)&&!extractWebsite(v)&&!explicitDocumentTask(v);
-      const it = writingRequest?{intent:"WRITING",useFiles:tempFiles.some(f=>f.selected!==false)}:directVisualAnswer?{intent:"CHAT",useFiles:true}:await route(v, modes);
+      const translationRequest = parseTranslationRequest(v), dictionaryRequest = parseDictionaryRequest(v);
+      const it = translationRequest?{intent:"TRANSLATE",translation:translationRequest,useFiles:tempFiles.some(f=>f.selected!==false)}:dictionaryRequest?{intent:"DICTIONARY",dictionary:dictionaryRequest}:writingRequest?{intent:"WRITING",useFiles:tempFiles.some(f=>f.selected!==false)}:directVisualAnswer?{intent:"CHAT",useFiles:true}:await route(v, modes);
     // A general "what is this/showing?" question with selected video frames
     // should be answered from the inspected frames, not sent to web search.
       if((visualNotes||hasVideoSheets)&&it?.intent==="SEARCH"&&!/^\s*\/(?:web|search)\b/i.test(v))it.intent="CHAT";
@@ -7227,11 +7425,13 @@ async function send() {
     else {
       if (window.CHATS && !editing && canvasTarget) window.CHATS.begin(v, tempFiles.slice(), canvasTarget.code);
       if (it && it.intent !== "CHAT") {
-        const phase = { PYTHON: "Checking the requested calculation", PYODIDE: "Reading the relevant attached file", CODE: "Creating or revising the requested file", SEARCH: "Looking up relevant information", WRITING: "Preparing the requested writing task" }[it.intent] || "Preparing the requested response";
+        const phase = { TRANSLATE: "Translating the requested text", DICTIONARY: "Looking up the requested word", PYTHON: "Checking the requested calculation", PYODIDE: "Reading the relevant attached file", CODE: "Creating or revising the requested file", SEARCH: "Looking up relevant information", WRITING: "Preparing the requested writing task" }[it.intent] || "Preparing the requested response";
         await addProgress(box, v, phase);
-        spin(box.querySelector(".t"), ({ PYTHON: "Planning the calculation…", PYODIDE: "Reading the attached files…", CODE: "Planning the code…", SEARCH: "Searching the web…" })[it.intent] || "Working…");
+        spin(box.querySelector(".t"), ({ TRANSLATE: "Translating…", DICTIONARY: "Looking up the word…", PYTHON: "Planning the calculation…", PYODIDE: "Reading the attached files…", CODE: "Planning the code…", SEARCH: "Searching the web…" })[it.intent] || "Working…");
       }
-      if (it?.intent === "WRITING") await writingToolReply(v, box, !!it.useFiles && prefs.useFiles !== false);
+      if (it?.intent === "TRANSLATE") await translationToolReply(it.translation, box, !!it.useFiles && prefs.useFiles !== false);
+      else if (it?.intent === "DICTIONARY") await dictionaryToolReply(it.dictionary, box);
+      else if (it?.intent === "WRITING") await writingToolReply(v, box, !!it.useFiles && prefs.useFiles !== false);
       else if (it?.intent === "PYTHON") await calcAgent(v, box, it.research ? it.query : "");
       else if (it?.intent === "PYODIDE" && pyOn && prefs.useFiles !== false) await pyAgent(v, box, it.research ? it.query : "");
       else if (it?.intent === "PYODIDE" && prefs.useFiles === false) await chatReply(v, box, false, "File access is turned off in Workspace controls, so no attachment contents were read. The user can enable file access or ask a question that does not need the file.", false);
