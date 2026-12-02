@@ -4593,7 +4593,7 @@ const CALC_PRELUDE = "import math, statistics\nfrom fractions import Fraction\nf
 const CALC = Object.assign(Object.create(PY), { w: null, seq: 0, ready: false, pending: new Map(), uploads: new Map(), sent: new Set(), known: new Map(), prelude: CALC_PRELUDE });
 const CALC_SYSTEM = "You are the browser Python calculator. Read the whole request and compute exactly what it asks. Plain arithmetic should use one short Python block, run once, and print the result. Python integers have arbitrary precision; number size alone is never a reason to refuse. Do not factor numbers, discuss primes, or add unrelated calculations unless asked. For broader math, identify the quantities, units, definitions, formula relationships, and ambiguity that could change the answer; ask one focused question only when needed. Choose ordinary Python, Fraction, Decimal, SymPy, or another supported package as the task requires. Preserve all input digits and decimal places, and never silently round or repair values. For multi-step work, name intermediate quantities and check meaningful relationships. Do not invent missing variables or expose private chain-of-thought. Return exactly one Python block when calculation is needed. After seeing the Python output, give a concise, complete answer based on it. If another calculation is genuinely needed, send one distinct block; never repeat or rerun completed code.";
 const CALC_VERIFICATION_RULES = "For every nontrivial math task, include an actual Python verification in the same runnable program and print a final line beginning exactly VERIFICATION: PASS or VERIFICATION: LIMITED. PASS is allowed only after an independent check executes: substitute every equation solution into the original equation, simplify both sides of an identity, check numerical solver residuals against a stated tolerance, verify matrix results by multiplication, check probability/statistics bounds and totals where applicable, or use another suitable independent relation. Do not merely reprint the answer or compare it with a hard-coded expected result. Raise an error when a check fails so the result can be corrected. If the task is a proof or no independent check is possible, print VERIFICATION: LIMITED with a short reason and never imply the proof is machine-verified. Print the requested answer clearly as well as the verification line.";
-const CALC_GRAPH_RULES = "When the user requests a graph, plot, or sketch, generate the requested graph locally in Python with matplotlib and save a uniquely named PNG under /mnt/data so it appears as a downloadable preview. Do not return only plotting code or send the user to another graphing site. Parse the requested function or data carefully; use SymPy to find and verify roots, intercepts, discriminant, and vertex for polynomial/quadratic functions when relevant. Label axes, units, and the title; choose useful ranges and mark important points. For phrases like 'sketch y=x^2-4', infer a clear plot and include roots and vertex. If the expression or range is genuinely missing and materially changes the graph, ask one focused question.";
+const CALC_GRAPH_RULES = "When the user requests a graph, interpret the whole request and extract the function, relation, and any requested viewing range. Generate the graph locally in Python and save it under /mnt/data for inline preview. Prefer direct plotting over a symbolic solve: functions have infinitely many points, so show a useful window and explain what that window displays. Support explicit functions and, when possible, implicit relations, common functions, powers, roots, trig, exponentials, and logarithms. Use SymPy/NumPy to evaluate safely, handle discontinuities and out-of-domain values, and label axes, units, title, and plotted relation. Print compact plot facts (input as read, x/y window, intercepts or visible turning points only when actually computed) for the final explanation. After Python runs, answer naturally: describe the curve and what it means, state the viewing window, and mention notable features supported by the computed facts. Never claim the graph is a complete solution to an infinite relation or invent uncomputed features. Ask only if the equation or requested scope is genuinely unclear.";
 const CALC_MATH_OPERATION_RULES = "For exact algebra, equations, roots, discriminants, symbolic simplification, derivatives, integrals, and systems, use SymPy when suitable and retain exact forms. For a quadratic ax^2+bx+c, compute D=b^2-4ac, classify real roots by D, find all requested roots, and substitute them into the original equation. For equations containing radicals, do not begin with a generic solve(Eq(...), x) call. Let expr = lhs-rhs, use sympy.solvers.solvers.unrad(expr, x) to eliminate radicals, solve the resulting radical-free polynomial exactly (including all real roots), then filter every candidate against the original equation and real-domain constraints; unrad may introduce extraneous candidates. If unrad is unsupported, explain that limitation and try a distinct exact method, not the same solve call again. Use .subs(x, candidate) for substitution; Eq.lhs and Eq.rhs are properties, not functions. Never assume the solution list is nonempty or has only one answer. For numerical work, use NumPy/SciPy only when appropriate, state tolerances, and check residuals. Do not try to solve every problem with one generic formula; use the topic and domain requested by the user.";
 const CALC_IMAGE_RULES = "For math from an attached image, inspect the original pixels; OCR text is only a fallible hint. Preserve every visible symbol exactly, especially x versus the multiplication sign ×, minus signs, exponents, subscripts, fraction bars, roots, brackets, decimal points, inequalities, and diagram labels. Do not silently replace an unreadable symbol or solve a guessed transcription. Include a concise 'READ FROM IMAGE:' transcription in the printed result so the user can catch recognition errors. If a symbol that changes the answer remains unclear, ask the user to clarify before calculating.";
 const CALC_IMAGE_OCR_SYSTEM = "Transcribe the visible math from the attached image(s) for the user's requested problem. Read the original pixels carefully; any OCR hint is fallible. Preserve x versus multiplication ×, signs, exponents, subscripts, fraction layout, roots, parentheses, decimals, inequalities, and all diagram labels or givens. Do not solve, simplify, correct, or infer missing marks. Mark any uncertain symbol as [unclear]. Return only the transcription, clearly separating multiple questions and images.";
@@ -4628,6 +4628,83 @@ function readableCalcOutput(output) {
     const digits = value.replace(/,/g, "");
     return /^-?\d{7,}$/.test(digits) ? prefix + BigInt(digits).toLocaleString("en-US") : match;
   });
+}
+function graphCodeForTask(task) {
+  let text = String(task || "").replace(/[²³]/g, c => c === "²" ? "^2" : "^3").replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/π/g, "pi").replace(/√\s*\(/g, "sqrt(");
+  const eq = /\b(?:y|f\s*\(\s*x\s*\))\s*=\s*([^\n;,]+)/i.exec(text);
+  let relation = "", mode = "explicit";
+  if (eq) relation = eq[1];
+  else {
+    const implicit = /([0-9xyπ()+\-*/^().\s]+=[0-9xyπ()+\-*/^().\s]+)/i.exec(text);
+    if (implicit) { relation = implicit[1]; mode = "implicit"; }
+    else {
+      const bare = /\b(?:graph|plot|sketch|draw|generate)\b\s+(?:the\s+)?(?:graph\s+of\s+|plot\s+of\s+|function\s+)?([^\n;,]+)/i.exec(text);
+      if (bare) relation = bare[1];
+    }
+  }
+  relation = relation.split(/\b(?:generate|graph|plot|sketch|draw|please|for\s+me)\b/i)[0].trim().replace(/^[:=\s]+|[?.!\s]+$/g, "");
+  if (!relation || !/^[\w\dπ+\-*/^().,\s=]+$/i.test(relation) || /__|[;{}\[\]`'"\\]/.test(relation)) return "";
+  const names = relation.match(/[A-Za-z_]+/g) || [];
+  const allowed = new Set(["x", "y", "pi", "e", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "exp", "log", "ln", "sqrt", "abs"]);
+  if (names.some(name => !allowed.has(name.toLowerCase()))) return "";
+  const payload = JSON.stringify(relation);
+  return `import numpy as np
+import matplotlib.pyplot as plt
+import sympy as sp
+from sympy.parsing.sympy_parser import parse_expr, standard_transformations, implicit_multiplication_application, convert_xor
+
+source = ${payload}
+x, y = sp.symbols('x y', real=True)
+allowed = {'x': x, 'y': y, 'pi': sp.pi, 'e': sp.E, 'sin': sp.sin, 'cos': sp.cos, 'tan': sp.tan, 'asin': sp.asin, 'acos': sp.acos, 'atan': sp.atan, 'sinh': sp.sinh, 'cosh': sp.cosh, 'tanh': sp.tanh, 'exp': sp.exp, 'log': sp.log, 'ln': sp.log, 'sqrt': sp.sqrt, 'abs': sp.Abs}
+transforms = standard_transformations + (implicit_multiplication_application, convert_xor)
+if '=' in source:
+    left, right = source.split('=', 1)
+else:
+    left, right = 'y', source
+lhs = parse_expr(left, local_dict=allowed, transformations=transforms, evaluate=True)
+rhs = parse_expr(right, local_dict=allowed, transformations=transforms, evaluate=True)
+if '=' in source and (lhs.has(y) or rhs.has(y)) and lhs != y:
+    mode = 'implicit'
+    relation = sp.simplify(lhs - rhs)
+    xx = np.linspace(-10, 10, 501); yy = np.linspace(-10, 10, 501)
+    X, Y = np.meshgrid(xx, yy)
+    fn = sp.lambdify((x, y), relation, modules=['numpy'])
+    Z = np.asarray(fn(X, Y), dtype=float)
+    if Z.ndim == 0: Z = np.full_like(X, float(Z))
+    Z = np.where(np.isfinite(Z) & (np.abs(Z) < 1e8), Z, np.nan)
+    fig, ax = plt.subplots(figsize=(8, 5), dpi=150)
+    ax.contour(X, Y, Z, levels=[0], colors=['#4f8cff'], linewidths=2.5)
+    ax.set(xlim=(-10, 10), ylim=(-10, 10), xlabel='x', ylabel='y', title=str(sp.Eq(lhs, rhs)))
+    print('PLOT_FACTS: Implicit relation ' + str(sp.Eq(lhs, rhs)) + '; displayed x and y from -10 to 10; the curve is where both sides are equal.')
+else:
+    mode = 'explicit'
+    expr = sp.simplify(rhs if lhs == y or not lhs.has(y) else lhs)
+    variable = x if expr.has(x) else y
+    fn = sp.lambdify(variable, expr, modules=['numpy'])
+    values = np.linspace(-10, 10, 1601)
+    with np.errstate(all='ignore'):
+        plotted = np.asarray(fn(values), dtype=float)
+    if plotted.ndim == 0: plotted = np.full_like(values, float(plotted))
+    plotted = np.broadcast_to(plotted, values.shape).copy()
+    plotted[~np.isfinite(plotted) | (np.abs(plotted) > 1e5)] = np.nan
+    finite = np.isfinite(plotted)
+    fig, ax = plt.subplots(figsize=(8, 5), dpi=150)
+    ax.plot(values, plotted, color='#4f8cff', linewidth=2.5, label=str(sp.Eq(y, expr)))
+    ax.axhline(0, color='#777', linewidth=0.9); ax.axvline(0, color='#777', linewidth=0.9)
+    ax.grid(True, alpha=0.24); ax.set_xlabel(str(variable)); ax.set_ylabel('y'); ax.set_title('Graph of ' + str(sp.Eq(y, expr))); ax.legend(loc='best')
+    intercept = 'not visible in this window'
+    crossings = np.where(np.diff(np.signbit(plotted[finite])))[0] if finite.any() else []
+    if len(crossings): intercept = ', '.join(f'{values[np.where(finite)[0][i]]:.4g}' for i in crossings[:8])
+    y0 = 'undefined'
+    if variable == x:
+        try:
+            y0v = complex(sp.N(expr.subs(x, 0)))
+            if abs(y0v.imag) < 1e-10: y0 = f'{y0v.real:.6g}'
+        except Exception: pass
+    yrange = f'{np.nanmin(plotted):.5g} to {np.nanmax(plotted):.5g}' if finite.any() else 'no real-valued points visible'
+    print(f'PLOT_FACTS: Function {sp.Eq(y, expr)}; x from -10 to 10; visible y values {yrange}; approximate x-intercepts {intercept}; y-intercept {y0}.')
+fig.tight_layout(); fig.savefig('/mnt/data/function-graph.png', facecolor='white'); plt.close(fig)
+print('GRAPH_FILE: function-graph.png')`;
 }
 function explicitArithmetic(v) {
   // Recognize a complete numeric expression in a calculation request. This is
@@ -4665,6 +4742,26 @@ async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
     pyRender(card, r, err, CALC);
     if (err || r?.err) writeAnswer(t, "Python error: " + (err || r.err));
     else writeAnswer(t, "Result: " + readableCalcOutput((r?.out || "").trim()));
+    history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent });
+    return;
+  }
+  const directGraphCode = mathMode.graph && graphCodeForTask(task);
+  if (directGraphCode) {
+    spin(t, "generating the graph in Python");
+    progressAction(box, "Generating the requested graph in Python", "", "Plotting the stated function directly and attaching the graph preview.");
+    const card = pyCard(host, 1, directGraphCode, "Calculator");
+    status("generating graph…");
+    let r = null, err = "";
+    try { r = await CALC.run(directGraphCode, 120000); } catch (e) { err = e.message; }
+    if (stopFlag) { pyRender(card, r, err || "Stopped.", CALC); plain(t, "Stopped."); return; }
+    pyRender(card, r, err, CALC);
+    if (err || r?.err) writeAnswer(t, "I couldn't generate the graph in Python: " + (err || r.err));
+    else {
+      const facts = (r?.out || "").trim();
+      spin(t, "explaining the plotted function");
+      const explanation = await stream("The user asked: " + originalTask + "\n\nThe graph has been generated and is displayed above. These are the calculated plotting facts from Python:\n" + facts + "\n\nExplain in a natural, concise math-tutor voice what this graph represents and how to read it. Use only the supplied facts plus elementary interpretation directly supported by the equation. Mention that the displayed range is a viewing window, and do not describe this as solving for a finite list of points. Do not include code or claim features that are not in the facts.", () => {}, { system: "You are a clear, friendly math tutor. Answer the user's request directly in ordinary language, as a helpful chat assistant. No private reasoning or tool narration.", history: [], noImg: true, maxTok: 300, temperature: 0.2 });
+      writeAnswer(t, explanation.out.trim() || ("Here is the graph. " + facts));
+    }
     history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent });
     return;
   }
