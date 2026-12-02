@@ -239,11 +239,17 @@
       if (!seeds.length) return { ok: false, message: "The background color was not consistently connected at the edges. Nothing was changed." };
       await removeConnectedColor(target, detected.color, seeds, tolerance); removed = true;
     }
-    if (options.crop) cropped = !!cropCanvasToAlpha(target);
+    let targetCropped = false;
+    if (options.cropBox) {
+      const b = options.cropBox, x = Math.round(clamp(Number(b.x), 0, 1000) * target.width / 1000), y = Math.round(clamp(Number(b.y), 0, 1000) * target.height / 1000), right = Math.round(clamp(Number(b.x) + Number(b.width), 0, 1000) * target.width / 1000), bottom = Math.round(clamp(Number(b.y) + Number(b.height), 0, 1000) * target.height / 1000), w = right - x, h = bottom - y;
+      if (![b.x, b.y, b.width, b.height].every(value => Number.isFinite(Number(value))) || w < 2 || h < 2) return { ok: false, message: "The requested subject could not be located precisely enough to crop." };
+      const cut = document.createElement("canvas"); cut.width = w; cut.height = h; cut.getContext("2d").drawImage(target, x, y, w, h, 0, 0, w, h);
+      target.width = w; target.height = h; target.getContext("2d").drawImage(cut, 0, 0); cropped = true; targetCropped = true;
+    } else if (options.crop) cropped = !!cropCanvasToAlpha(target);
     if (!removed && !cropped) return { ok: false, message: options.crop ? "There are no transparent outer edges to crop. Specify which part of the image you want cropped." : "No automatic image edit was requested." };
     const blob = await new Promise(resolve => target.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("The edited image could not be exported.");
-    return { ok: true, blob, name: String(name || "image.png").replace(/\.[^.]+$/, "") + "-edited.png", removed, cropped };
+    return { ok: true, blob, name: String(name || "image.png").replace(/\.[^.]+$/, "") + "-edited.png", removed, cropped, targetCropped };
   }
 
   canvas.addEventListener("pointerdown", event => {

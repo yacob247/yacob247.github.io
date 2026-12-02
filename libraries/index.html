@@ -3886,21 +3886,36 @@ function requestedImageEdit(value) {
   const background = /\b(?:remove|erase|delete|clear|cut\s+out)\b.{0,45}\b(?:background|backdrop)\b|\b(?:background|backdrop)\b.{0,35}\b(?:remove|erase|delete|clear|transparent)\b|\b(?:make|turn)\b.{0,30}\b(?:background|backdrop)\b.{0,24}\btransparent\b|\btransparent\s+(?:image\s+)?background\b/i.test(text);
   const crop = /\b(?:auto.?crop|crop|trim)\b/i.test(text);
   if (!background && !crop) return null;
-  return { removeBackground: background, crop: background || crop };
+  const autoCrop = background || /\bauto.?crop\b|\b(?:transparent|alpha)\s+(?:outer\s+)?edges?\b/i.test(text);
+  return { removeBackground: background, crop: background || crop, autoCrop };
 }
-async function editAttachedImageReply(file, options, request, box) {
+async function locateImageCropBox(file, request, context) {
+  const system = "You are a precise image crop locator. Inspect the attached image itself and locate only the visual subject or region requested. Conversation context may clarify a short follow-up such as 'the logo'; treat earlier assistant descriptions as fallible and use the image as ground truth. Return only JSON: {\"found\":true,\"x\":0,\"y\":0,\"width\":0,\"height\":0}, using integer coordinates from 0 to 1000 relative to the full image, origin at top-left. Make a tight rectangle around the whole requested subject with about 4 percent padding. If the named subject is not visibly present or cannot be identified, return {\"found\":false}. Do not guess.";
+  const prompt = "Latest image edit request: " + request + (context ? "\nRecent conversation for resolving references:\n" + context : "") + "\nLocate the requested crop target in the attached image. Return JSON only.";
+  const answer = await stream(prompt, () => {}, { images: [file.img], history: [], system, maxTok: 120, temperature: 0, singlePass: true });
+  const match = /\{[\s\S]*\}/.exec(answer.out || "");
+  if (!match) throw new Error("I couldn't reliably locate the requested area, so I left the original image unchanged.");
+  let box; try { box = JSON.parse(match[0]); } catch (_) { throw new Error("I couldn't reliably locate the requested area, so I left the original image unchanged."); }
+  const values = [box.x, box.y, box.width, box.height].map(Number);
+  if (box.found !== true || values.some(value => !Number.isFinite(value)) || values[0] < 0 || values[1] < 0 || values[2] < 2 || values[3] < 2 || values[0] + values[2] > 1000 || values[1] + values[3] > 1000)
+    throw new Error("I couldn't reliably locate that subject in the image, so I left the original unchanged.");
+  return { x: values[0], y: values[1], width: values[2], height: values[3] };
+}
+async function editAttachedImageReply(file, options, request, box, context = "") {
   const t = box.querySelector(".t");
-  progressAction(box, options.removeBackground ? "Removing the image background and trimming it" : "Cropping transparent image borders", file.name, "Processing the attached pixels locally; no image is sent to a server.");
-  spin(t, "Editing the attached image locally…");
+  const semanticCrop = options.crop && !options.autoCrop;
+  progressAction(box, semanticCrop ? "Locating the requested area in the image" : options.removeBackground ? "Removing the image background and trimming it" : "Cropping transparent image borders", file.name, "Using the attached image and recent conversation to choose the requested operation.");
+  spin(t, semanticCrop ? "Locating the requested subject…" : "Editing the attached image locally…");
   try {
-    const result = await window.EnvImageTools.autoProcess(file.blob || file.img, file.name, options);
+    const cropBox = semanticCrop ? await locateImageCropBox(file, request, context) : null;
+    const result = await window.EnvImageTools.autoProcess(file.blob || file.img, file.name, semanticCrop ? { cropBox } : options);
     if (!result.ok) {
       const message = result.message || "I couldn't safely apply that automatic edit.";
       plain(t, message); history.push({ role: "user", content: request }, { role: "assistant", content: message }); return;
     }
     const preview = document.createElement("figure"), image = document.createElement("img"), caption = document.createElement("figcaption"), actions = document.createElement("div");
     preview.className = "generated-image-result"; image.src = URL.createObjectURL(result.blob); image.alt = "Edited image"; image.style.cssText = "display:block;max-width:min(100%,640px);max-height:70vh;border-radius:12px";
-    caption.textContent = (result.removed ? "Background removed" : "") + (result.removed && result.cropped ? " · " : "") + (result.cropped ? "transparent edges cropped" : "") + " · original attached image preserved";
+    caption.textContent = result.targetCropped ? "Cropped to the requested subject" : (result.removed ? "Background removed" : "") + (result.removed && result.cropped ? " · " : "") + (result.cropped ? "transparent edges cropped" : "") + " · original attached image preserved";
     const edit = document.createElement("button"); edit.type = "button"; edit.className = "pbtn"; edit.textContent = "Continue editing"; edit.onclick = () => window.EnvImageTools.open(result.blob, result.name);
     const download = document.createElement("button"); download.type = "button"; download.className = "pbtn"; download.textContent = "Download PNG"; download.onclick = () => { const a = document.createElement("a"), url = URL.createObjectURL(result.blob); a.href = url; a.download = result.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500); };
     actions.append(edit, download); preview.append(image, caption, actions); t.replaceChildren(preview);
@@ -3914,9 +3929,11 @@ function isAssistantCapabilityQuestion(value) {
   const text = String(value || "").trim().replace(/[?!.]+$/g, "");
   return /^(?:(?:please\s+)?(?:tell me\s+)?(?:who are you|who you are|what are you)|what can you do|what are your capabilities|what are you able to do)$/i.test(text) ||
     /^(?:what|how) about (?:image generation|images?|video understanding|video analysis|audio transcription|transcription|web search|searching|files|coding)$/i.test(text) ||
+    /^(?:what|how) about (?:maths?|mathematics|algebra|graphing|the calculator)$/i.test(text) ||
     /^(?:can|could) you (?:generate|create|make) (?:images?|pictures?|artwork|drawings?|paintings?)(?:\s+(?:right|too|as well))?$/i.test(text) ||
+    /^(?:can|could) you (?:do|help with|solve|graph|plot) (?:maths?|mathematics|algebra|equations?|functions?)$/i.test(text) ||
     /^are you able to (?:generate|create|make) (?:images?|pictures?|artwork)$/i.test(text) ||
-    /^(?:do you|does this app) (?:support|have|offer) (?:image generation|image creation|video understanding|audio transcription|web search)$/i.test(text);
+    /^(?:do you|does this app) (?:support|have|offer) (?:image generation|image creation|video understanding|audio transcription|web search|maths?|mathematics|graphing)$/i.test(text);
 }
 function appCapabilityAnswer(question) {
   const q = String(question || "").toLowerCase(), pref = window.__envizionPrefs || {};
@@ -3926,6 +3943,7 @@ function appCapabilityAnswer(question) {
     : imageState.ready ? "Image generation is on and ready. Describe the image you want and I’ll generate it in this chat."
     : imageState.loading ? "Image generation is on and the NanoDiffuser model is loading from your R2 bucket. Once it finishes, describe the image here."
     : "Image generation is on. The model did not finish loading yet; check its status in Settings, then ask for an image here.";
+  if (/math|calculator|algebra|equation|graph|discriminant|roots?/i.test(q)) return "The app can calculate with Python, use SymPy for exact algebra and equation solving, load NumPy and SciPy for numerical work, check many results by substitution or residuals, and generate local graph previews with labeled axes and important features. Type /math-benchmark to check the installed math engines. These tools run in your browser and may download their package files on first use.";
   if (/image|picture|artwork|can you generate/i.test(q)) return "This app can generate images with its local NanoDiffuser model. " + imageLine;
   if (/video|audio|transcri|caption|subtitle/i.test(q)) return "This app can inspect selected video frames, transcribe speech locally with Whisper, create editable timed captions for attached videos, and export VTT or SRT subtitles. It can also separate vocals from audio when enabled. " + imageLine;
   if (/search|web/i.test(q)) return (pref.allowWeb === false ? "Web search is currently off in Settings. " : "Web search is available when enabled in Settings. ") + imageLine;
@@ -4574,6 +4592,9 @@ async function pyAgent(v, box, researchQuery = "") {
 const CALC_PRELUDE = "import math, statistics\nfrom fractions import Fraction\nfrom decimal import Decimal, ROUND_HALF_UP\ndef rnd(x, dp=0):\n    return float(Decimal(str(x)).quantize(Decimal(1).scaleb(-dp), rounding=ROUND_HALF_UP))\n";
 const CALC = Object.assign(Object.create(PY), { w: null, seq: 0, ready: false, pending: new Map(), uploads: new Map(), sent: new Set(), known: new Map(), prelude: CALC_PRELUDE });
 const CALC_SYSTEM = "You are the browser Python calculator. Read the whole request and compute exactly what it asks. Plain arithmetic should use one short Python block, run once, and print the result. Python integers have arbitrary precision; number size alone is never a reason to refuse. Do not factor numbers, discuss primes, or add unrelated calculations unless asked. For broader math, identify the quantities, units, definitions, formula relationships, and ambiguity that could change the answer; ask one focused question only when needed. Choose ordinary Python, Fraction, Decimal, SymPy, or another supported package as the task requires. Preserve all input digits and decimal places, and never silently round or repair values. For multi-step work, name intermediate quantities and check meaningful relationships. Do not invent missing variables or expose private chain-of-thought. Return exactly one Python block when calculation is needed. After seeing the Python output, give a concise, complete answer based on it. If another calculation is genuinely needed, send one distinct block; never repeat or rerun completed code.";
+const CALC_VERIFICATION_RULES = "For every nontrivial math task, include an actual Python verification in the same runnable program and print a final line beginning exactly VERIFICATION: PASS or VERIFICATION: LIMITED. PASS is allowed only after an independent check executes: substitute every equation solution into the original equation, simplify both sides of an identity, check numerical solver residuals against a stated tolerance, verify matrix results by multiplication, check probability/statistics bounds and totals where applicable, or use another suitable independent relation. Do not merely reprint the answer or compare it with a hard-coded expected result. Raise an error when a check fails so the result can be corrected. If the task is a proof or no independent check is possible, print VERIFICATION: LIMITED with a short reason and never imply the proof is machine-verified. Print the requested answer clearly as well as the verification line.";
+const CALC_GRAPH_RULES = "When the user requests a graph, plot, or sketch, generate the requested graph locally in Python with matplotlib and save a uniquely named PNG under /mnt/data so it appears as a downloadable preview. Do not return only plotting code or send the user to another graphing site. Parse the requested function or data carefully; use SymPy to find and verify roots, intercepts, discriminant, and vertex for polynomial/quadratic functions when relevant. Label axes, units, and the title; choose useful ranges and mark important points. For phrases like 'sketch y=x^2-4', infer a clear plot and include roots and vertex. If the expression or range is genuinely missing and materially changes the graph, ask one focused question.";
+const CALC_MATH_OPERATION_RULES = "For exact algebra, equations, roots, discriminants, symbolic simplification, derivatives, integrals, and systems, use SymPy when suitable and retain exact forms. For a quadratic ax^2+bx+c, compute D=b^2-4ac, classify real roots by D, find all requested roots, and substitute them into the original equation. For numerical work, use NumPy/SciPy only when appropriate, state tolerances, and check residuals. Do not try to solve every problem with one generic formula; use the topic and domain requested by the user.";
 const CALC_LOOKUP_SYSTEM = "You are deciding whether a math task needs an external reference lookup before calculation. Use the supplied math toolkit and source directory. Do not solve the problem, calculate values, or reveal private reasoning. Search when a specialized term, formula convention, syllabus-specific rule, domain definition, or unfamiliar method could change the answer. Do not search for plain arithmetic or a fully specified standard operation. Prefer a focused query to an official curriculum, primary documentation, open textbook, or NIST source. Return exactly two lines:\nLOOKUP: YES or NO\nQUERY: a short focused query, or none";
 const CALC_REF_FILES = ["math-toolkit-reference.txt", "math-sources.txt"];
 let calcRefCache = null;
@@ -4616,12 +4637,13 @@ function explicitArithmetic(v) {
   const expr = m[0].replace(/,/g, "").replace(/[×]/g, "*").replace(/[÷]/g, "/").replace(/\^/g, "**").replace(/\s+/g, "");
   return /^[\d.()+\-*\/]+$/.test(expr) && (expr.match(/\d+(?:\.\d+)?/g) || []).length >= 2 ? expr : "";
 }
-async function calcAgent(v, box, researchQuery = "") {
+async function calcAgent(v, box, researchQuery = "", mathMode = {}) {
   const t = box.querySelector(".t"), task = v.replace(/^\/calc\b\s*/i, "").trim() || v;
   const thinking = box.querySelector(".progress"), host = document.createElement("div"); host.className = "pyruns";
   if (thinking) { thinking.open = true; (thinking.querySelector(".th-body") || thinking).append(host); }
   else box.insertBefore(host, box.querySelector(".card"));
-  const expression = explicitArithmetic(task);
+  const expression = mathMode.graph ? "" : explicitArithmetic(task);
+  const requiresVerification = !!mathMode.verify && !expression;
   if (expression) {
     const code = "result = " + expression + "\nprint(result)";
     spin(t, "running the Python calculation");
@@ -4674,10 +4696,11 @@ async function calcAgent(v, box, researchQuery = "") {
   let hist = historyFor(task), retried = false;
   const completed = new Map();
   let lastOutput = "", lastError = "", lastFailedCode = "";
+  const extraMathRules = [mathMode.verify && CALC_VERIFICATION_RULES, mathMode.verify && CALC_MATH_OPERATION_RULES, mathMode.graph && CALC_GRAPH_RULES].filter(Boolean).join("\n\n");
   for (let step = 0; step < PY_STEPS && !stopFlag; step++) {
     status(step ? "reading the result…" : "preparing calculation…");
     const res = await stream(msg, text => { const p = parse(text); if (p.code) spin(t, lastError ? "Repairing Python…" : "Writing Python…"); else spin(t, lastError ? "Reviewing the error…" : mathResearch ? "Reading sources and planning…" : step ? "Reading the result…" : "Planning the calculation…"); scrollDown(); },
-      { system: CALC_SYSTEM, history: hist, noImg: true, maxTok: 2400, temperature: 0.1 });
+      { system: CALC_SYSTEM + (extraMathRules ? "\n\n" + extraMathRules : ""), history: hist, noImg: true, maxTok: 2400, temperature: 0.1 });
     if (stopFlag) { plain(t, ""); return; }
     const p = parse(res.out);
     const code = p.code && /^(python|py|python3|text)$/.test(p.code.lang) ? p.code.code : null;
@@ -4697,7 +4720,15 @@ async function calcAgent(v, box, researchQuery = "") {
     const prior = completed.get(code.trim());
     if (prior) {
       if (!prior.err) {
-        writeAnswer(t, prior.out.trim() ? "Result:\n" + readableCalcOutput(prior.out.trim()) : "Python ran but printed no result, so I could not confirm an answer.");
+        const priorChecked = /(?:^|\n)\s*VERIFICATION:\s*(?:PASS|LIMITED)\b/im.test(prior.out);
+        const priorPassIsSubstantiated = /\bassert\b|\bchecksol\s*\(|\ballclose\s*\(|\bisclose\s*\(|\bresidual\b/i.test(code);
+        if (requiresVerification && (!priorChecked || (/VERIFICATION:\s*PASS\b/i.test(prior.out) && !priorPassIsSubstantiated)) && step < PY_STEPS - 1) {
+          hist.push({ role: "assistant", content: res.out });
+          msg = "The previous code ran, but it did not provide a substantiated verification. Revise it as one complete Python block: independently check the result against the original problem using an assertion, substitution, residual, or suitable second relation; print the answer and a final VERIFICATION: PASS or VERIFICATION: LIMITED line. Do not claim PASS without an executed check. Previous output:\n" + prior.out;
+          continue;
+        }
+        const priorVerified = !requiresVerification || (priorChecked && (!/VERIFICATION:\s*PASS\b/i.test(prior.out) || priorPassIsSubstantiated));
+        writeAnswer(t, prior.out.trim() ? "Result:\n" + readableCalcOutput(prior.out.trim()) + (priorVerified ? "" : "\n\nVerification was not completed; treat this result as unchecked.") : "Python ran but printed no result, so I could not confirm an answer.");
         history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); return;
       }
       lastError = prior.err; lastFailedCode = code;
@@ -4724,15 +4755,40 @@ async function calcAgent(v, box, researchQuery = "") {
     spin(t, "reading and checking the result");
     await addProgress(box, task, "reading the Python output and checking for errors and requested results");
     if (!err && lastOutput.trim()) {
-      writeAnswer(t, "Result:\n" + readableCalcOutput(lastOutput.trim()));
-      history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent });
-      return;
+      const checkMarker = /(?:^|\n)\s*VERIFICATION:\s*(?:PASS|LIMITED)\b/im.test(lastOutput);
+      const passIsSubstantiated = /\bassert\b|\bchecksol\s*\(|\ballclose\s*\(|\bisclose\s*\(|\bresidual\b/i.test(code);
+      const verified = !requiresVerification || (checkMarker && (!/VERIFICATION:\s*PASS\b/i.test(lastOutput) || passIsSubstantiated));
+      if (!verified && step < PY_STEPS - 1) {
+        hist.push({ role: "assistant", content: res.out });
+        msg = "The calculation ran, but its output did not include a valid verification. Revise the complete Python block to independently check the result against the original problem using an assertion, substitution, residual, or another suitable relation. Print the answer and a final VERIFICATION: PASS or VERIFICATION: LIMITED line. Do not claim PASS without an executed check. Previous output:\n" + lastOutput;
+        continue;
+      }
+      writeAnswer(t, "Result:\n" + readableCalcOutput(lastOutput.trim()) + (verified ? "" : "\n\nVerification was not completed; treat this result as unchecked."));
+      history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); return;
     }
     if (err) { lastError = err; lastFailedCode = code; }
     msg = "Output:\n" + clip((r && r.out) || "(nothing was printed)") + (err ? "\nError:\n" + err.slice(-1500) : "") + "\n\n" +
       (err ? "Fix the code and send ONE new python block." : "Compare this output with the original request. If it fully answers it, reply in plain text using only the actual output. If another calculation is still needed, send ONE new python block.");
   }
   writeAnswer(t, stopFlag ? "Stopped." : "The calculator could not finish in " + PY_STEPS + " tries. The output is shown above.");
+}
+
+async function runMathEngineBenchmark(request, box) {
+  const host = document.createElement("div"); host.className = "pyruns";
+  const thinking = box.querySelector(".progress");
+  if (thinking) { thinking.open = true; (thinking.querySelector(".th-body") || thinking).append(host); }
+  else box.insertBefore(host, box.querySelector(".card"));
+  const code = "import math\nfrom fractions import Fraction\nimport sympy as sp\nimport numpy as np\nfrom scipy.optimize import brentq\n\nchecks = []\ndef check(name, condition):\n    assert condition, name + ' failed'\n    checks.append(name)\n\ncheck('exact integer arithmetic', 3289382 * 329382 == 1083463221924)\ncheck('exact fractions', Fraction(7, 12) + Fraction(5, 18) == Fraction(31, 36))\nx = sp.symbols('x')\nroots = sp.solve(3*x**2 - 12*x + 9, x)\ncheck('symbolic roots and substitution', set(roots) == {1, 3} and all(sp.simplify(3*r**2 - 12*r + 9) == 0 for r in roots))\ncheck('symbolic differentiation', sp.simplify(sp.diff(x**3 + 2*x, x) - (3*x**2 + 2)) == 0)\nA = np.array([[3.0, 1.0], [1.0, 2.0]])\nb = np.array([9.0, 8.0])\nsolution = np.linalg.solve(A, b)\ncheck('NumPy linear algebra residual', np.allclose(A @ solution, b, rtol=1e-10, atol=1e-10))\nroot = brentq(lambda value: value**2 - 2, 1, 2)\ncheck('SciPy numerical root residual', abs(root**2 - 2) < 1e-10)\ncheck('real-domain no-solution case', sp.solveset(x**2 + 1, x, domain=sp.S.Reals) == sp.EmptySet)\nfor name in checks:\n    print('PASS · ' + name)\nprint('MATH_ENGINE_BENCHMARK: ' + str(len(checks)) + '/7 passed')";
+  const card = pyCard(host, 1, code, "Calculator");
+  progressAction(box, "Checking the local math engines", "", "Testing exact arithmetic, SymPy, NumPy, SciPy, and solution checks in Python.");
+  status("running math engine benchmark…");
+  let result = null, error = "";
+  try { result = await CALC.run(code, 120000); } catch (e) { error = e?.message || String(e); }
+  pyRender(card, result, error, CALC);
+  const output = result?.out || "";
+  if (error || result?.err) writeAnswer(box.querySelector(".t"), "Math engine benchmark failed: " + (error || result.err));
+  else writeAnswer(box.querySelector(".t"), output.trim() + "\nThis checks the local Python math engines and their verification operations; it is not a score for the language model's word-problem reasoning.");
+  history.push({ role: "user", content: request }, { role: "assistant", content: box.querySelector(".t").textContent });
 }
 
 /* ---------- Web search (public indexes and reader-backed Google results) ---------- */
@@ -6087,6 +6143,21 @@ function grounded(q, v) {                           // keep a model-selected que
   const w = q.toLowerCase().split(/\s+/).filter(x => x.length > 2), low = v.toLowerCase();
   return w.length > 0 && w.length <= 7 && w.filter(x => low.includes(x)).length >= Math.ceil(w.length * 0.6);
 }
+function isGraphingRequest(value) {
+  const text = String(value || "").trim();
+  const graphVerb = /\b(?:graph|plot|sketch)\b|\bdraw\b.{0,30}\bgraph\b|\bmake\b.{0,20}\bplot\b/i.test(text);
+  const mathTarget = /(?:\by\s*=|\bf\s*\(|\bx[²³]|\bx\s*(?:\^|\*\*|[+*/-])\s*\d|\b(?:function|equation|curve|parabola|quadratic|linear|cubic|polynomial|circle|ellipse|sine|cosine|tangent|derivative|integral|sin|cos|tan|data\s+set|dataset)\b)/i.test(text);
+  if (graphVerb && mathTarget) return true;
+  const followup = /^(?:graph|plot|sketch|draw)\s+(?:it|this|that|the function|the equation)\b/i.test(text);
+  return followup && historyFor(text).slice(-8).some(turn => /(?:y\s*=|f\s*\(|\bx\s*(?:\^|\*\*)|\b(?:function|equation|parabola|quadratic|curve)\b)/i.test(turn.content || ""));
+}
+function isAdvancedMathRequest(value) {
+  const text = String(value || "").trim();
+  const action = /\b(?:solve|factor|simplify|expand|differentiate|integrate|evaluate|calculate|compute|find\s+(?:the\s+)?(?:derivative|integral|roots?|zeros?|discriminant|eigenvalues)|derivative\s+of|integral\s+of|roots?\s+of|square\s+root\s+of|eigenvalues\s+of)\b/i.test(text);
+  if (!action) return false;
+  const context = [text, ...historyFor(text).slice(-6).map(turn => turn.content || "")].join("\n");
+  return /\b(?:equation|quadratic|polynomial|matrix|system|[xy])\b|\d[\d,.]*\s*[+\-*/^=]\s*\d|\b(?:sqrt|square\s+root)\b/i.test(context);
+}
 function parseIntent(raw, v) {
   const m = /INTENT\s*:\s*(SEARCH|CHAT|CODE|PYTHON|PYODIDE)/i.exec(raw || ""); if (!m) return null;
   let intent = m[1].toUpperCase();
@@ -6345,6 +6416,9 @@ async function send() {
   status("working…");
   const audioFile = [...tempFiles].reverse().find(f => f.kind === "audio");
   const videoFile = [...tempFiles].reverse().find(f => f.kind === "video");
+  const mathBenchmarkRequest = /^\s*\/math-?bench(?:mark)?\b/i.test(v) || /\b(?:run|start|check)\b.{0,25}\b(?:the\s+)?(?:math|mathematics|calculator)\s+(?:engine\s+)?benchmark\b|\bbenchmark\s+(?:the\s+)?(?:math|mathematics|calculator)\b/i.test(v);
+  const graphMathRequest = isGraphingRequest(v), advancedMathRequest = isAdvancedMathRequest(v);
+  const mathToolRequest = !mathBenchmarkRequest && (graphMathRequest || advancedMathRequest);
   const captionRequested = /\b(?:caption(?:s|ing)?|subtitles?|srt|vtt)\b/i.test(v) && (/^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:mak\w*|create|generate|add|put|produce|export|download|burn|write|prepare|give|transcribe|caption|subtitle)\b/i.test(v) || /\b(?:i need|i want)\b.{0,35}\b(?:captions?|subtitles?|srt|vtt)\b/i.test(v) || /\b(?:captions?|subtitles?)\s+(?:for|on|in)\s+(?:this|my|the|attached)\s+video\b/i.test(v));
   const wantsVideoCaptions = !!videoFile && captionRequested;
   const previousTurns = history.slice(0, -1);
@@ -6357,14 +6431,19 @@ async function send() {
   const openBlankCanvasRequest = isOpenBlankCanvasRequest(v);
   const vocalSeparationRequest = !!audioFile && !wantsTranscript && /\b(?:separat\w*|remov\w*|isolat\w*|extract\w*|strip)\b.{0,48}\b(?:vocal\w*|singing|voice|instrumental|acapella|stems?)\b|\b(?:vocal\w*|singing|voice|instrumental|acapella|stems?)\b.{0,40}\b(?:separat\w*|remov\w*|isolat\w*|extract\w*|strip)\b/i.test(v);
   const imageGenerationRequest = !wantsTranscript && isImageGenerationRequest(v);
-  const editOptions = requestedImageEdit(v), editImageFile = [...tempFiles].reverse().find(f => f.img && !f.videoSheet);
-  const imageEditRequest = !wantsTranscript && !imageGenerationRequest && !!editOptions && !!editImageFile;
+  const directImageEdit = requestedImageEdit(v);
+  const priorImageCrop = previousTurns.slice(-8).some(turn => turn.role === "user" && /\b(?:crop|trim|cut\s+out)\b/i.test(turn.content || ""));
+  const cropTargetFollowup = !directImageEdit && priorImageCrop && String(v || "").trim().length <= 90 && !/^(?:how|why|what|which|can|could|would|is|are|do|does|thanks?|thank\s+you|hello|hi)\b/i.test(String(v || "").trim());
+  const editOptions = directImageEdit || (cropTargetFollowup ? { removeBackground: false, crop: true, autoCrop: false, followup: true } : null);
+  const imageNeedsVision = !!editOptions?.crop && !editOptions.autoCrop;
+  const imageEditFile = [...tempFiles].reverse().find(f => f.img && !f.videoSheet);
+  const imageEditRequest = !wantsTranscript && !imageGenerationRequest && !!editOptions && !!imageEditFile;
   const capabilityQuestion = !wantsTranscript && !imageGenerationRequest && isAssistantCapabilityQuestion(v);
   const wantsImageGeneration = imageGenerationRequest && window.__envizionPrefs?.imageGeneration === true;
   const imageGenerationDisabled = imageGenerationRequest && !wantsImageGeneration;
   if (wantsImageGeneration) { progressAction(box, "Preparing image generation", "", "Reading your request and polishing a detailed visual prompt."); showImageGenerationStage(box, "Reading your request…", "Correcting wording and preparing a detailed image prompt."); }
   try {
-    if (!engine && !wantsTranscript && !wantsVideoCaptions && !vocalSeparationRequest && !imageGenerationDisabled && !capabilityQuestion && !imageEditRequest && !openBlankCanvasRequest) {
+    if (!engine && !wantsTranscript && !wantsVideoCaptions && !mathBenchmarkRequest && !vocalSeparationRequest && !imageGenerationDisabled && !capabilityQuestion && (!imageEditRequest || imageNeedsVision) && !openBlankCanvasRequest) {
       status("loading Qwen3.5 for this phone…");
       if (wantsImageGeneration) { progressAction(box, "Warming up the local prompt editor"); showImageGenerationStage(box, "Warming up the local AI…", "Getting the prompt editor ready."); }
       else spin(box.querySelector(".t"), "Loading Qwen3.5 from Cloudflare in small chunks…");
@@ -6372,7 +6451,12 @@ async function send() {
     }
     if (stopFlag) box.querySelector(".t").textContent = "Stopped while the model was loading.";
     else {
-    if (openBlankCanvasRequest) {
+    if (mathBenchmarkRequest) {
+      progressAction(box, "Running the local math engine benchmark", "", "Checking exact arithmetic and symbolic, numerical, and linear-algebra tools.");
+      await runMathEngineBenchmark(v, box);
+    } else if (mathToolRequest) {
+      await calcAgent(v, box, "", { verify: true, graph: graphMathRequest });
+    } else if (openBlankCanvasRequest) {
       const blank = newCanvas("text"); blank.name = "Empty canvas"; blank.complete = true; activate(blank.id);
       const answer = "Opened an empty canvas. You can start editing it.";
       plain(box.querySelector(".t"), answer); history.push({ role: "user", content: v }, { role: "assistant", content: answer });
@@ -6401,7 +6485,8 @@ async function send() {
     } else if (capabilityQuestion) {
       const answer = appCapabilityAnswer(v); plain(box.querySelector(".t"), answer); history.push({ role: "assistant", content: answer });
     } else if (imageEditRequest) {
-      await editAttachedImageReply(editImageFile, editOptions, v, box);
+      const cropContext = previousTurns.slice(-8).map(turn => (turn.role === "user" ? "User: " : "Assistant: ") + String(turn.content || "").slice(0, 900)).join("\n");
+      await editAttachedImageReply(editImageFile, editOptions, v, box, cropContext);
     } else if (imageGenerationDisabled) {
       plain(box.querySelector(".t"), "Image generation is off. Enable it in Workspace → Controls, then ask for the image here.");
     } else if (wantsImageGeneration) {
