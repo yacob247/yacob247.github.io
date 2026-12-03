@@ -4784,6 +4784,7 @@ const PY_STEPS = 5;
 const PY_IMG = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
 const pyOn = true;                 // always available: route() decides per request whether Python is needed
 const PY_SYSTEM = "You can RUN Python in the user's browser (Pyodide). First understand the complete request and relevant conversation, including whether the user means an attachment, a prior assistant answer, or a new topic. Use Python when execution is needed for exact calculation, counting, analysis, or file work; otherwise answer directly. Keep the operation focused on the user's requested result. For ordinary and very large arithmetic, calculate exactly and return the result; do not claim the number is too large to handle. Show derivation only if requested or useful. Use the minimum context needed: search a relevant file for surrounding passages when a question concerns a topic, and let Python read the full selected source for exact counts or whole-file operations instead of feeding all file text into the model. Attached originals are copied into /mnt/data; extracted text companions for images, PDFs, and Office documents are named <filename>.extracted.txt. Use the appropriate original or companion and print the requested result. For calculations, data analysis, file inspection, or file creation, reply with exactly ONE " + FENCE + "python code block and nothing else. If asked to show file contents, actually read and print the requested contents; never claim you cannot see an attached file when it is listed. If asked to diagnose or fix a file, inspect it first, make only requested corrections, save the corrected copy under a new filename, and report what changed. Do not imply the original was overwritten. Save files in /mnt/data. Use print() to show results. Python has no general internet access. When you get 'Output:', compare it with the request; if complete, answer plainly using the actual output; if more work is needed, send one distinct new Python block. Never invent results or claim Python could not handle ordinary arithmetic. The standard library and supported packages such as numpy, pandas, scipy and matplotlib are available when supported by this Pyodide build; do not claim arbitrary packages work. For Word and PDF requests, the companion notes below describe available document libraries and constraints; use them when appropriate rather than refusing supported tasks. For attached file work, use built-in helpers (view, outline, find, edit_lines, replace_text, edit_section); do not write custom parsers to locate code edits. Keep code focused and complete, and ask only when the source or requested operation is genuinely unclear.";
+const PY_PDF_CREATE_RULES = "For this task, create a new PDF directly from the user's requested content. Do not treat the output filename as an input, do not call PdfReader before saving, and do not switch to DOCX or give a DOCX file a .pdf extension. Use ReportLab, save a valid PDF in /mnt/data, then verify the saved PDF and print PDF_CREATED: filename, byte size, and page count. Keep the user's specific content and layout requirements intact. On a correction attempt, continue this same PDF creation task and fix the reported error; do not change the subject or ask for an upload unless the user requested editing an existing file.";
 
 const PY_PRELUDE = String.raw`import os, re, zipfile
 from xml.sax.saxutils import escape as _x
@@ -5150,9 +5151,18 @@ function pyDirect(task) {                          // simple read/find/outline r
   return null;
 }
 function pyFirst(task) {
+  if (isNewPdfCreationTask(task) && !/\b(?:attached|uploaded|provided|existing|source)\s+(?:pdf|document|file|text|story|content)\b|\bfrom\s+(?:the\s+)?(?:attached|uploaded|provided|existing|source)\b/i.test(task)) {
+    return "Task type: CREATE A NEW PDF FROM THE USER'S PROMPT. No source PDF is needed. Ignore unrelated attachment excerpts unless the user explicitly refers to them. Use ReportLab to create the requested content and layout, save a real .pdf in /mnt/data, open that saved output with PdfReader only after saving to verify it, and print PDF_CREATED with the exact filename, byte size, and page count. Never use python-docx for this PDF.\nUser request: " + task;
+  }
   const names = [...new Set([...PY.uploads.keys(), ...PY.known.keys()])];
   const att = attachBlock(queryTokens(task), 1800, false);
   return (names.length ? "Files in /mnt/data: " + names.join(", ") + "\nUse a listed .extracted.txt companion for searchable text from an image, PDF, or Office file. For exact counts, let Python read the full selected source instead of counting this short context excerpt.\n" : "") + fileMap(task) + att + "Task: " + task;
+}
+function isNewPdfCreationTask(task) {
+  const text = String(task || "");
+  const createsPdf = /\b(?:create|make|generate|write|draft|build)\b[\s\S]{0,100}\b(?:new\s+)?pdf\b/i.test(text) || /\b(?:create|make|generate|write|draft|build)\s+(?:me\s+)?(?:a|an|the)\s+(?:new\s+)?pdf\b/i.test(text);
+  if (!createsPdf) return false;
+  return !/\b(?:edit|modify|update|append|merge|split|rotate|reorder|watermark|overlay|fill|convert|extract|read|summari[sz]e|analy[sz]e|inspect|attached\s+pdf|uploaded\s+pdf|existing\s+pdf|from\s+(?:the\s+)?(?:attached|uploaded|existing|source))\b/i.test(text);
 }
 async function syncTemp(changed) {
   for (const f of changed || []) {
@@ -5166,9 +5176,11 @@ async function pyAgent(v, box, researchQuery = "") {
   const t = box.querySelector(".t"), task = v.replace(/^\/py\b\s*/i, "").trim() || v;
   const host = document.createElement("div"); host.className = "pyruns"; box.insertBefore(host, box.querySelector(".card"));
   const dm = /```(?:python|py)\s*\n([\s\S]*?)```/i.exec(v), direct = dm && /\b(run|execute)\b/i.test(v) ? dm[1] : pyDirect(task);   // "run this: ```python ...```" runs your code as written
-  let hist = historyFor(task), msg = pyFirst(task);
   const wordTask = /\b(?:word\s+(?:document|docuemnt|doc)|docx|dotx|\.docx|\.dotx)\b/i.test(task);
   const pdfTask = /\bpdf\b|\.pdf\b/i.test(task);
+  const pdfCreationTask = isNewPdfCreationTask(task);
+  const refersToPriorContext = /\b(?:as\s+(?:above|before|discussed)|from\s+(?:our\s+)?(?:earlier|previous)|previously|same\s+(?:story|document|content|layout)|that\s+(?:story|document|content|outline))\b/i.test(task);
+  let hist = pdfCreationTask && !refersToPriorContext ? [] : historyFor(task), msg = pyFirst(task);
   const initialAction = wordTask ? "Preparing Python for the Word document" : pdfTask ? "Preparing Python for the PDF task" : tempFiles.length ? "Reading attached files in the Pyodide workspace" : "Planning the requested Python operation";
   spin(t, initialAction + "…");
   progressAction(box, initialAction);
@@ -5195,12 +5207,16 @@ async function pyAgent(v, box, researchQuery = "") {
           spin(t, action.label + "…");
         } else spin(t, "Planning the Python operation…");
         scrollDown();
-      }, { system: PY_SYSTEM + (isSpreadsheetAnalysisRequest(task) ? "\n\n" + DATA_ANALYST_RULES : "") + PY_HELP_DOC, history: hist, noImg: true, maxTok: explicitDocumentTask(task) ? 4500 : 2400, temperature: 0.15 });
+      }, { system: PY_SYSTEM + (isSpreadsheetAnalysisRequest(task) ? "\n\n" + DATA_ANALYST_RULES : "") + (pdfCreationTask ? "\n\n" + PY_PDF_CREATE_RULES : "") + PY_HELP_DOC, history: hist, noImg: true, maxTok: explicitDocumentTask(task) ? 4500 : 2400, temperature: 0.15 });
       if (stopFlag) { plain(t, ""); return; }
       reply = res.out;
       const p = parse(reply);
       if (p.code && /^(python|py|python3|text)$/.test(p.code.lang)) code = p.code.code;
-      else { writeAnswer(t, reply.trim() || "No response."); history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); return; }
+      else if (pdfCreationTask) {
+        msg = "Your previous response did not create the requested file or provide runnable Python. Continue the current PDF creation task now. Return exactly one complete Python block using ReportLab to create the requested story PDF in /mnt/data, verify the saved PDF, and print PDF_CREATED with the filename, byte size, and page count. Do not read an input PDF, switch to DOCX, or ask for a file. Original request: " + task;
+        progressAction(box, "Preparing the PDF creation code");
+        continue;
+      } else { writeAnswer(t, reply.trim() || "No response."); history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); return; }
       spin(t, "Preparing the Python operation…");
     }
     hist.push({ role: "user", content: msg }, { role: "assistant", content: reply });
@@ -5213,13 +5229,23 @@ async function pyAgent(v, box, researchQuery = "") {
     let r = null, errMsg = "";
     try { r = await PY.run(code); } catch (e) { errMsg = e.message; }
     if (stopFlag) { pyRender(card, r, errMsg || "Stopped."); plain(t, "Stopped."); return; }
-    pyRender(card, r, errMsg); syncTemp(r && r.changed);
-    const err = errMsg || (r && r.err) || "";
+    let err = errMsg || (r && r.err) || "";
+    if (!err && pdfCreationTask) {
+      const pdf = (r && (r.changed || [])).find(f => /\.pdf$/i.test(f.path) && Number(f.size) > 8);
+      let validPdf = false;
+      if (pdf) {
+        try { validPdf = new TextDecoder().decode(new Uint8Array(await PY.read(pdf.path)).slice(0, 5)) === "%PDF-"; } catch (_) {}
+      }
+      if (!pdf || !validPdf || !/\bPDF_CREATED\s*:/i.test((r && r.out) || "")) {
+        err = "This attempt did not produce a verified PDF artifact: a non-empty newly changed .pdf file, a %PDF- file signature, and a printed PDF_CREATED line are all required. Preserve the original request, use ReportLab to create a real PDF in /mnt/data, verify the saved output, and print its exact filename, byte size, and page count.";
+      }
+    }
+    pyRender(card, r, err); syncTemp(r && r.changed);
     const countMatch = /(?:word\s*count\s*[:=]?\s*(\d+)|(\d+)\s+words?)/i.exec((r && r.out) || "");
     if (!err && countMatch) progressAction(box, "Checking the document word count: " + (countMatch[1] || countMatch[2]) + " words");
     progressAction(box, err ? "Analyzing the Python error before a correction" : "Reading Python output and checking file changes");
     msg = "Output:\n" + clip((r && r.out) || "(nothing was printed)") + (err ? "\nError:\n" + err.slice(-1500) : "") + "\n\n" +
-      (err ? "Fix the code and send ONE new python block. Keep it short and use the built-in helpers (view, outline, find, edit_lines, replace_text) with the exact file name; do not write regex or parsers." : "Compare this output with the original request. If the requested result is complete, answer in plain text using only the actual output. If another calculation, read, or file action is still required, send ONE new python block for that next step.");
+      (err ? (pdfCreationTask ? "Continue the same PDF creation request. Fix the exact error, create the requested PDF with ReportLab, save it under /mnt/data with a .pdf extension, verify that saved PDF, and print PDF_CREATED with its filename, size, and page count. Do not read a nonexistent input PDF, switch to DOCX, or change the requested story/layout. Return ONE complete Python block." : "Fix the code and send ONE new python block. Keep it short and use the built-in helpers (view, outline, find, edit_lines, replace_text) with the exact file name; do not write regex or parsers.") : "Compare this output with the original request. If the requested result is complete, answer in plain text using only the actual output. If another calculation, read, or file action is still required, send ONE new python block for that next step.");
   }
   writeAnswer(t, stopFlag ? "Stopped." : "I ran the code but could not finish in " + PY_STEPS + " tries. The output is shown above.");
 }
