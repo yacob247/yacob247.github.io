@@ -7796,13 +7796,16 @@ async function send() {
   const audioFile = [...tempFiles].reverse().find(f => f.kind === "audio");
   const videoFile = [...tempFiles].reverse().find(f => f.kind === "video");
   const mathBenchmarkRequest = /^\s*\/math-?bench(?:mark)?\b/i.test(v) || /\b(?:run|start|check)\b.{0,25}\b(?:the\s+)?(?:math|mathematics|calculator)\s+(?:engine\s+)?benchmark\b|\bbenchmark\s+(?:the\s+)?(?:math|mathematics|calculator)\b/i.test(v);
+  const directImageEdit = requestedImageEdit(v);
+  const requestedImageCrop = !!directImageEdit?.crop;
   const graphMathRequest = isGraphingRequest(v), advancedMathRequest = isAdvancedMathRequest(v);
   const mathImageFiles = contextTempFiles().filter(file => file.img && !file.videoSheet);
   const mathImageIntent = /\b(?:solve|calculate|compute|factor|simplify|expand|find|evaluate|differentiate|derivative|integrate|integral|graph|plot|sketch|equation|formula|maths?|mathematics|algebra|quadratic|discriminant|roots?|proof|show\s+(?:your\s+)?working)\b/i.test(v);
-  const imageLooksMathematical = mathImageFiles.some(file => /(?:\b[xy]\s*(?:=|\^|\+|-)|\d\s*[+\-×÷=]\s*\d|\b(?:solve|equation|quadratic|fraction|integral|derivative|root)\b)/i.test(file.extractedText || ""));
-  const mathImageRequest = mathImageFiles.length > 0 && (mathImageIntent || imageLooksMathematical);
+  // OCR text is noisy and may make food, logos, or ordinary photos look like
+  // equations. Only an explicit math request may route an image to the solver.
+  const mathImageRequest = mathImageFiles.length > 0 && !requestedImageCrop && mathImageIntent;
   const graphImageRequest = mathImageRequest && /\b(?:graph|plot|sketch)\b/i.test(v);
-  const mathToolRequest = !mathBenchmarkRequest && (graphMathRequest || advancedMathRequest || mathImageRequest);
+  const mathToolRequest = !mathBenchmarkRequest && !requestedImageCrop && (graphMathRequest || advancedMathRequest || mathImageRequest);
   const captionRequested = /\b(?:caption(?:s|ing)?|subtitles?|srt|vtt)\b/i.test(v) && (/^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:mak\w*|create|generate|add|put|produce|export|download|burn|write|prepare|give|transcribe|caption|subtitle)\b/i.test(v) || /\b(?:i need|i want)\b.{0,35}\b(?:captions?|subtitles?|srt|vtt)\b/i.test(v) || /\b(?:captions?|subtitles?)\s+(?:for|on|in)\s+(?:this|my|the|attached)\s+video\b/i.test(v));
   const wantsVideoCaptions = !!videoFile && captionRequested;
   const videoClipRequested = !!videoFile && /\b(?:clips?|shorts?|highlight clips?)\b/i.test(v) && /\b(?:make|create|generate|cut|find|select|extract|turn|edit|produce|give|pick)\b/i.test(v);
@@ -7837,19 +7840,18 @@ async function send() {
   const vocalSeparationRequest = !!audioFile && !wantsTranscript && /\b(?:separat\w*|remov\w*|isolat\w*|extract\w*|strip)\b.{0,48}\b(?:vocal\w*|singing|voice|instrumental|acapella|stems?)\b|\b(?:vocal\w*|singing|voice|instrumental|acapella|stems?)\b.{0,40}\b(?:separat\w*|remov\w*|isolat\w*|extract\w*|strip)\b/i.test(v);
   const audioCleanupRequest = !!audioFile && !wantsTranscript && !vocalSeparationRequest && /\b(?:clean\s*(?:up)?\s*(?:the\s*)?(?:audio|recording|voice|sound)|(?:remove|reduce|lower)\s+(?:the\s+)?(?:background\s+)?(?:noise|hiss|hum|static)|denois\w*|normalize\s+(?:the\s+)?(?:audio|volume)|normalise\s+(?:the\s+)?(?:audio|volume)|(?:trim|cut)\s+(?:the\s+)?(?:leading\s+and\s+trailing\s+)?silence|improve\s+(?:the\s+)?(?:audio|recording|voice))\b/i.test(v);
   const imageGenerationRequest = !wantsTranscript && isImageGenerationRequest(v);
-  const directImageEdit = requestedImageEdit(v);
   const priorImageCrop = previousTurns.slice(-8).some(turn => turn.role === "user" && /\b(?:crop|trim|cut\s+out)\b/i.test(turn.content || ""));
   const cropTargetFollowup = !directImageEdit && priorImageCrop && String(v || "").trim().length <= 90 && !/^(?:how|why|what|which|can|could|would|is|are|do|does|thanks?|thank\s+you|hello|hi)\b/i.test(String(v || "").trim());
   const editOptions = directImageEdit || (cropTargetFollowup ? { removeBackground: false, crop: true, autoCrop: false, followup: true } : null);
   const imageNeedsVision = !!editOptions?.crop && !editOptions.autoCrop;
-  const imageEditFile = [...tempFiles].reverse().find(f => f.img && !f.videoSheet);
+  const imageEditFile = contextTempFiles().filter(f => f.img && !f.videoSheet).at(-1);
   const imageEditRequest = !wantsTranscript && !imageGenerationRequest && !!editOptions && !!imageEditFile;
   const capabilityQuestion = !wantsTranscript && !imageGenerationRequest && isAssistantCapabilityQuestion(v);
   const wantsImageGeneration = imageGenerationRequest && window.__envizionPrefs?.imageGeneration === true;
   const imageGenerationDisabled = imageGenerationRequest && !wantsImageGeneration;
   if (wantsImageGeneration) { progressAction(box, "Preparing image generation", "", "Reading your request and polishing a detailed visual prompt."); showImageGenerationStage(box, "Reading your request…", "Correcting wording and preparing a detailed image prompt."); }
   try {
-    if (!engine && !wantsTranscript && !wantsVideoCaptions && !mathBenchmarkRequest && !vocalSeparationRequest && !audioCleanupRequest && !imageGenerationDisabled && !capabilityQuestion && (!imageEditRequest || imageNeedsVision) && !openBlankCanvasRequest) {
+    if (!engine && !wantsTranscript && !wantsVideoCaptions && !mathBenchmarkRequest && !vocalSeparationRequest && !audioCleanupRequest && !imageGenerationDisabled && !capabilityQuestion && (!imageEditRequest || imageNeedsVision) && !(requestedImageCrop && !imageEditFile) && !openBlankCanvasRequest) {
       status("loading Qwen3.5 for this phone…");
       if (wantsImageGeneration) { progressAction(box, "Warming up the local prompt editor"); showImageGenerationStage(box, "Warming up the local AI…", "Getting the prompt editor ready."); }
       else spin(box.querySelector(".t"), "Loading Qwen3.5 from Cloudflare in small chunks…");
@@ -7857,7 +7859,16 @@ async function send() {
     }
     if (stopFlag) box.querySelector(".t").textContent = "Stopped while the model was loading.";
     else {
-    if (mathBenchmarkRequest) {
+    if (requestedImageCrop) {
+      if (!imageEditFile) {
+        const message = "I can crop the P logo, but I don’t have a selected image attached. Attach the image and I’ll crop directly from its pixels.";
+        plain(box.querySelector(".t"), message); history.push({ role: "user", content: v }, { role: "assistant", content: message });
+      } else {
+        const cropContext = previousTurns.filter(turn => /\b(?:crop|cropping|logo|image edit|attached image)\b/i.test(String(turn.content || "")))
+          .slice(-6).map(turn => (turn.role === "user" ? "User: " : "Assistant: ") + String(turn.content || "").slice(0, 700)).join("\n");
+        await editAttachedImageReply(imageEditFile, editOptions, v, box, cropContext);
+      }
+    } else if (mathBenchmarkRequest) {
       progressAction(box, "Running the local math engine benchmark", "", "Checking exact arithmetic and symbolic, numerical, and linear-algebra tools.");
       await runMathEngineBenchmark(v, box);
     } else if (mathToolRequest) {
@@ -7963,9 +7974,6 @@ async function send() {
       plain(box.querySelector(".t"), answer); history.push({ role: "user", content: v }, { role: "assistant", content: answer });
     } else if (capabilityQuestion) {
       const answer = appCapabilityAnswer(v); plain(box.querySelector(".t"), answer); history.push({ role: "assistant", content: answer });
-    } else if (imageEditRequest) {
-      const cropContext = previousTurns.slice(-8).map(turn => (turn.role === "user" ? "User: " : "Assistant: ") + String(turn.content || "").slice(0, 900)).join("\n");
-      await editAttachedImageReply(editImageFile, editOptions, v, box, cropContext);
     } else if (imageGenerationDisabled) {
       plain(box.querySelector(".t"), "Image generation is off. Enable it in Workspace → Controls, then ask for the image here.");
     } else if (wantsImageGeneration) {
