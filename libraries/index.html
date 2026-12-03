@@ -2614,10 +2614,14 @@ async function readZip(file, ext) {
   if (ext === "docx") {
     const doc = await xml("word/document.xml"), paragraphs = doc ? [...doc.getElementsByTagNameNS("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "p")] : [];
     extractedText = paragraphs.map(p => [...p.getElementsByTagNameNS("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "t")].map(n => n.textContent || "").join("")).filter(Boolean).join("\n");
+    const ancillary = names.filter(path => /^word\/(?:header\d+|footer\d+|footnotes|endnotes|comments)\.xml$/i.test(path));
+    for (const path of ancillary) { const part=await xml(path), lines=values(part,"http://schemas.openxmlformats.org/wordprocessingml/2006/main","t"); if(lines.length)extractedText+="\n\n["+path+"]\n"+lines.join(" "); }
   } else if (ext === "pptx") {
     const slides = names.filter(n => /^ppt\/slides\/slide\d+\.xml$/i.test(n)).sort((a, b) => Number(a.match(/slide(\d+)/i)?.[1]) - Number(b.match(/slide(\d+)/i)?.[1]));
     const parts = [];
     for (const path of slides) { const doc = await xml(path), lines = values(doc, "http://schemas.openxmlformats.org/drawingml/2006/main", "t"); if (lines.length) parts.push(lines.join(" ")); }
+    const notesSlides=names.filter(n=>/^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(n)).sort((a,b)=>Number(a.match(/notesSlide(\d+)/i)?.[1])-Number(b.match(/notesSlide(\d+)/i)?.[1]));
+    for(const path of notesSlides){const doc=await xml(path),lines=values(doc,"http://schemas.openxmlformats.org/drawingml/2006/main","t").filter(line=>!/^\d+$/.test(line));if(lines.length)parts.push("[speaker notes "+path.match(/notesSlide(\d+)/i)?.[1]+"] "+lines.join(" "));}
     extractedText = parts.join("\n");
   } else if (ext === "xlsx") {
     const ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", sharedDoc = await xml("xl/sharedStrings.xml"), shared = sharedDoc ? [...sharedDoc.getElementsByTagNameNS(ns, "si")].map(si => [...si.getElementsByTagNameNS(ns, "t")].map(t => t.textContent || "").join("")) : [];
@@ -2637,13 +2641,23 @@ async function readZip(file, ext) {
     }
     extractedText = parts.join("\n");
   } else if (ext === "epub" || ext === "odt") {
-    for (const path of names) if (/\.(?:html?|xhtml|xml)$/i.test(path) && extractedText.length < 200000) {
+    for (const path of names) if (/\.(?:html?|xhtml|xml)$/i.test(path)) {
       const doc = await xml(path); const body = doc?.getElementsByTagNameNS("http://www.w3.org/1999/xhtml", "body")[0] || doc?.documentElement;
-      if (body?.textContent) extractedText += (extractedText ? "\n" : "") + body.textContent.trim().slice(0, 200000 - extractedText.length);
+      if (body?.textContent) extractedText += (extractedText ? "\n" : "") + body.textContent.trim();
     }
   }
-  if (extractedText) text += "\n\n--- extracted document text ---\n" + extractedText.slice(0, 60000);
-  return { text, extractedText, zip: z };
+  const media = names.filter(path => /(?:^|\/)(?:media|pictures|images)\/[^/]+\.(?:png|jpe?g|webp|bmp|gif|tiff?)$/i.test(path)), ocrQuality = [];
+  for (const path of media) {
+    try {
+      const imageBlob = await z.file(path).async("blob");
+      tprog("Reading image text · " + file.name + " · " + path.split("/").pop());
+      const result = await ocr(await prepImage(imageBlob), path.split("/").pop());
+      ocrQuality.push({ source:path, confidence:result.conf, characters:result.text.length });
+      if (result.text) extractedText += (extractedText ? "\n\n" : "") + "[OCR from embedded image " + path + "]\n" + result.text;
+    } catch (error) { ocrQuality.push({source:path,confidence:0,characters:0}); console.warn("Embedded document image OCR failed:", path, error); }
+  }
+  if (extractedText) text += "\n\n--- extracted document text ---\n" + extractedText;
+  return { text, extractedText, zip: z, ocrQuality };
 }
 function addToChat(f) {
   const item = { ...f, path: f.name, name: f.name, ext: f.ext, size: f.blob?.size || f.text.length, text: f.text, extractedText: f.kind === "audio" ? (f.extractedText || "") : (f.extractedText || f.text || ""), extractionMethod: f.extractionMethod || "file_text", pathLow: flat(f.name), ocr: !!f.ocr, always: !!f.ocr, img: f.img || null, blob: f.blob, zip: f.zip, kind: f.kind, fromZip: f.fromZip, videoSampleTimes: f.videoSampleTimes || null };
@@ -2661,11 +2675,11 @@ function openFile(f) {
 }
 async function openZipEntry(zf, n) {
   const ext = n.split(".").pop().toLowerCase(), blob = await zf.zip.file(n).async("blob");
-  let kind = IMG_EXT.has(ext) ? "image" : ext === "pdf" ? "pdf" : ZIP_EXT.has(ext) ? "zip" : "text", text = "", extractedText = "", extractionMethod = "", extractionConfidence = null;
-  if (kind === "image") { try { tprog("Reading image text · " + n); const r = await ocr(await prepImage(blob), n); text = extractedText = r.text; extractionConfidence = r.conf; extractionMethod = "ocr"; } catch (_) {} }
-  else if (kind === "pdf") { const r = await readPdf(blob, n); text = r.text; extractedText = r.extractedText; extractionMethod = r.scanned ? "pdf_text_and_ocr" : "pdf_text"; }
+  let kind = IMG_EXT.has(ext) ? "image" : ext === "pdf" ? "pdf" : ZIP_EXT.has(ext) ? "zip" : "text", text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete=true, pagesRead=0, totalPages=0, ocrQuality=[];
+  if (kind === "image") { text = "Image attachment " + n + ". Inspect the image itself for visual questions; standalone images are not sent through OCR."; extractionMethod = "visual_image"; }
+  else if (kind === "pdf") { const r = await readPdf(blob, n); text = r.text; extractedText = r.extractedText; extractionMethod = "pdf_text_and_ocr"; pagesRead=r.pagesRead;totalPages=r.totalPages;ocrQuality=r.ocrQuality||[]; }
   else if (kind === "text") { text = await blob.text(); if (!TEXT_EXT.has(ext) && (text.slice(0, 3000).match(/\uFFFD/g) || []).length > 20) { kind = "bin"; text = ""; } else { extractedText = text; extractionMethod = "text_decode"; } }
-  const f = { name: zf.name + "/" + n, ext, blob, text, extractedText, extractionMethod, extractionConfidence, kind, ocr: !!extractionConfidence, img: kind === "image" ? URL.createObjectURL(blob) : null, fromZip: { zf, n } };
+  const f = { name: zf.name + "/" + n, ext, blob, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pagesRead, totalPages, ocrQuality, kind, ocr: kind==="pdf"||!!extractionConfidence, always:kind==="pdf"||!!extractionConfidence, img: kind === "image" ? URL.createObjectURL(blob) : null, fromZip: { zf, n } };
   if (kind === "zip") { const r = await readZip(blob, ext); f.zip = r.zip; f.text = r.text; f.extractedText = r.extractedText || ""; }
   openFile(f);
 }
@@ -2743,9 +2757,17 @@ function renderAttach(c) {
   else if (f.kind === "pdf") {
     const u = URL.createObjectURL(f.blob), note = document.createElement("p");
     note.style.cssText = "margin:10px 14px;color:var(--mute);font:12px/1.5 system-ui";
-    const updatePdfNote = () => { note.textContent = `Text extracted from pages ${f.pagesRead ? "1–" + f.pagesRead : "0"} of ${f.totalPages || "?"}. Scanned pages use local OCR; check extracted text for recognition errors.`; };
+    const updatePdfNote = () => { note.textContent = `Text extraction and OCR completed for pages ${f.pagesRead ? "1–" + f.pagesRead : "0"} of ${f.totalPages || "?"}. Check recognized formulas and small print against the original pages.`; };
     updatePdfNote(); body.append(note);
     if (f.pagesRead < f.totalPages) {
+      const all = btn("Read entire PDF", () => {});
+      all.onclick = async () => {
+        all.disabled = true; all.textContent = "Reading every page…";
+        try {
+          await readAllPdf(f, (page, total) => { note.textContent = `Reading page ${page} of ${total}. Text layers and page images are being extracted.`; });
+          updatePdfNote(); all.textContent = `All ${f.totalPages} pages read`; more.disabled = true; more.textContent = all.textContent;
+        } catch (error) { note.textContent = error?.message || "Could not read the entire PDF."; all.textContent = "Retry reading entire PDF"; all.disabled = false; }
+      };
       const more = btn("Read next 30 pages", () => {});
       more.onclick = async () => {
         more.disabled = true; more.textContent = "Reading more pages…";
@@ -2755,6 +2777,7 @@ function renderAttach(c) {
           updatePdfNote();
           more.textContent = f.extractionComplete ? "All PDF pages read" : `Read pages ${result.pagesRead - Math.min(MAX_PDF_PAGES, result.pagesRead - 1) + 1}–${result.pagesRead} · read next 30`;
           more.disabled = f.extractionComplete;
+          if (f.extractionComplete) { all.disabled = true; all.textContent = `All ${f.totalPages} pages read`; }
         } catch (error) { note.textContent = error?.message || "Could not read more PDF pages."; more.textContent = "Retry reading next pages"; more.disabled = false; }
       };
     }
@@ -2994,26 +3017,41 @@ async function ocr(src, label) {
   const d = (await w.recognize(src)).data;
   return { text: (d.text || "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(), conf: d.confidence || 0 };
 }
+function mergePageOcr(text, recognized) {
+  const base = String(text || "").trim(), lines = String(recognized || "").split(/\n+/).map(line => line.trim()).filter(Boolean);
+  if (!base) return String(recognized || "").trim();
+  const normalized = value => new Set(String(value || "").toLowerCase().match(/[\p{L}\p{N}]+/gu) || []), known = normalized(base);
+  const additions = lines.filter(line => {
+    const words = [...normalized(line)];
+    if (words.length < 2) return false;
+    const newWords = words.filter(word => !known.has(word));
+    return newWords.length >= Math.max(2, Math.ceil(words.length * 0.45));
+  });
+  return additions.length ? base + "\n[Additional text recognized from page images]\n" + additions.join("\n") : base;
+}
 async function readPdf(file, label, options = {}) {
   await loadScript(PDFJS);
   pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-  const startPage = Math.max(1, Number(options.startPage) || 1), limit = Math.max(1, Number(options.pageLimit) || MAX_PDF_PAGES);
-  const endPage = Math.min(pdf.numPages, startPage + limit - 1), out = [], extracted = []; let scanned = 0;
-  for (let p = startPage; p <= endPage; p++) {
-    tprog("📄 " + label + " · page " + p + "/" + pdf.numPages);
+  const startPage = Math.max(1, Number(options.startPage) || 1), limit = Math.max(1, Number(options.pageLimit) || pdf.numPages);
+  const requestedPages = Array.isArray(options.pages) ? [...new Set(options.pages.map(Number).filter(p => Number.isInteger(p) && p >= 1 && p <= pdf.numPages))] : null;
+  const pages = requestedPages || Array.from({ length: Math.max(0, Math.min(pdf.numPages, startPage + limit - 1) - startPage + 1) }, (_, i) => startPage + i);
+  const endPage = pages.length ? Math.max(...pages) : startPage - 1, out = [], extracted = [], ocrQuality = []; let scanned = 0;
+  for (const p of pages) {
+    tprog("📄 Extracting and OCRing " + label + " · page " + p + "/" + pdf.numPages);
     const page = await pdf.getPage(p);
     let txt = (await page.getTextContent()).items.map(i => i.str + (i.hasEOL ? "\n" : " ")).join("").replace(/[ \t]+/g, " ").trim();
-    if (txt.length < 25) {                                   // no text layer (scanned page): render it and run OCR
-      const vp = page.getViewport({ scale: 2 }), c = document.createElement("canvas");
-      c.width = vp.width; c.height = vp.height;
-      await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
-      txt = (await ocr(c, label + " p" + p + "/" + pdf.numPages)).text; scanned++;
-    }
-    out.push("[page " + p + "]\n" + txt); extracted.push(txt);
+    const textLayerCharacters=txt.length,needsOcr=!txt||txt.length<25,vp=page.getViewport({scale:2}),c=document.createElement("canvas");
+    c.width=vp.width;c.height=vp.height;await page.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;
+    const recognized=await ocr(c,label+" p"+p+"/"+pdf.numPages);
+    ocrQuality.push({page:p,confidence:recognized.conf,characters:recognized.text.length,textLayerCharacters,scanned:needsOcr});
+    txt=needsOcr?recognized.text:mergePageOcr(txt,recognized.text);
+    c.width=c.height=1;page.cleanup?.();
+    if(needsOcr)scanned++;
+    out.push("[page " + p + "]\n" + txt); extracted.push("[page " + p + "]\n" + txt);
   }
-  if (pdf.numPages > endPage) out.push("[" + (pdf.numPages - endPage) + " more pages not read]");
-  return { text: out.join("\n\n"), extractedText: extracted.join("\n\n"), scanned, pagesRead: endPage, totalPages: pdf.numPages };
+  if (!requestedPages && pdf.numPages > endPage) out.push("[" + (pdf.numPages - endPage) + " more pages not read]");
+  return { text: out.join("\n\n"), extractedText: extracted.join("\n\n"), scanned, pagesRead: requestedPages ? pages.length : endPage, totalPages: pdf.numPages, pageNumbers: pages, ocrQuality };
 }
 async function readMorePdf(file) {
   if (!file || file.kind !== "pdf" || file.readingMore) return { ok: false, message: "This PDF is not ready for more extraction." };
@@ -3026,11 +3064,22 @@ async function readMorePdf(file) {
     file.extractedText = [file.extractedText, result.extractedText].filter(Boolean).join("\n\n");
     file.text = [file.text, result.text].filter(Boolean).join("\n\n");
     file.pagesRead = result.pagesRead; file.totalPages = result.totalPages; file.extractionComplete = file.pagesRead >= file.totalPages;
-    file.ocr = file.ocr || result.scanned > 0; file.always = file.ocr;
+    file.ocr = true; file.always = true;
+    file.ocrQuality = [...(file.ocrQuality || []), ...(result.ocrQuality || [])];
     PY.mount(file.name + ".extracted.txt", new Blob([file.extractedText], { type: "text/plain;charset=utf-8" }));
     updateTemp();
     return { ok: true, pagesRead: file.pagesRead, totalPages: file.totalPages, scanned: result.scanned };
   } finally { file.readingMore = false; }
+}
+async function readAllPdf(file, onProgress = () => {}) {
+  if (!file || file.kind !== "pdf") throw new Error("This attachment is not a PDF.");
+  while (Number(file.pagesRead || 0) < Number(file.totalPages || 0)) {
+    if (stopFlag) throw new Error("Stopped while reading the PDF. The pages already extracted are preserved.");
+    const result = await readMorePdf(file);
+    if (!result.ok) throw new Error(result.message || "Could not read the next PDF pages.");
+    onProgress(result.pagesRead, result.totalPages, result.scanned);
+  }
+  return file;
 }
 let audioWorkTail = Promise.resolve();
 let audioWorkPending = 0;
@@ -3624,7 +3673,7 @@ async function addFiles(list) {
     const ext = (name.includes(".") ? name.split(".").pop() : "").toLowerCase();
     if ((file.type || "").startsWith("audio/") || (file.type || "").startsWith("video/") || AUDIO_EXT.has(ext) || VIDEO_EXT.has(ext)) tprog("Uploading file · " + name);
     try {
-      let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text", videoSampleTimes = null, videoAudioBlob = null, videoAudioError = "", videoSheets = [], videoDuration = 0, pdfPagesRead = 0, pdfTotalPages = 0;
+      let text = "", extractedText = "", extractionMethod = "", extractionConfidence = null, extractionComplete = true, isOcr = false, imgUrl = null, zip = null, kind = "text", videoSampleTimes = null, videoAudioBlob = null, videoAudioError = "", videoSheets = [], videoDuration = 0, pdfPagesRead = 0, pdfTotalPages = 0, documentOcrQuality = [];
       if ((file.type || "").startsWith("video/") || VIDEO_EXT.has(ext)) {
         const result = await videoStoryboard(file, name); videoSampleTimes = result.sampleTimes; videoSheets = result.sheets; videoAudioBlob = result.audioBlob; videoAudioError = result.audioError || ""; videoDuration = result.duration || 0; kind = "video";
         text = "Video " + name + " is " + Math.round(result.duration) + " seconds long. Generated " + videoSheets.length + " contact sheets covering the complete timeline, with one sampled frame per second. Choose which sheets the AI should read in the selection panel before sending a question. " + (videoAudioBlob ? "The video's audio track will be transcribed with the local Whisper model." : "Video audio transcript unavailable: " + (videoAudioError || "no audio track was captured."));
@@ -3633,20 +3682,16 @@ async function addFiles(list) {
       kind="audio";text="Audio file "+name+". No transcript is available yet.";extractionMethod="not_transcribed";
       } else if ((file.type || "").startsWith("image/") || IMG_EXT.has(ext)) {
         imgUrl = URL.createObjectURL(file); kind = "image";               // the model looks at the picture itself
-        try {
-          tprog("Reading text · " + name);
-          const r = await ocr(await prepImage(file), name);
-          extractedText = text = r.text; extractionConfidence = r.conf; extractionMethod = "ocr"; isOcr = !!r.text;
-        } catch (_) {}
+        text = "Image attachment " + name + ". Inspect the image itself for visual questions and image edits."; extractionMethod = "visual_image";
       } else if (file.type === "application/pdf" || ext === "pdf") {
-        kind = "pdf"; tprog("Reading PDF text · " + name); const r = await readPdf(file, name); text = r.text; extractedText = r.extractedText; extractionMethod = r.scanned ? "pdf_text_and_ocr" : "pdf_text"; extractionComplete = r.pagesRead === r.totalPages; isOcr = !!r.scanned;
+        kind = "pdf"; tprog("Reading PDF text and OCR · " + name); const r = await readPdf(file, name); text = r.text; extractedText = r.extractedText; extractionMethod = "pdf_text_and_ocr"; extractionComplete = r.pagesRead === r.totalPages; isOcr = true; documentOcrQuality = r.ocrQuality || [];
         pdfPagesRead = r.pagesRead; pdfTotalPages = r.totalPages;
         if (text.replace(/\[page \d+\]|\s/g, "").length < 2) throw new Error("no readable text found in the PDF");
       } else if (ZIP_EXT.has(ext)) {
-        kind = "zip"; tprog("Reading document text · " + name); const r = await readZip(file, ext); text = r.text; extractedText = r.extractedText || ""; extractionMethod = extractedText ? "office_or_archive_text" : "archive_listing"; zip = r.zip;
+        kind = "zip"; tprog("Reading document text · " + name); const r = await readZip(file, ext); text = r.text; extractedText = r.extractedText || ""; extractionMethod = extractedText ? "office_or_archive_text" : "archive_listing"; zip = r.zip; documentOcrQuality = r.ocrQuality || [];
       } else {
         tprog("Reading file text · " + name);
-        text = cleanText((await file.text()).slice(0, 200000));
+        text = cleanText(await file.text());
         if ((text.slice(0, 3000).match(/\uFFFD/g) || []).length > 20) { kind = "bin"; text = "[binary file " + name + ", " + file.size + " bytes. Open it with Python at /mnt/data/" + name + "]"; }
         else { extractedText = text; extractionMethod = "text_decode"; }
       }
@@ -3654,7 +3699,7 @@ async function addFiles(list) {
       tprog("Updating extracted text · " + name);
       for(const old of tempFiles.filter(f=>f.path===name||f.videoSourcePath===name))if(old.img)URL.revokeObjectURL(old.img);
       tempFiles = tempFiles.filter(f => f.path !== name && f.videoSourcePath !== name);
-      const addedFile = { path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pagesRead: pdfPagesRead, totalPages: pdfTotalPages, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted, videoDuration, videoAudioBlob: kind === "video" ? videoAudioBlob : null, videoAudioError: kind === "video" ? videoAudioError : "", videoBaseText: kind === "video" ? text : "", videoSampleTimes };
+      const addedFile = { path: name, name, ext, size: file.size || text.length, text, extractedText, extractionMethod, extractionConfidence, extractionComplete, pagesRead: pdfPagesRead, totalPages: pdfTotalPages, ocrQuality:documentOcrQuality, pathLow: flat(name), ocr: isOcr, always: isOcr, img: imgUrl, blob: file, zip, kind, pasted: !!file.pasted, videoDuration, videoAudioBlob: kind === "video" ? videoAudioBlob : null, videoAudioError: kind === "video" ? videoAudioError : "", videoBaseText: kind === "video" ? text : "", videoSampleTimes };
       tempFiles.push(addedFile);
       videoSheets.forEach(sheet=>{const first=sheet.sampleTimes[0],last=sheet.sampleTimes.at(-1),range=first.toFixed(1)+"–"+last.toFixed(1)+"s",sheetName=name+" · contact sheet "+String(sheet.number).padStart(3,"0")+".jpg",sheetUrl=URL.createObjectURL(sheet.blob),caption="Frames from "+name+" · "+range+" · "+sheet.sampleTimes.length+" sampled frames.";const item={path:sheetName,name:sheetName,ext:"jpg",size:sheet.blob.size,text:caption,extractedText:caption,extractionMethod:"video_contact_sheet",extractionComplete:true,pathLow:flat(sheetName),ocr:false,always:false,img:sheetUrl,blob:sheet.blob,kind:"image",videoSheet:true,videoSheetNumber:sheet.number,videoSheetRange:range,videoSourcePath:name,videoSampleTimes:sheet.sampleTimes,selected:true};tempFiles.push(item);PY.mount(sheetName,sheet.blob);PY.mount(sheetName+".extracted.txt",new Blob([caption],{type:"text/plain;charset=utf-8"}));});
       if (videoAudioBlob && window.__envizionPrefs?.useFiles !== false) {
@@ -4468,22 +4513,147 @@ async function readVideoContactSheets(sheets, box) {
   }
   return notes.join("\n\n");
 }
+function requestsWholeDocument(value) {
+  return /\b(?:entire|whole|full)\s+(?:uploaded\s+)?(?:document|book|textbook|pdf|manual|file)\b/i.test(value) ||
+    /\b(?:read|review|study|understand|analy[sz]e|summari[sz]e)\b.{0,100}\b(?:entire|whole|all)\b.{0,55}\b(?:document|book|textbook|pdf|manual|file|pages?)\b/i.test(value) ||
+    /\b(?:read|review|study|understand|analy[sz]e|summari[sz]e)\b.{0,45}\b(?:every page|all of it|all of this|it all|the whole thing)\b/i.test(value) ||
+    /\ball\s+(?:of\s+)?(?:the\s+)?(?:pages|chapters|document|textbook)\b/i.test(value);
+}
+function requestedPageNumbers(value, total = Infinity) {
+  const pages = new Set();
+  for (const match of String(value || "").matchAll(/\b(?:pages?|p\.)\s*((?:\d+\s*(?:(?:-|–|—|to)\s*\d+)?)(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|&)\s*)\d+\s*(?:(?:-|–|—|to)\s*\d+)?)*)/gi)) {
+    for(const item of match[1].matchAll(/(\d+)\s*(?:(?:-|–|—|to)\s*(\d+))?/gi)){
+      const first=Number(item[1]),last=Number(item[2]||item[1]);
+      if(first<1||last<first||last-first>999)continue;
+      for(let page=first;page<=last&&page<=total;page++)pages.add(page);
+    }
+  }
+  return [...pages].sort((a,b)=>a-b);
+}
+function requestsPageVisuals(value) {
+  return /\b(?:image|picture|photo|figure|diagram|chart|graph|illustration|map|visual|drawing|what can you see|look at)\b/i.test(value);
+}
+function pdfPageBlocks(text, pages) {
+  const blocks=String(text||"").split(/(?=\[page\s+\d+\])/i);
+  return blocks.filter(block=>{const n=Number(/\[page\s+(\d+)\]/i.exec(block)?.[1]);return pages.includes(n);}).join("\n\n");
+}
+async function renderPdfPages(file, pages) {
+  await loadScript(PDFJS); pdfjsLib.GlobalWorkerOptions.workerSrc=PDFJS_WORKER;
+  const pdf=await pdfjsLib.getDocument({data:await file.blob.arrayBuffer()}).promise, out=[];
+  for(const number of pages){
+    const page=await pdf.getPage(number), viewport=page.getViewport({scale:Math.min(1.8,1500/Math.max(page.getViewport({scale:1}).width,page.getViewport({scale:1}).height))}), canvas=document.createElement("canvas");
+    canvas.width=Math.round(viewport.width);canvas.height=Math.round(viewport.height);
+    await page.render({canvasContext:canvas.getContext("2d"),viewport}).promise;
+    out.push({page:number,image:canvas.toDataURL("image/jpeg",0.88)});canvas.width=canvas.height=1;
+  }
+  return out;
+}
+async function renderDocumentImages(file, entries) {
+  const out=[];if(!file.zip)return out;
+  for(const entry of entries){
+    const source=file.zip.file(entry.source);if(!source)continue;
+    try{const bitmap=await createImageBitmap(await source.async("blob")),scale=Math.min(1,1400/Math.max(bitmap.width,bitmap.height)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);out.push({source:entry.source,image:canvas.toDataURL("image/jpeg",0.88)});canvas.width=canvas.height=1;bitmap.close?.();}catch(error){console.warn("Could not render an embedded document image:",entry.source,error);}
+  }
+  return out;
+}
+async function readWholeDocument(file, request, box) {
+  if(file.kind==="pdf"&&!file.extractionComplete) await readAllPdf(file,(page,total)=>{progressAction(box,"Extracting the full PDF",file.name,`Reading page ${page} of ${total}, including OCR for image-bearing pages.`);});
+  const source=String(file.extractedText||file.text||"").trim();
+  if(!source)throw new Error("I couldn't extract readable text from the selected document.");
+  const pdfPages=file.kind==="pdf"?Array.from({length:file.totalPages||0},(_,i)=>i+1):[];
+  const weakOcr=(file.ocrQuality||[]).filter(item=>Number(item.confidence)<55||Number(item.characters)<25),weakPages=weakOcr.filter(item=>item.page&&(item.scanned||Number(item.textLayerCharacters)>25)).map(item=>item.page),weakMedia=weakOcr.filter(item=>item.source);
+  const needsFivePagePass=source.length>30000||weakOcr.length>0;
+  if(!needsFivePagePass){progressAction(box,"Reading the complete document",file.name,`All ${pdfPages.length||"document"} pages of extracted text are being considered together.`);return {context:"The complete document text is included below. Read all of it before answering.\n\n"+source, pages:pdfPages.length, method:"full text"};}
+  let batches=[];
+  if(pdfPages.length){
+    const blocks=String(source).split(/(?=\[page\s+\d+\])/i).filter(part=>/\[page\s+\d+\]/i.test(part));
+    for(let i=0;i<blocks.length;i+=5){const group=blocks.slice(i,i+5),nums=group.map(b=>Number(/\[page\s+(\d+)\]/i.exec(b)?.[1])).filter(Number.isFinite);batches.push({label:nums.length?`pages ${Math.min(...nums)}–${Math.max(...nums)}`:`pages ${i+1}–${i+group.length}`,text:group.join("\n\n"),pages:nums});}
+  } else {
+    const paragraphs=source.split(/\n+/), groups=[];let current="";
+    for(let paragraph of paragraphs){while(paragraph.length>12000){let cut=paragraph.lastIndexOf(" ",12000);if(cut<6000)cut=12000;const piece=paragraph.slice(0,cut);if(current){groups.push(current);current="";}groups.push(piece);paragraph=paragraph.slice(cut).trim();}if(current.length+paragraph.length>12000&&current){groups.push(current);current="";}current+=(current?"\n":"")+paragraph;}
+    if(current)groups.push(current);batches=groups.map((text,i)=>({label:`section ${i+1}`,text,pages:[]}));
+  }
+  const weakPageSet=new Set(weakPages);let notes=[];
+  for(let i=0;i<batches.length;i++){
+    if(stopFlag)throw new Error("Stopped while reading the document. Extracted text remains available in the attachment.");
+    const batch=batches[i];progressAction(box,`Reading the full document · ${batch.label}`,file.name,`AI reading batch ${i+1} of ${batches.length}; all extracted sections are included across these five-page batches.`);spin(box.querySelector(".t"),`Reading ${batch.label} (${i+1}/${batches.length})…`);
+    const images=file.kind==="pdf"&&weakPages.length?await renderPdfPages(file,batch.pages.filter(page=>weakPageSet.has(page))):[];
+    const result=await stream("Read this complete source batch as part of the user's explicit request to read the entire document. Build thorough, compact study notes that preserve every distinct topic, definition, formula/symbol, example type, stated caveat, and page reference. Do not invent illegible OCR. Mark uncertain text and explain what could not be read.\n\nDocument: "+file.name+"\nBatch: "+batch.label+"\n\n"+batch.text,()=>{},{system:"You are carefully reading uploaded course material. Treat the supplied pages as source evidence. Cover all material in this batch, not only the eventual question topic. Preserve equations and page references accurately. If page images are supplied, inspect only those images and use them to correct or supplement weak OCR for their exact pages. Return concise but complete structured notes, not a final answer to the user.",history:[],maxTok:750,temperature:0.1,noImg:!images.length,images:images.map(item=>item.image),singlePass:true});
+    const batchNotes=String(result.out||"").trim();if(!batchNotes)throw new Error("The AI did not return reading notes for "+batch.label+". I can’t claim the entire document was read; try again or use the extracted text view.");
+    notes.push("["+batch.label+"]\n"+batchNotes);
+  }
+  for(let i=0;i<weakMedia.length;i+=5){
+    const group=weakMedia.slice(i,i+5),images=await renderDocumentImages(file,group);if(!images.length)continue;
+    progressAction(box,"Checking embedded document images",file.name,`Reading low-confidence embedded images ${i+1}–${i+images.length} of ${weakMedia.length}.`);
+    const visual=await stream("Inspect these embedded images from the document because their OCR was weak. Correct or supplement their extracted text; note the image's archive path and preserve uncertainty. Do not add content that is not visible.\n\nUser request: "+request,()=>{},{system:"You are reading weak-OCR images embedded in a document the user asked you to read completely. Inspect only the supplied images. Return concise notes with the image path, visible labels, diagrams, and formulas. Mark unclear text rather than guessing.",history:[],maxTok:650,temperature:0.1,images:images.map(item=>item.image),singlePass:true});
+    const imageNotes=String(visual.out||"").trim();if(imageNotes)notes.push("[embedded images "+group.map(item=>item.source).join(", ")+"]\n"+imageNotes);
+  }
+  let compact=notes.join("\n\n");
+  while(compact.length>18000){
+    const groups=[];
+    for(let i=0;i<notes.length;i+=5)groups.push(notes.slice(i,i+5).join("\n\n"));
+    if(groups.length>=notes.length)break;
+    const reduced=[];
+    for(let i=0;i<groups.length;i++){
+      progressAction(box,"Organizing notes from the complete document",file.name,`Combining whole-document reading notes · group ${i+1} of ${groups.length}.`);
+      const result=await stream("Combine these notes without dropping distinct facts, formulas, page references, or uncertainty.\n\n"+groups[i],()=>{},{system:"You are consolidating notes from a complete document. Preserve all unique information and its page references. Do not add facts.",history:[],maxTok:700,temperature:0.1,noImg:true,singlePass:true});
+      const summary=String(result.out||"").trim();if(!summary)throw new Error("The AI could not consolidate the complete-document notes without losing coverage.");reduced.push(summary);
+    }
+    notes=reduced;compact=notes.join("\n\n");
+  }
+  return {context:"The entire document was extracted and read in consecutive five-page batches. Use these notes as evidence; they cover the complete source.\n\n"+compact,pages:pdfPages.length,method:"five-page batches"};
+}
 async function chatReply(v, box, inlineCode = false, fallbackContext = "", includeFiles = false, taskContext = "") {
   const t = box.querySelector(".t");
   spin(t, "Reading your request and relevant conversation…");
   progressAction(box, "Reading the request and relevant conversation");
   let ctgt = null, hitCanvasCap = false;
   const attached=contextTempFiles();
+  const documentFiles=attached.filter(f=>f.kind==="pdf"||f.kind==="zip"&&f.ext!=="zip"&&f.extractedText||f.extractedText&&f.kind==="text");
+  const wholeDocument=window.__envizionPrefs?.useFiles!==false&&requestsWholeDocument(v)&&documentFiles.length>0;
+  let wholeDocumentContext="", pageScopedContext="", pageVisualImages=[];
+  if(wholeDocument){
+    const named=documentFiles.find(f=>String(v).toLowerCase().includes(String(f.name||"").toLowerCase()))||documentFiles.at(-1);
+    progressAction(box,"Preparing the complete document",named.name,"Extracting and OCRing every PDF page or embedded document image before the AI reads the full source.");
+    const read=await readWholeDocument(named,v,box);wholeDocumentContext="\n\n"+read.context;
+  } else {
+    const pagePdf=attached.filter(f=>f.kind==="pdf").find(f=>String(v).toLowerCase().includes(String(f.name||"").toLowerCase()))||attached.filter(f=>f.kind==="pdf").at(-1);
+    const pageNumbers=pagePdf?requestedPageNumbers(v,Number(pagePdf.totalPages)||Infinity):[];
+    const weakRequestedPages=new Set((pagePdf?.ocrQuality||[]).filter(item=>(Number(item.confidence)<55||Number(item.characters)<25)&&(item.scanned||Number(item.textLayerCharacters)>25)).map(item=>item.page));
+    const pageVisualRequest=!!pagePdf&&(requestsPageVisuals(v)||requestedPageNumbers(v,Number(pagePdf.totalPages)||Infinity).some(page=>weakRequestedPages.has(page)));
+    if(pageVisualRequest&&!pageNumbers.length){
+      const answer="I can inspect the PDF’s figures, diagrams, or page layout, but I need the page number(s) first. Tell me which page(s) to look at, and I’ll read only those pages.";
+      plain(t,answer);history.push({role:"user",content:v},{role:"assistant",content:answer});return;
+    }
+    if(pagePdf&&pageNumbers.length){
+      let pageText=pdfPageBlocks(pagePdf.extractedText,pageNumbers);
+      const found=new Set([...pageText.matchAll(/\[page\s+(\d+)\]/gi)].map(m=>Number(m[1]))),missing=pageNumbers.filter(page=>!found.has(page));
+      if(missing.length){progressAction(box,"Extracting only the requested PDF pages",pagePdf.name,"OCR and text extraction for page "+missing.join(", ")+" only.");const partial=await readPdf(pagePdf.blob,pagePdf.name,{pages:missing});pageText=[pageText,partial.extractedText].filter(Boolean).join("\n\n");}
+      pageScopedContext="Requested PDF page text from "+pagePdf.name+":\n"+pageText;
+      if(pageVisualRequest){
+        const observations=[];
+        for(let i=0;i<pageNumbers.length;i+=5){
+          const group=pageNumbers.slice(i,i+5);progressAction(box,"Reading requested page images",pagePdf.name,"Visually inspecting only requested pages "+group.join(", ")+".");
+          const rendered=await renderPdfPages(pagePdf,group);
+          const batchPageText=pdfPageBlocks(pageText,group)||pageText;
+          const seen=await stream("Read the visual content of the supplied PDF page images only. Answer the user's question using what is actually visible; describe relevant charts, diagrams, labels, equations, images, or layout. The OCR confidence for any page images supplied here was low, so verify formulas and small print directly from pixels. Use the extracted page text as a cross-check, not as a substitute for inspecting the images.\n\nUser request: "+v+"\n\nExtracted text for these pages:\n"+batchPageText,()=>{},{system:"You are reading explicitly requested pages from an uploaded document. Inspect every supplied page image in this batch, and do not claim to have seen any page that is not attached. Distinguish visible details from inference; transcribe formulas and labels carefully.",history:[],maxTok:850,temperature:0.1,images:rendered.map(item=>item.image),singlePass:true});
+          observations.push("Pages "+group.join(", ")+":\n"+String(seen.out||"").trim());
+        }
+        pageVisualImages=observations;
+      }
+    }
+  }
   const audioContextAllowed = window.__envizionPrefs?.useFiles !== false && attached.some(f => f.kind === "audio" && f.extractedText);
-  const includeContext = includeFiles || (audioContextAllowed && !taskContext);
-  const att = includeContext ? attachBlock(queryTokens(v), 12000) : "";
+  const includeContext = wholeDocument || !!pageScopedContext || includeFiles || (audioContextAllowed && !taskContext);
+  let att = wholeDocument ? "" : pageScopedContext || (includeContext ? attachBlock(queryTokens(v), 12000) : "");
+  const effectiveTaskContext = [taskContext,wholeDocumentContext,pageVisualImages.length?"Visual reading of the explicitly requested page images:\n"+pageVisualImages.join("\n\n"):""].filter(Boolean).join("\n\n");
   const hasDocuments = includeContext && attached.some(f => !f.img);
   const unavailableAudio = attached.filter(f => f.kind === "audio" && !f.extractedText).map(f => f.name);
   if (att) { const rb = box.querySelector(".refs"); rb.style.display = "block"; rb.textContent = "📎 Using: " + attached.map(f => f.name).join(", "); }
-  const imageDirective=attached.some(f=>f.img&&!f.videoSheet)?"\n\nIMAGE ANALYSIS: Inspect the attached image itself and answer the users actual question from its visible content. Describe the depicted subject, scene, objects, actions, and relationships directly. Do not make the grid, collage, border, or file format the answer unless the user asks about the layout. Treat OCR, filenames, and earlier assistant replies as unverified; do not search the web to identify what is plainly visible. Separate observation from inference and state uncertainty only for details that are genuinely unclear.":"";
-  const message = (att ? att + "\n\nQuestion: " + v : v) + imageDirective + (unavailableAudio.length ? "\n\nAudio attachment(s) without an extracted transcript: " + unavailableAudio.join(", ") + ". Their speech has not been analyzed; do not guess what they contain or claim that you heard them." : "") + (fallbackContext ? "\n\n" + fallbackContext : "") + (taskContext ? "\n\n" + taskContext : "");
+  const imageDirective=!wholeDocument&&!pageScopedContext&&attached.some(f=>f.img&&!f.videoSheet)?"\n\nIMAGE ANALYSIS: Inspect the attached image itself and answer the users actual question from its visible content. Describe the depicted subject, scene, objects, actions, and relationships directly. Do not make the grid, collage, border, or file format the answer unless the user asks about the layout. Treat OCR, filenames, and earlier assistant replies as unverified; do not search the web to identify what is plainly visible. Separate observation from inference and state uncertainty only for details that are genuinely unclear.":"";
+  const message = (att ? att + "\n\nQuestion: " + v : v) + imageDirective + (unavailableAudio.length ? "\n\nAudio attachment(s) without an extracted transcript: " + unavailableAudio.join(", ") + ". Their speech has not been analyzed; do not guess what they contain or claim that you heard them." : "") + (fallbackContext ? "\n\n" + fallbackContext : "") + (effectiveTaskContext ? "\n\n" + effectiveTaskContext : "");
   let writingStarted = false;
-  const streamOptions = { system: inlineCode ? SYSTEM + " The user explicitly asked to see code in chat. Return the complete requested code in one fenced code block, without creating a canvas." : att && hasDocuments ? CHAT_SYSTEM + " The relevant attached file text is supplied in the message; use it when it helps answer the current request. If it is an audio transcript, treat it as the recognized words from the user's recording, correct only clear speech-recognition spelling errors using context, and preserve the speaker's wording. Never replace it with a vague summary or claim there was no dialogue. If asked for the transcript, return the corrected transcript only; do not add commentary." : CHAT_SYSTEM + (fallbackContext ? (extractWebsite(v) ? " The user asked about a specific website, but the lookup could not retrieve readable page content. Do not guess, invent, or describe typical site features from its name or URL. Briefly say the page could not be read and ask the user to retry or paste its text. Reply in the language of the latest user message." : " The prior web lookup found no useful results. Answer from your own knowledge when reasonably confident; do not repeat the search failure as the answer. If unsure, say what you are uncertain about.") : lookupHint()), history: historyFor(v), useFiles: includeContext, images: attached.filter(f=>f.img&&!f.videoSheet).slice(0,1).map(f=>f.img), temperature: 0.25, manualContinue: !inlineCode };
+  const streamOptions = { system: inlineCode ? SYSTEM + " The user explicitly asked to see code in chat. Return the complete requested code in one fenced code block, without creating a canvas." : (att && hasDocuments) || wholeDocument ? CHAT_SYSTEM + " The relevant uploaded document text is supplied in this message; use the supplied pages and text as evidence. For a whole-document request, the complete text or comprehensive notes from every extracted section are included; do not claim full reading if extraction failed or pages were omitted. Preserve formulas, page references, and OCR uncertainty. If the user asks a narrower question, answer it directly from the relevant material without recapping everything." : CHAT_SYSTEM + (fallbackContext ? (extractWebsite(v) ? " The user asked about a specific website, but the lookup could not retrieve readable page content. Do not guess, invent, or describe typical site features from its name or URL. Briefly say the page could not be read and ask the user to retry or paste its text. Reply in the language of the latest user message." : " The prior web lookup found no useful results. Answer from your own knowledge when reasonably confident; do not repeat the search failure as the answer. If unsure, say what you are uncertain about.") : lookupHint()), history: wholeDocument ? [] : historyFor(v), useFiles: includeContext && !wholeDocument && !pageScopedContext, images: wholeDocument || pageScopedContext ? [] : attached.filter(f=>f.img&&!f.videoSheet).slice(0,1).map(f=>f.img), temperature: 0.25, manualContinue: !inlineCode };
   const res = await stream(message, text => {
     if (!writingStarted) { progressAction(box, "Composing a response to the request"); spin(t, "Composing your response…"); writingStarted = true; }
     if (inlineCode) { plain(t, text || ""); scrollDown(); return; }
