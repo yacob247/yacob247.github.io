@@ -33,7 +33,7 @@
   modal.innerHTML = `<section class="ie-window" role="dialog" aria-modal="true" aria-label="Image editor">
     <header><strong>Image editor</strong><span class="ie-name"></span><button type="button" data-ie="close">Close</button></header>
     <nav class="ie-tools" aria-label="Image editing tools">
-      <button type="button" data-ie="auto-bg">Remove flat background</button><button type="button" data-ie="auto-crop">Trim transparent edges</button><button type="button" data-ie="crop">Crop selection</button><button type="button" data-ie="blur">Blur selection</button><button type="button" data-ie="copy">Copy selection as layer</button><button type="button" data-ie="move">Move selection</button><button type="button" data-ie="sample">Pick background color</button><span class="ie-swatch" aria-label="No color sampled"></span><button type="button" data-ie="remove-bg" disabled>Remove picked color</button><button type="button" data-ie="undo" disabled>Undo</button>
+      <button type="button" data-ie="auto-bg">Remove flat background</button><button type="button" data-ie="auto-crop">Trim transparent edges</button><button type="button" data-ie="mask">Draw persistent mask</button><button type="button" data-ie="crop">Crop to selection</button><button type="button" data-ie="blur">Blur selection</button><button type="button" data-ie="repair">Repair selected area</button><button type="button" data-ie="copy">Copy selection as layer</button><button type="button" data-ie="move">Cut selection to layer</button><button type="button" data-ie="clear-selection">Clear selection</button><button type="button" data-ie="sample">Pick background color</button><span class="ie-swatch" aria-label="No color sampled"></span><button type="button" data-ie="remove-bg" disabled>Remove picked color</button><button type="button" data-ie="undo" disabled>Undo</button>
     </nav>
     <div class="ie-work"><div class="ie-stage"><canvas></canvas></div><aside class="ie-side">
       <label for="ie-element-prompt">Generate an object to add</label><input id="ie-element-prompt" type="text" maxlength="350" placeholder="e.g. three small cats">
@@ -43,6 +43,10 @@
       <label for="ie-tolerance">Background color tolerance <span class="ie-tolerance-value">38</span></label><input id="ie-tolerance" type="range" min="5" max="120" value="38">
       <p class="ie-hint">Auto removal detects a mostly uniform color touching the image edges, then removes only connected matching pixels. It is designed for flat generated backdrops; detailed photo backgrounds need a segmentation model. Manual picking works on the active layer, or the base image if no layer is active.</p>
       <label for="ie-blur-radius">Blur strength <span class="ie-blur-value">12</span> px</label><input id="ie-blur-radius" type="range" min="2" max="48" value="12">
+      <label for="ie-brightness">Brightness <span data-ie-value="brightness">100</span>%</label><input id="ie-brightness" type="range" min="50" max="150" value="100">
+      <label for="ie-contrast">Contrast <span data-ie-value="contrast">100</span>%</label><input id="ie-contrast" type="range" min="50" max="150" value="100">
+      <label for="ie-saturation">Color saturation <span data-ie-value="saturation">100</span>%</label><input id="ie-saturation" type="range" min="0" max="200" value="100">
+      <button type="button" data-ie="adjust">Apply color adjustments</button>
       <div class="ie-sep"></div>
       <label for="ie-width">Resize dimensions · pixels</label><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><input id="ie-width" type="number" min="1" max="8192" step="1" style="width:100%;box-sizing:border-box;padding:7px;border:1px solid #484848;border-radius:8px;background:#111;color:#eee"><input id="ie-height" type="number" min="1" max="8192" step="1" style="width:100%;box-sizing:border-box;padding:7px;border:1px solid #484848;border-radius:8px;background:#111;color:#eee"></div>
       <label><input id="ie-lock-ratio" type="checkbox" checked> Keep aspect ratio</label><button type="button" data-ie="resize">Apply resize</button><button type="button" data-ie="enlarge">Enlarge 2× · standard resampling</button><p class="ie-hint">Standard enlargement adds pixels using browser resampling; it does not invent image detail. AI upscaling needs a separate model.</p>
@@ -57,7 +61,7 @@
   const canvas = modal.querySelector("canvas"), ctx = canvas.getContext("2d");
   const base = document.createElement("canvas"), baseCtx = base.getContext("2d", { willReadFrequently: true });
   const status = modal.querySelector(".ie-status"), removeBg = modal.querySelector('[data-ie="remove-bg"]'), undoBtn = modal.querySelector('[data-ie="undo"]');
-  let sourceName = "edited-image.png", selection = null, drag = null, layer = null, sample = null, picking = false, undoStack = [];
+  let sourceName = "edited-image.png", selection = null, lassoPoints = null, maskMode = false, drawingMask = false, drag = null, layer = null, sample = null, picking = false, undoStack = [];
   const maxSide = 4096, maxPixels = 16777216;
   const say = text => { status.textContent = text; };
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -68,16 +72,18 @@
     return { canvas: copy, x: value.x, y: value.y, w: value.w, h: value.h };
   };
   function remember() {
-    undoStack.push({ image: baseCtx.getImageData(0, 0, base.width, base.height), layer: cloneLayer(layer) });
+    undoStack.push({ image: baseCtx.getImageData(0, 0, base.width, base.height), layer: cloneLayer(layer), selection: selection ? { ...selection } : null, lassoPoints: lassoPoints?.map(p => ({ ...p })) || null });
     if (undoStack.length > 5) undoStack.shift();
     undoBtn.disabled = false;
   }
   function paint() {
     ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(base, 0, 0);
     if (layer) ctx.drawImage(layer.canvas, layer.x, layer.y, layer.w, layer.h);
-    if (selection) {
-      ctx.save(); ctx.strokeStyle = "#ffd166"; ctx.lineWidth = Math.max(1, canvas.width / 700); ctx.setLineDash([8, 5]);
-      ctx.strokeRect(selection.x, selection.y, selection.w, selection.h); ctx.restore();
+    const points = lassoPoints?.length > 2 ? lassoPoints : selection ? [{x:selection.x,y:selection.y},{x:selection.x+selection.w,y:selection.y},{x:selection.x+selection.w,y:selection.y+selection.h},{x:selection.x,y:selection.y+selection.h}] : null;
+    if (points?.length) {
+      ctx.save(); ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y); points.slice(1).forEach(p => ctx.lineTo(p.x, p.y)); if (lassoPoints?.length > 2 && !drawingMask) ctx.closePath();
+      if (lassoPoints?.length > 2 && !drawingMask) { ctx.fillStyle = "#39d7ff25"; ctx.fill(); }
+      ctx.strokeStyle = drawingMask ? "#00e5ff" : "#ffd166"; ctx.lineWidth = Math.max(2, canvas.width / 700); ctx.setLineDash(drawingMask ? [] : [8, 5]); ctx.stroke(); ctx.restore();
     }
   }
   function commitLayer() {
@@ -89,6 +95,10 @@
     return { x: clamp((event.clientX - r.left) * canvas.width / r.width, 0, canvas.width - 1), y: clamp((event.clientY - r.top) * canvas.height / r.height, 0, canvas.height - 1) };
   }
   function rectFromSelection() {
+    if (lassoPoints?.length > 2) {
+      const xs = lassoPoints.map(p => p.x), ys = lassoPoints.map(p => p.y), x = clamp(Math.floor(Math.min(...xs)), 0, canvas.width - 1), y = clamp(Math.floor(Math.min(...ys)), 0, canvas.height - 1), right = clamp(Math.ceil(Math.max(...xs)), x + 1, canvas.width), bottom = clamp(Math.ceil(Math.max(...ys)), y + 1, canvas.height);
+      return { x, y, w: right - x, h: bottom - y };
+    }
     if (!selection || Math.abs(selection.w) < 2 || Math.abs(selection.h) < 2) return null;
     const x = clamp(Math.floor(Math.min(selection.x, selection.x + selection.w)), 0, canvas.width - 1);
     const y = clamp(Math.floor(Math.min(selection.y, selection.y + selection.h)), 0, canvas.height - 1);
@@ -96,24 +106,67 @@
     const bottom = clamp(Math.ceil(Math.max(selection.y, selection.y + selection.h)), y + 1, canvas.height);
     return { x, y, w: right - x, h: bottom - y };
   }
+  function selectionMask(bounds) {
+    if (!bounds) return null;
+    const mask = document.createElement("canvas"); mask.width = bounds.w; mask.height = bounds.h;
+    const mctx = mask.getContext("2d"); mctx.fillStyle = "#fff"; mctx.beginPath();
+    const points = lassoPoints?.length > 2 ? lassoPoints : selection ? [{x:selection.x,y:selection.y},{x:selection.x+selection.w,y:selection.y},{x:selection.x+selection.w,y:selection.y+selection.h},{x:selection.x,y:selection.y+selection.h}] : [];
+    if (!points.length) return null;
+    mctx.moveTo(points[0].x - bounds.x, points[0].y - bounds.y); points.slice(1).forEach(p => mctx.lineTo(p.x - bounds.x, p.y - bounds.y)); mctx.closePath(); mctx.fill(); return mask;
+  }
+  function applyMaskToCanvas(target, bounds, mask) { const tctx = target.getContext("2d"); tctx.globalCompositeOperation = "destination-in"; tctx.drawImage(mask, 0, 0, bounds.w, bounds.h); tctx.globalCompositeOperation = "source-over"; }
   function doCrop() {
     commitLayer(); const r = rectFromSelection(); if (!r) return say("Drag to select the area you want to crop first.");
-    remember(); const image = baseCtx.getImageData(r.x, r.y, r.w, r.h); canvas.width = base.width = r.w; canvas.height = base.height = r.h; baseCtx.putImageData(image, 0, 0); selection = null; paint(); say("Cropped to the selected area.");
+    remember(); const cut = document.createElement("canvas"); cut.width = r.w; cut.height = r.h; cut.getContext("2d").drawImage(base, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h); const mask = selectionMask(r); if (mask) applyMaskToCanvas(cut, r, mask);
+    canvas.width = base.width = r.w; canvas.height = base.height = r.h; baseCtx.clearRect(0,0,r.w,r.h); baseCtx.drawImage(cut,0,0);
+    if (lassoPoints?.length > 2) { lassoPoints = lassoPoints.map(p => ({x:p.x-r.x,y:p.y-r.y})); selection = null; } else { selection = {x:0,y:0,w:r.w,h:r.h,startX:0,startY:0}; lassoPoints = null; }
+    paint(); say("Cropped to the persistent selection mask. The selected object remains available for more edits.");
   }
   function blurSelection() {
     commitLayer(); const r = rectFromSelection(); if (!r) return say("Drag around the area you want blurred first.");
     const radius = clamp(Number(modal.querySelector("#ie-blur-radius")?.value || 12), 2, 48);
-    remember(); const blurred = document.createElement("canvas"); blurred.width = base.width; blurred.height = base.height;
-    const bctx = blurred.getContext("2d"); bctx.filter = `blur(${radius}px)`; bctx.drawImage(base, 0, 0); bctx.filter = "none";
-    const patch = bctx.getImageData(r.x, r.y, r.w, r.h); baseCtx.putImageData(patch, r.x, r.y); selection = null; paint(); say("Blurred the selected area. You can undo this edit.");
+    remember(); const blurred = document.createElement("canvas"); blurred.width = r.w; blurred.height = r.h;
+    const bctx = blurred.getContext("2d"); bctx.filter = `blur(${radius}px)`; bctx.drawImage(base, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h); bctx.filter = "none";
+    const mask = selectionMask(r); if (mask) applyMaskToCanvas(blurred, r, mask); baseCtx.drawImage(blurred, r.x, r.y); paint(); say("Blurred only the selected mask. The selection stays active for the next operation.");
+  }
+  function repairSelection() {
+    commitLayer(); const r = rectFromSelection(); if (!r) return say("Draw a persistent mask around the object to repair the image underneath it.");
+    const mask = selectionMask(r); if (!mask) return say("The selection mask is empty. Draw around the area again.");
+    const image = baseCtx.getImageData(0, 0, base.width, base.height).data, sampleStep = Math.max(1, Math.floor(Math.min(r.w, r.h) / 24));
+    let rr=0, gg=0, bb=0, count=0;
+    for (let y=Math.max(0,r.y-8); y<Math.min(base.height,r.y+r.h+8); y+=sampleStep) for (let x=Math.max(0,r.x-8); x<Math.min(base.width,r.x+r.w+8); x+=sampleStep) {
+      if (x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h) continue; const p=(y*base.width+x)*4; rr+=image[p];gg+=image[p+1];bb+=image[p+2];count++;
+    }
+    if (!count) return say("There is not enough surrounding image to repair this selection.");
+    const targetColor=[rr/count,gg/count,bb/count], candidates=[];
+    for (const dy of [-1,0,1]) for (const dx of [-1,0,1]) {
+      if (!dx&&!dy) continue; let x=r.x+dx*(r.w+8),y=r.y+dy*(r.h+8);
+      if (x<0||y<0||x+r.w>base.width||y+r.h>base.height) continue;
+      let sr=0,sg=0,sb=0,n=0;
+      for(let py=y;py<y+r.h;py+=sampleStep)for(let px=x;px<x+r.w;px+=sampleStep){const p=(py*base.width+px)*4;sr+=image[p];sg+=image[p+1];sb+=image[p+2];n++;}
+      const color=[sr/Math.max(1,n),sg/Math.max(1,n),sb/Math.max(1,n)],score=color.reduce((sum,v,i)=>sum+(v-targetColor[i])**2,0); candidates.push({x,y,score});
+    }
+    if (!candidates.length) return say("No clean neighboring patch fits this selection. Keep the mask active and use a copied layer or add a generated replacement.");
+    candidates.sort((a,b)=>a.score-b.score); const best=candidates[0], patch=document.createElement("canvas");patch.width=r.w;patch.height=r.h;
+    patch.getContext("2d").drawImage(base,best.x,best.y,r.w,r.h,0,0,r.w,r.h);
+    const feather=document.createElement("canvas");feather.width=r.w;feather.height=r.h;const fctx=feather.getContext("2d");fctx.filter=`blur(${Math.max(2,Math.min(18,Math.round(Math.min(r.w,r.h)*0.035)))}px)`;fctx.drawImage(mask,0,0);fctx.filter="none";
+    const blend=patch.getContext("2d");blend.globalCompositeOperation="destination-in";blend.drawImage(feather,0,0);blend.globalCompositeOperation="source-over";
+    remember();baseCtx.drawImage(patch,r.x,r.y);paint();say("Repaired inside the mask from the closest-matching nearby texture. The rest of the image is preserved; inspect the seam and undo if needed.");
+  }
+  function applyAdjustments() {
+    const target=layer?layer.canvas:base, brightness=Number(modal.querySelector("#ie-brightness").value),contrast=Number(modal.querySelector("#ie-contrast").value),saturation=Number(modal.querySelector("#ie-saturation").value);
+    const adjusted=document.createElement("canvas");adjusted.width=target.width;adjusted.height=target.height;const actx=adjusted.getContext("2d");actx.filter=`brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%)`;actx.drawImage(target,0,0);actx.filter="none";
+    if(layer){remember();layer.canvas=adjusted;paint();say("Applied brightness, contrast, and saturation to the active layer. The selection mask remains active.");return;}
+    const r=rectFromSelection();if(r){const mask=selectionMask(r),patch=document.createElement("canvas");patch.width=r.w;patch.height=r.h;patch.getContext("2d").drawImage(adjusted,r.x,r.y,r.w,r.h,0,0,r.w,r.h);if(mask)applyMaskToCanvas(patch,r,mask);remember();baseCtx.drawImage(patch,r.x,r.y);}else{remember();baseCtx.drawImage(adjusted,0,0);}
+    paint();say("Applied brightness, contrast, and saturation " +(r?"inside the persistent selection mask.":"to the image.")+" The selection remains active.");
   }
   function resizeTo(width, height, preserve = true) {
     commitLayer(); width = Math.round(Number(width)); height = Math.round(Number(height));
     if (!(width > 0 && height > 0) || width > 8192 || height > 8192 || width * height > 16777216) return say("Choose dimensions up to 8,192 pixels per side and 16 megapixels total.");
     if (preserve) { const ratio = Math.min(width / base.width, height / base.height); width = Math.max(1, Math.round(base.width * ratio)); height = Math.max(1, Math.round(base.height * ratio)); }
-    remember(); const resized = document.createElement("canvas"); resized.width = width; resized.height = height;
+    const oldW=base.width,oldH=base.height,sx=width/oldW,sy=height/oldH; remember(); const resized = document.createElement("canvas"); resized.width = width; resized.height = height;
     const rctx = resized.getContext("2d"); rctx.imageSmoothingEnabled = true; rctx.imageSmoothingQuality = "high"; rctx.drawImage(base, 0, 0, width, height);
-    canvas.width = base.width = width; canvas.height = base.height = height; baseCtx.drawImage(resized, 0, 0); selection = null; paint();
+    canvas.width = base.width = width; canvas.height = base.height = height; baseCtx.drawImage(resized, 0, 0); if(lassoPoints)lassoPoints=lassoPoints.map(p=>({x:p.x*sx,y:p.y*sy})); if(selection)selection={...selection,x:selection.x*sx,y:selection.y*sy,w:selection.w*sx,h:selection.h*sy,startX:selection.startX*sx,startY:selection.startY*sy}; paint();
     modal.querySelector("#ie-width").value = width; modal.querySelector("#ie-height").value = height; say(`Resized to ${width} × ${height} px using high-quality browser resampling.`);
   }
   function applyResize() {
@@ -125,9 +178,10 @@
     commitLayer(); const r = rectFromSelection(); if (!r) return say("Drag to select the part you want first.");
     remember(); const cut = document.createElement("canvas"); cut.width = r.w; cut.height = r.h;
     cut.getContext("2d").drawImage(base, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
-    if (move) baseCtx.clearRect(r.x, r.y, r.w, r.h);
-    layer = { canvas: cut, x: r.x, y: r.y, w: r.w, h: r.h }; selection = null;
-    say(move ? "Drag the selected piece to its new position." : "Drag the copied piece to where you want it."); paint();
+    const mask = selectionMask(r); if (mask) applyMaskToCanvas(cut, r, mask);
+    if (move) { const clear = selectionMask(r); baseCtx.save(); baseCtx.globalCompositeOperation = "destination-out"; if (clear) baseCtx.drawImage(clear, r.x, r.y); else baseCtx.clearRect(r.x, r.y, r.w, r.h); baseCtx.restore(); }
+    layer = { canvas: cut, x: r.x, y: r.y, w: r.w, h: r.h };
+    say(move ? "Cut the masked piece to its own transparent layer. The mask remains active; drag the layer to place it." : "Copied the masked piece to a transparent layer. The mask remains active; drag the layer to place it."); paint();
   }
   function edgeBackground(image, width, height) {
     const d = image.data, step = Math.max(1, Math.floor(Math.min(width, height) / 100)), bins = new Map();
@@ -214,19 +268,21 @@
   }
   async function generateLayer() {
     const prompt = modal.querySelector("#ie-element-prompt").value.trim();
-    if (!prompt) return say("Describe the object you want to add first.");
-    if (typeof window.__envGenerateImage !== "function") return say("Enable Image generation in Settings and wait for the model to load.");
+    if (!prompt) { say("Describe the object you want to add first."); return false; }
+    if (typeof window.__envGenerateImage !== "function") { say("Enable Image generation in Settings and wait for the model to load."); return false; }
     commitLayer(); const button = modal.querySelector('[data-ie="generate"]'); button.disabled = true;
     say("Generating an isolated object, then automatically removing its flat background and trimming transparent edges.");
     try {
       const result = await window.__envGenerateImage("Isolated subject: " + prompt + ". Centered, fully visible, on a perfectly flat pure green background (#00ff00), even lighting, no shadows on the background, no text or extra objects.", (stage, message, percent) => say((stage === "load" ? "Loading model · " : "Generating · ") + message + (Number.isFinite(percent) ? " · " + Math.round(percent) + "%" : "")));
       const objectCanvas = document.createElement("canvas"); objectCanvas.width = result.imageData.width; objectCanvas.height = result.imageData.height;
       objectCanvas.getContext("2d").putImageData(result.imageData, 0, 0);
-      const scale = Math.min(1, canvas.width * 0.62 / objectCanvas.width, canvas.height * 0.62 / objectCanvas.height);
-      layer = { canvas: objectCanvas, x: Math.round((canvas.width - objectCanvas.width * scale) / 2), y: Math.round((canvas.height - objectCanvas.height * scale) / 2), w: objectCanvas.width * scale, h: objectCanvas.height * scale };
+      const targetBox=rectFromSelection()||{x:canvas.width*.19,y:canvas.height*.19,w:canvas.width*.62,h:canvas.height*.62};
+      const scale = Math.min(targetBox.w * 0.94 / objectCanvas.width, targetBox.h * 0.94 / objectCanvas.height);
+      layer = { canvas: objectCanvas, x: Math.round(targetBox.x+(targetBox.w-objectCanvas.width*scale)/2), y: Math.round(targetBox.y+(targetBox.h-objectCanvas.height*scale)/2), w: objectCanvas.width * scale, h: objectCanvas.height * scale };
       paint(); const cleaned = await removeAutoBackground(true);
       if (layer) say(cleaned ? "Object generated, background cleaned, and transparent border trimmed. Drag it into place, then save." : "Object generated, but its background was not flat enough for automatic removal. Use Pick background color, then Auto-crop transparent edges.");
-    } catch (error) { say(error?.message || "Could not generate that object."); }
+      return !!layer;
+    } catch (error) { say(error?.message || "Could not generate that object."); return false; }
     finally { button.disabled = false; }
   }
   function download() {
@@ -244,7 +300,7 @@
       catch (error) { say(error?.message || "Could not attach the edited image."); }
     }, "image/png");
   }
-  async function open(source, name = "image.png") {
+  async function open(source, name = "image.png", options = {}) {
     try {
       let bitmap;
       if (typeof source === "string") { const response = await fetch(source); if (!response.ok) throw new Error("Could not read this image."); bitmap = await createImageBitmap(await response.blob()); }
@@ -252,18 +308,51 @@
       const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
       canvas.width = base.width = Math.max(1, Math.round(bitmap.width * scale)); canvas.height = base.height = Math.max(1, Math.round(bitmap.height * scale));
       baseCtx.clearRect(0, 0, base.width, base.height); baseCtx.drawImage(bitmap, 0, 0, base.width, base.height); bitmap.close?.();
-      sourceName = String(name || "image.png"); selection = null; layer = null; sample = null; picking = false; undoStack = []; undoBtn.disabled = true; removeBg.disabled = true;
-    modal.querySelector(".ie-name").textContent = sourceName; modal.querySelector("#ie-element-prompt").value = ""; modal.querySelector(".ie-swatch").style.background = "transparent"; paint();
-      modal.classList.add("open"); say("Use Auto remove flat background for a plain backdrop, then Auto-crop transparent edges. Use Pick background color for a specific region.");
+      sourceName = String(name || "image.png"); selection = null; lassoPoints = null; maskMode = false; drawingMask = false; layer = null; sample = null; picking = false; undoStack = []; undoBtn.disabled = true; removeBg.disabled = true;
+      if (Array.isArray(options.maskPath) && options.maskPath.length > 2) lassoPoints = options.maskPath.map(p => ({ x: clamp(Number(p.x) * base.width / 1000, 0, base.width), y: clamp(Number(p.y) * base.height / 1000, 0, base.height) }));
+      else if (options.selectionBox) { const b = options.selectionBox; selection = { x:Number(b.x)*base.width/1000, y:Number(b.y)*base.height/1000, w:Number(b.width)*base.width/1000, h:Number(b.height)*base.height/1000, startX:Number(b.x)*base.width/1000, startY:Number(b.y)*base.height/1000 }; }
+    modal.querySelector(".ie-name").textContent = sourceName; modal.querySelector("#ie-element-prompt").value = String(options.layerPrompt || ""); modal.querySelector(".ie-swatch").style.background = "transparent"; paint();
+      modal.classList.add("open"); say(lassoPoints ? "Persistent selection mask loaded. Crop it, blur it, copy it, or cut it to a transparent layer; the mask stays active until cleared." : "Draw a persistent mask to select an object, then crop, blur, copy, or cut that exact shape to its own layer.");
       modal.querySelector("#ie-width").value = base.width; modal.querySelector("#ie-height").value = base.height;
     } catch (error) { say(error?.message || "Could not open the image."); modal.classList.add("open"); }
+  }
+  async function replaceWithGeneratedLayer(source, name, options = {}) {
+    await open(source, name, options);
+    if (typeof window.__envGenerateImage !== "function") return { ok:false, reason:"generation-disabled" };
+    const generated = await generateLayer();
+    if (!generated || !layer) return { ok:false, reason:"generation-failed" };
+    commitLayer();
+    const blob = await new Promise(resolve => base.toBlob(resolve, "image/png"));
+    if (!blob) return { ok:false, reason:"export-failed" };
+    modal.classList.remove("open");
+    return { ok:true, blob, name:String(name || "image.png").replace(/\.[^.]+$/, "") + "-edited.png" };
+  }
+  function normalizedSelection(target, box, path) {
+    const points = Array.isArray(path) && path.length > 2 ? path.map(p => ({ x: Number(p.x) * target.width / 1000, y: Number(p.y) * target.height / 1000 })) : null;
+    let bounds;
+    if (points) { const xs=points.map(p=>p.x),ys=points.map(p=>p.y),x=clamp(Math.floor(Math.min(...xs)),0,target.width-1),y=clamp(Math.floor(Math.min(...ys)),0,target.height-1),right=clamp(Math.ceil(Math.max(...xs)),x+1,target.width),bottom=clamp(Math.ceil(Math.max(...ys)),y+1,target.height);bounds={x,y,w:right-x,h:bottom-y}; }
+    else if (box) { const x=clamp(Math.round(Number(box.x)*target.width/1000),0,target.width-1),y=clamp(Math.round(Number(box.y)*target.height/1000),0,target.height-1),right=clamp(Math.round((Number(box.x)+Number(box.width))*target.width/1000),x+1,target.width),bottom=clamp(Math.round((Number(box.y)+Number(box.height))*target.height/1000),y+1,target.height);bounds={x,y,w:right-x,h:bottom-y}; }
+    if (!bounds || bounds.w<2 || bounds.h<2) return null;
+    const mask=document.createElement("canvas");mask.width=bounds.w;mask.height=bounds.h;const mctx=mask.getContext("2d");mctx.fillStyle="#fff";mctx.beginPath();
+    if(points){mctx.moveTo(points[0].x-bounds.x,points[0].y-bounds.y);points.slice(1).forEach(p=>mctx.lineTo(p.x-bounds.x,p.y-bounds.y));mctx.closePath();mctx.fill();}
+    else {mctx.fillRect(0,0,bounds.w,bounds.h);}
+    return { bounds, mask };
+  }
+  function repairMaskedRegion(target, region) {
+    const {bounds:r,mask}=region, data=target.getContext("2d",{willReadFrequently:true}).getImageData(0,0,target.width,target.height).data, step=Math.max(1,Math.floor(Math.min(r.w,r.h)/24));
+    let rr=0,gg=0,bb=0,n=0;
+    for(let y=Math.max(0,r.y-8);y<Math.min(target.height,r.y+r.h+8);y+=step)for(let x=Math.max(0,r.x-8);x<Math.min(target.width,r.x+r.w+8);x+=step){if(x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h)continue;const p=(y*target.width+x)*4;rr+=data[p];gg+=data[p+1];bb+=data[p+2];n++;}
+    if(!n)return false;const color=[rr/n,gg/n,bb/n], candidates=[];
+    for(const dy of [-1,0,1])for(const dx of [-1,0,1]){if(!dx&&!dy)continue;const x=r.x+dx*(r.w+8),y=r.y+dy*(r.h+8);if(x<0||y<0||x+r.w>target.width||y+r.h>target.height)continue;let cr=0,cg=0,cb=0,cn=0;for(let py=y;py<y+r.h;py+=step)for(let px=x;px<x+r.w;px+=step){const p=(py*target.width+px)*4;cr+=data[p];cg+=data[p+1];cb+=data[p+2];cn++;}const c=[cr/Math.max(1,cn),cg/Math.max(1,cn),cb/Math.max(1,cn)];candidates.push({x,y,score:c.reduce((sum,v,i)=>sum+(v-color[i])**2,0)});}
+    if(!candidates.length)return false;candidates.sort((a,b)=>a.score-b.score);const src=candidates[0],patch=document.createElement("canvas");patch.width=r.w;patch.height=r.h;patch.getContext("2d").drawImage(target,src.x,src.y,r.w,r.h,0,0,r.w,r.h);
+    const feather=document.createElement("canvas");feather.width=r.w;feather.height=r.h;const f=feather.getContext("2d");f.filter=`blur(${Math.max(2,Math.min(18,Math.round(Math.min(r.w,r.h)*0.035)))}px)`;f.drawImage(mask,0,0);f.filter="none";const pctx=patch.getContext("2d");pctx.globalCompositeOperation="destination-in";pctx.drawImage(feather,0,0);pctx.globalCompositeOperation="source-over";target.getContext("2d").drawImage(patch,r.x,r.y);return true;
   }
   async function autoProcess(source, name, options = {}) {
     const bitmap = typeof source === "string" ? await createImageBitmap(await (async () => { const r = await fetch(source); if (!r.ok) throw new Error("Could not read the attached image."); return r.blob(); })()) : await createImageBitmap(source);
     const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height), Math.sqrt(maxPixels / (bitmap.width * bitmap.height))), target = document.createElement("canvas");
     target.width = Math.max(1, Math.round(bitmap.width * scale)); target.height = Math.max(1, Math.round(bitmap.height * scale));
     target.getContext("2d", { willReadFrequently: true }).drawImage(bitmap, 0, 0, target.width, target.height); bitmap.close?.();
-    let removed = false, cropped = false, blurred = false, resized = false;
+    let removed = false, cropped = false, blurred = false, resized = false, removedObject = false;
     if (options.removeBackground) {
       const image = target.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, target.width, target.height), detected = edgeBackground(image, target.width, target.height);
       if (!detected) return { ok: false, message: "I couldn't find a flat background touching the image edges. This photo needs a subject-segmentation model for a reliable automatic cutout." };
@@ -271,20 +360,26 @@
       if (!seeds.length) return { ok: false, message: "The background color was not consistently connected at the edges. Nothing was changed." };
       await removeConnectedColor(target, detected.color, seeds, tolerance); removed = true;
     }
+    if (options.eraseBox) {
+      const region=normalizedSelection(target,options.eraseBox,options.erasePath);
+      if(!region)return {ok:false,message:"I couldn't build a reliable selection mask for that object; the original image is unchanged."};
+      if(!repairMaskedRegion(target,region))return {ok:false,message:"There is not enough nearby image texture to repair under that mask. The original is unchanged; use the editor's copy or layer tools instead."};
+      removedObject=true;
+    }
     let targetCropped = false;
     if (options.cropBox) {
-      const b = options.cropBox, x = Math.round(clamp(Number(b.x), 0, 1000) * target.width / 1000), y = Math.round(clamp(Number(b.y), 0, 1000) * target.height / 1000), right = Math.round(clamp(Number(b.x) + Number(b.width), 0, 1000) * target.width / 1000), bottom = Math.round(clamp(Number(b.y) + Number(b.height), 0, 1000) * target.height / 1000), w = right - x, h = bottom - y;
-      if (![b.x, b.y, b.width, b.height].every(value => Number.isFinite(Number(value))) || w < 2 || h < 2) return { ok: false, message: "The requested subject could not be located precisely enough to crop." };
-      const cut = document.createElement("canvas"); cut.width = w; cut.height = h; cut.getContext("2d").drawImage(target, x, y, w, h, 0, 0, w, h);
+      const b=options.cropBox,region=normalizedSelection(target,b,options.cropPath),r=region?.bounds,x=r?.x||0,y=r?.y||0,w=r?.w||0,h=r?.h||0;
+      if ((!options.cropPath && (!b || ![b.x, b.y, b.width, b.height].every(value => Number.isFinite(Number(value))))) || w < 2 || h < 2) return { ok: false, message: "The requested subject could not be located precisely enough to crop." };
+      const cut = document.createElement("canvas"); cut.width = w; cut.height = h; cut.getContext("2d").drawImage(target, x, y, w, h, 0, 0, w, h); if(region?.mask){const c=cut.getContext("2d");c.globalCompositeOperation="destination-in";c.drawImage(region.mask,0,0);c.globalCompositeOperation="source-over";}
       target.width = w; target.height = h; target.getContext("2d").drawImage(cut, 0, 0); cropped = true; targetCropped = true;
     } else if (options.crop) cropped = !!cropCanvasToAlpha(target);
     if (options.blur || options.blurBox) {
       const b = options.blurBox || { x: 0, y: 0, width: 1000, height: 1000 };
-      const x = Math.round(clamp(Number(b.x), 0, 1000) * target.width / 1000), y = Math.round(clamp(Number(b.y), 0, 1000) * target.height / 1000), right = Math.round(clamp(Number(b.x) + Number(b.width), 0, 1000) * target.width / 1000), bottom = Math.round(clamp(Number(b.y) + Number(b.height), 0, 1000) * target.height / 1000), w = right - x, h = bottom - y;
-      if (![b.x, b.y, b.width, b.height].every(value => Number.isFinite(Number(value))) || w < 2 || h < 2) return { ok: false, message: "I couldn't locate a reliable area to blur, so the original is unchanged." };
+      const region=normalizedSelection(target,b,options.blurPath),r=region?.bounds,x=r?.x||0,y=r?.y||0,w=r?.w||0,h=r?.h||0;
+      if ((!options.blurPath && (!b || ![b.x, b.y, b.width, b.height].every(value => Number.isFinite(Number(value))))) || w < 2 || h < 2) return { ok: false, message: "I couldn't locate a reliable area to blur, so the original is unchanged." };
       const blurredCanvas = document.createElement("canvas"); blurredCanvas.width = target.width; blurredCanvas.height = target.height;
       const blurCtx = blurredCanvas.getContext("2d"); blurCtx.filter = `blur(${clamp(Number(options.blurRadius || 14), 2, 48)}px)`; blurCtx.drawImage(target, 0, 0); blurCtx.filter = "none";
-      const patch = blurCtx.getImageData(x, y, w, h); target.getContext("2d").putImageData(patch, x, y); blurred = true;
+      const patch=document.createElement("canvas");patch.width=w;patch.height=h;patch.getContext("2d").drawImage(blurredCanvas,x,y,w,h,0,0,w,h);if(region?.mask){const pctx=patch.getContext("2d");pctx.globalCompositeOperation="destination-in";pctx.drawImage(region.mask,0,0);pctx.globalCompositeOperation="source-over";}target.getContext("2d").drawImage(patch,x,y); blurred = true;
     }
     if (options.resize || options.upscale || options.width || options.height) {
       let width = Number(options.width) || (options.upscale ? Math.round(target.width * clamp(Number(options.scale || 2), 2, 4)) : target.width);
@@ -297,14 +392,15 @@
       const scaledCtx = scaled.getContext("2d"); scaledCtx.imageSmoothingEnabled = true; scaledCtx.imageSmoothingQuality = "high"; scaledCtx.drawImage(target, 0, 0, width, height);
       target.width = width; target.height = height; target.getContext("2d").drawImage(scaled, 0, 0); resized = width !== bitmap.width || height !== bitmap.height;
     }
-    if (!removed && !cropped && !blurred && !resized) return { ok: false, message: options.crop ? "There are no transparent outer edges to crop. Specify which part of the image you want cropped." : "No automatic image edit was requested." };
+    if (!removed && !removedObject && !cropped && !blurred && !resized) return { ok: false, message: options.crop ? "There are no transparent outer edges to crop. Specify which part of the image you want cropped." : "No automatic image edit was requested." };
     const blob = await new Promise(resolve => target.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("The edited image could not be exported.");
-    return { ok: true, blob, name: String(name || "image.png").replace(/\.[^.]+$/, "") + "-edited.png", removed, cropped, targetCropped, blurred, resized, width: target.width, height: target.height };
+    return { ok: true, blob, name: String(name || "image.png").replace(/\.[^.]+$/, "") + "-edited.png", removed, removedObject, cropped, targetCropped, blurred, resized, width: target.width, height: target.height };
   }
 
   canvas.addEventListener("pointerdown", event => {
     const p = point(event); canvas.setPointerCapture?.(event.pointerId);
+    if (maskMode) { drawingMask = true; lassoPoints = [p]; selection = null; paint(); return; }
     if (picking) {
       picking = false;
       if (layer && p.x >= layer.x && p.x <= layer.x + layer.w && p.y >= layer.y && p.y <= layer.y + layer.h) sample = { layer: true, x: p.x, y: p.y };
@@ -318,6 +414,7 @@
   });
   canvas.addEventListener("pointermove", event => {
     const p = point(event);
+    if (drawingMask) { const prior = lassoPoints[lassoPoints.length - 1]; if (Math.hypot(p.x-prior.x,p.y-prior.y) >= Math.max(2,canvas.width/1200)) { lassoPoints.push(p); paint(); } return; }
     if (drag && layer) {
       const x = clamp(drag.lx + p.x - drag.x, 0, canvas.width - layer.w), y = clamp(drag.ly + p.y - drag.y, 0, canvas.height - layer.h);
       if (sample?.layer) { sample.x += x - layer.x; sample.y += y - layer.y; }
@@ -325,14 +422,18 @@
     }
     else if (selection) { selection.w = p.x - selection.startX; selection.h = p.y - selection.startY; paint(); }
   });
-  const stopDrag = () => { if (drag) { drag = null; say("Layer placed. Continue editing or save the composite."); } };
+  const stopDrag = () => { if (drawingMask) { drawingMask = false; maskMode = false; modal.querySelector('[data-ie="mask"]').classList.remove("on"); if (lassoPoints?.length < 3) lassoPoints = null; paint(); say(lassoPoints ? "Freehand selection mask saved and active. It stays available until you clear or redraw it." : "Draw a larger loop to create the mask."); return; } if (drag) { drag = null; say("Layer placed. Continue editing or save the composite."); } };
   canvas.addEventListener("pointerup", stopDrag); canvas.addEventListener("pointercancel", stopDrag);
   modal.addEventListener("click", event => {
     const button = event.target.closest("[data-ie]"); if (!button) return;
     const action = button.dataset.ie;
     if (action === "close") { modal.classList.remove("open"); return; }
+    if (action === "mask") { maskMode = !maskMode; button.classList.toggle("on", maskMode); say(maskMode ? "Draw a closed loop around the object. The mask will persist for crop, blur, copy, cut, and layer placement." : "Mask drawing off. The current selection mask remains active."); return; }
+    if (action === "clear-selection") { lassoPoints = null; selection = null; drawingMask = false; paint(); say("Selection mask cleared. Image layers and pixels were left unchanged."); return; }
     if (action === "crop") doCrop();
     if (action === "blur") blurSelection();
+    if (action === "repair") repairSelection();
+    if (action === "adjust") applyAdjustments();
     if (action === "resize") applyResize();
     if (action === "enlarge") resizeTo(base.width * 2, base.height * 2, false);
     if (action === "auto-crop") autoCrop();
@@ -342,14 +443,15 @@
     if (action === "sample") { picking = true; say("Click the background color you want to make transparent."); }
     if (action === "remove-bg") removeSampledBackground().catch(error => say(error?.message || "Background removal failed."));
     if (action === "generate") generateLayer();
-    if (action === "undo" && undoStack.length) { const previous = undoStack.pop(); canvas.width = base.width = previous.image.width; canvas.height = base.height = previous.image.height; baseCtx.putImageData(previous.image, 0, 0); layer = previous.layer; undoBtn.disabled = !undoStack.length; selection = null; paint(); say("Last image edit undone."); }
+    if (action === "undo" && undoStack.length) { const previous = undoStack.pop(); canvas.width = base.width = previous.image.width; canvas.height = base.height = previous.image.height; baseCtx.putImageData(previous.image, 0, 0); layer = previous.layer; selection = previous.selection; lassoPoints = previous.lassoPoints; undoBtn.disabled = !undoStack.length; paint(); say("Last image edit undone. The previous selection mask was restored."); }
     if (action === "save") download();
     if (action === "attach") attach();
   });
   modal.querySelector("#ie-tolerance").addEventListener("input", event => { modal.querySelector(".ie-tolerance-value").textContent = event.target.value; });
   modal.querySelector("#ie-quality").addEventListener("input", event => { modal.querySelector(".ie-quality-value").textContent = event.target.value; });
   modal.querySelector("#ie-blur-radius")?.addEventListener("input", event => { modal.querySelector(".ie-blur-value").textContent = event.target.value; });
+  ["brightness","contrast","saturation"].forEach(key=>modal.querySelector("#ie-"+key)?.addEventListener("input",event=>{const label=modal.querySelector('[data-ie-value="'+key+'"]');if(label)label.textContent=event.target.value;}));
   modal.addEventListener("click", event => { if (event.target === modal) modal.classList.remove("open"); });
   document.addEventListener("keydown", event => { if (event.key === "Escape") modal.classList.remove("open"); });
-  window.EnvImageTools = { open, autoProcess };
+  window.EnvImageTools = { open, autoProcess, replaceWithGeneratedLayer };
 })();

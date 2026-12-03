@@ -307,8 +307,8 @@ button,summary,select,label:has(input),.chat-entry,.tab{-webkit-tap-highlight-co
 h1,h2,h3{text-wrap:balance}
 
 /* ---------- sidebar ---------- */
-#chat-sidebar{position:relative;isolation:isolate;background:linear-gradient(180deg,#181818,#111)}
-#chat-sidebar::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(280px 200px at 0 0,color-mix(in srgb,var(--acc) 11%,transparent),transparent 72%)}
+#chat-sidebar{position:relative;isolation:isolate;background:#191d26}
+#chat-sidebar::before{content:none}
 .sidebar-brand{background:linear-gradient(90deg,#fff,var(--acc-hi) 55%,var(--acc));-webkit-background-clip:text;background-clip:text;color:transparent;letter-spacing:.03em}
 #ch-new{position:relative;overflow:hidden}
 #ch-new::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(110deg,transparent 30%,#fff6 50%,transparent 70%);transform:translateX(-125%);transition:transform .8s var(--ease)}
@@ -4233,22 +4233,34 @@ function isImageGenerationRequest(value) {
 function requestedImageEdit(value) {
   const text = String(value || "").trim();
   if (/^(?:how|why|what|which|is|are|do|does)\b/i.test(text)) return null;
+  const objectVerb = /\b(?:remove|erase|delete|take\s+out|replace|swap|change)\b/i;
+  const replacementMatch = /\b(?:replace|swap|change)\s+(?:the\s+|this\s+|that\s+|old\s+|existing\s+|current\s+)?(.+?)\s+with\s+(?:a\s+|an\s+|the\s+)?(.+?)(?:[.!?]|$)/i.exec(text);
+  const objectMatch = /\b(?:remove|erase|delete|take\s+out|replace|swap|change)\s+(?:the\s+|this\s+|that\s+|old\s+|existing\s+|current\s+)?(.+?)(?=\s+(?:while\s+keeping|while\s+leaving|and\s+replace|and\s+add|but\s+keep|but\s+leave|with|from\s+the\s+image|from\s+this\s+image|in\s+the\s+image|in\s+this\s+image)\b|[,.!?]|$)/i.exec(text);
+  const targetCandidate = objectMatch?.[1] || replacementMatch?.[1] || "";
+  const contextualObjectEdit = !targetCandidate && /\b(?:remove|erase|delete|take\s+out|replace|swap|change)\s+(?:it|that|this)\b/i.test(text)
+    ? history.slice(-8).map(turn => String(turn.content || "")).reverse().find(turn => /\b(?:logo|watermark|sticker|sign|label|icon|mark|blemish|object)\b/i.test(turn))?.match(/\b(?:logo|watermark|sticker|sign|label|icon|mark|blemish|object)\b/i)?.[0] || ""
+    : "";
+  const objectEdit = objectVerb.test(text) && !!(targetCandidate || contextualObjectEdit) && /\b(?:logo|watermark|object|person|text|sticker|sign|label|item|subject|thing|icon|mark|blemish|spot|element)\b/i.test(targetCandidate || contextualObjectEdit);
+  const replacement = !!replacementMatch || (objectEdit && /\b(?:and\s+)?replace\b/i.test(text));
+  const objectTarget = targetCandidate || contextualObjectEdit;
+  const replacementDescription = replacementMatch?.[2] || (replacement ? (text.match(/\breplace\s+(?:it|that|the\s+logo|the\s+object)?\s+with\s+(?:a\s+|an\s+|the\s+)?(.+?)(?:[.!?]|$)/i)?.[1] || "a new original version of the selected object") : "");
   const background = /\b(?:remove|erase|delete|clear|cut\s+out)\b.{0,45}\b(?:background|backdrop)\b|\b(?:background|backdrop)\b.{0,35}\b(?:remove|erase|delete|clear|transparent)\b|\b(?:make|turn)\b.{0,30}\b(?:background|backdrop)\b.{0,24}\btransparent\b|\btransparent\s+(?:image\s+)?background\b/i.test(text);
   const crop = /\b(?:auto.?crop|crop|trim)\b/i.test(text);
   const blur = /\b(?:blur|pixelate|censor|obscure)\b/i.test(text);
   const upscale = /\b(?:upscale|upscaling|enlarge|increase\s+(?:the\s+)?resolution)\b/i.test(text);
   const resize = upscale || /\b(?:resize|change\s+(?:the\s+)?dimensions?)\b/i.test(text);
-  if (!background && !crop && !blur && !resize) return null;
+  const erase = objectEdit && /\b(?:remove|erase|delete|take\s+out)\b/i.test(text);
+  if (!background && !crop && !blur && !resize && !erase && !replacement) return null;
   const autoCrop = background || /\bauto.?crop\b|\b(?:transparent|alpha)\s+(?:outer\s+)?edges?\b/i.test(text);
   const dimensions = /\b(?:to\s+)?(\d{2,5})\s*(?:px|pixels?)?\s*[x×]\s*(\d{2,5})\s*(?:px|pixels?)?\b/i.exec(text);
   const width = dimensions ? Number(dimensions[1]) : (upscale ? null : Number(/\bwidth\s*(?:to|=|:)?\s*(\d{2,5})\s*(?:px|pixels?)?\b/i.exec(text)?.[1] || 0) || null);
   const height = dimensions ? Number(dimensions[2]) : (upscale ? null : Number(/\bheight\s*(?:to|=|:)?\s*(\d{2,5})\s*(?:px|pixels?)?\b/i.exec(text)?.[1] || 0) || null);
-  return { removeBackground: background, crop: background || crop, autoCrop, blur, resize, upscale, width, height, scale: Number(/\b(2|4)\s*x\b/i.exec(text)?.[1] || (upscale ? 2 : 1)) };
+  return { removeBackground: background, crop: background || crop, autoCrop, blur, resize, upscale, erase, replace: replacement, target: objectTarget.trim(), replacementDescription: replacementDescription.trim(), width, height, scale: Number(/\b(2|4)\s*x\b/i.exec(text)?.[1] || (upscale ? 2 : 1)) };
 }
-async function locateImageCropBox(file, request, context) {
-  const system = "You are a precise image-region locator. Inspect the attached image itself and locate only the visual subject or region requested for cropping or blurring. Conversation context may clarify a short follow-up such as 'the logo'; treat earlier assistant descriptions as fallible and use the image as ground truth. Return only JSON: {\"found\":true,\"x\":0,\"y\":0,\"width\":0,\"height\":0}, using integer coordinates from 0 to 1000 relative to the full image, origin at top-left. Make a tight rectangle around the whole requested subject with about 4 percent padding. If the named subject is not visibly present or cannot be identified, return {\"found\":false}. Do not guess.";
-  const prompt = "Latest image edit request: " + request + (context ? "\nRecent conversation for resolving references:\n" + context : "") + "\nLocate the requested crop or blur region in the attached image. Return JSON only.";
-  const answer = await stream(prompt, () => {}, { images: [file.img], history: [], system, maxTok: 120, temperature: 0, singlePass: true });
+async function locateImageCropBox(file, request, context, guideImage = "") {
+  const system = "You are a precise image-region locator for an image editor. Inspect the attached image itself and locate the exact object or region the user wants cropped, blurred, removed, repaired, or replaced. If a second image is supplied, it is a temporary copy with the user's hand-drawn guide: use the mark to identify the target, and never treat the guide mark as image content. Conversation context may clarify a short follow-up; treat earlier assistant descriptions as fallible and use the image as ground truth. Return only JSON: {\"found\":true,\"x\":0,\"y\":0,\"width\":0,\"height\":0}, using integer coordinates from 0 to 1000 relative to the full image, origin at top-left. Make a tight rectangle around the requested object with about 4 percent padding. If the named subject is not visibly present or cannot be identified, return {\"found\":false}. Do not guess.";
+  const prompt = "Latest image edit request: " + request + (context ? "\nRecent conversation for resolving references:\n" + context : "") + "\nLocate the exact target object/region in the original image for this edit. If there is a second, marked copy, use the freehand mark to identify the intended target. Return JSON only.";
+  const answer = await stream(prompt, () => {}, { images: guideImage ? [file.img, guideImage] : [file.img], history: [], system, maxTok: 120, temperature: 0, singlePass: true });
   const match = /\{[\s\S]*\}/.exec(answer.out || "");
   if (!match) throw new Error("I couldn't reliably locate the requested area, so I left the original image unchanged.");
   let box; try { box = JSON.parse(match[0]); } catch (_) { throw new Error("I couldn't reliably locate the requested area, so I left the original image unchanged."); }
@@ -4257,25 +4269,113 @@ async function locateImageCropBox(file, request, context) {
     throw new Error("I couldn't reliably locate that subject in the image, so I left the original unchanged.");
   return { x: values[0], y: values[1], width: values[2], height: values[3] };
 }
+function requestImageRegionGuide(file, box, request) {
+  return new Promise(resolve => {
+    const t = box.querySelector(".t"), panel = document.createElement("section"), stage = document.createElement("div");
+    panel.style.cssText = "max-width:620px;margin:10px 0;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--panel)";
+    const heading = document.createElement("strong"); heading.textContent = "Mark the area for the AI";
+    const hint = document.createElement("p"); hint.textContent = "Draw one closed loop around the target. It becomes a reusable selection mask for the requested edit; the guide marks never become part of the saved image. Redraw to replace it."; hint.style.cssText = "margin:5px 0 10px;color:var(--muted,#aaa);font-size:13px";
+    stage.style.cssText = "position:relative;display:grid;place-items:center;max-height:58vh;overflow:hidden;border-radius:10px;background:#111;touch-action:none";
+    const image = document.createElement("img"); image.src = file.img; image.alt = "Image to mark for the requested crop"; image.draggable = false; image.style.cssText = "display:block;max-width:100%;max-height:58vh;width:auto;height:auto;object-fit:contain;user-select:none";
+    const ink = document.createElement("canvas"); ink.setAttribute("aria-label", "Draw a guide around the requested image area"); ink.style.cssText = "position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair";
+    stage.append(image, ink);
+    const statusLine = document.createElement("div"); statusLine.setAttribute("role", "status"); statusLine.style.cssText = "min-height:20px;margin:6px 0;color:var(--muted,#aaa);font-size:12px"; statusLine.textContent = "Waiting for the image…";
+    const controls = document.createElement("div"); controls.style.cssText = "display:flex;gap:7px;flex-wrap:wrap";
+    const button = (label, primary = false) => { const el = document.createElement("button"); el.type = "button"; el.textContent = label; el.style.cssText = "padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:" + (primary ? "var(--accent,#4f8df7)" : "var(--bubble,#292b2f)") + ";color:var(--text,#fff);cursor:pointer;font:inherit"; return el; };
+    const useGuide = button("Use my guide", true), clear = button("Clear marks"), automatic = button("Let AI locate it"), cancel = button("Cancel"); useGuide.disabled = true;
+    controls.append(useGuide, clear, automatic, cancel); panel.append(heading, hint, stage, statusLine, controls); t.replaceChildren(panel);
+    const ctx = ink.getContext("2d"); let drawing = false, marked = false, settled = false, resizeObserver = null, points = [];
+    const finish = result => { if (settled) return; settled = true; window.removeEventListener("keydown", onKey); resizeObserver?.disconnect(); resolve(result); };
+    const onKey = event => { if (event.key === "Escape") finish({ cancelled: true }); };
+    const resizeInk = () => {
+      if (!image.naturalWidth || !image.clientWidth || !image.clientHeight) return;
+      ink.width = image.naturalWidth; ink.height = image.naturalHeight;
+      ink.style.width = image.clientWidth + "px"; ink.style.height = image.clientHeight + "px";
+      ink.style.left = image.offsetLeft + "px"; ink.style.top = image.offsetTop + "px";
+      if (marked) { marked = false; points = []; useGuide.disabled = true; statusLine.textContent = "Image resized. Please redraw your guide."; }
+    };
+    const actionHint = /\b(?:remove|erase|delete|replace|swap)\b/i.test(request) ? "Draw a loop around the object to remove or replace." : /\bblur|pixelate|censor|obscure\b/i.test(request) ? "Draw around the area to blur; only the masked area will change." : "Draw a loop around the subject to crop it as a transparent cutout.";
+    image.onload = () => { resizeInk(); statusLine.textContent = actionHint; };
+    image.onerror = () => { statusLine.textContent = "Could not preview this attachment."; automatic.disabled = useGuide.disabled = true; };
+    const position = event => { const r = ink.getBoundingClientRect(); return { x: (event.clientX - r.left) * ink.width / r.width, y: (event.clientY - r.top) * ink.height / r.height }; };
+    ink.addEventListener("pointerdown", event => {
+      if (!ink.width) return; event.preventDefault(); ink.setPointerCapture(event.pointerId); ctx.clearRect(0, 0, ink.width, ink.height); drawing = true; marked = true;
+      const p = position(event); points = [p]; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineCap = ctx.lineJoin = "round"; ctx.lineWidth = Math.max(12, ink.width / 75); ctx.strokeStyle = "#00e5ff"; ctx.shadowColor = "#06131acc"; ctx.shadowBlur = Math.max(5, ink.width / 180); ctx.stroke();
+      useGuide.disabled = false; statusLine.textContent = "Mask marked. Add more to the loop if needed, then choose Use my guide.";
+    });
+    ink.addEventListener("pointermove", event => { if (!drawing) return; const p = position(event); points.push(p); ctx.lineTo(p.x, p.y); ctx.stroke(); });
+    const endStroke = () => { drawing = false; };
+    ink.addEventListener("pointerup", endStroke); ink.addEventListener("pointercancel", endStroke);
+    clear.onclick = () => { ctx.clearRect(0, 0, ink.width, ink.height); points = []; marked = false; useGuide.disabled = true; statusLine.textContent = "Marks cleared. Draw a new guide around the target."; };
+    useGuide.onclick = () => {
+      try {
+        const composite = document.createElement("canvas"); composite.width = ink.width; composite.height = ink.height;
+        const compositeCtx = composite.getContext("2d"); compositeCtx.drawImage(image, 0, 0, composite.width, composite.height); compositeCtx.drawImage(ink, 0, 0);
+        const xs=points.map(p=>p.x),ys=points.map(p=>p.y), maskPath=points.length>2?points.map(p=>({x:Math.round(p.x/composite.width*1000),y:Math.round(p.y/composite.height*1000)})):null;
+        const selectionBox=points.length>2?{x:Math.round(Math.min(...xs)/composite.width*1000),y:Math.round(Math.min(...ys)/composite.height*1000),width:Math.max(1,Math.round((Math.max(...xs)-Math.min(...xs))/composite.width*1000)),height:Math.max(1,Math.round((Math.max(...ys)-Math.min(...ys))/composite.height*1000))}:null;
+        finish({ guideImage: composite.toDataURL("image/jpeg", 0.9), marked: true, maskPath, selectionBox });
+      } catch (_) { statusLine.textContent = "I couldn’t prepare the guide image. Try Let AI locate it, or attach the image again."; }
+    };
+    automatic.onclick = () => finish({ guideImage: "", marked: false }); cancel.onclick = () => finish({ cancelled: true });
+    window.addEventListener("keydown", onKey); if (image.complete) image.onload();
+    resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(resizeInk) : null;
+    resizeObserver?.observe(image);
+  });
+}
 async function editAttachedImageReply(file, options, request, box, context = "") {
   const t = box.querySelector(".t");
   const semanticCrop = options.crop && !options.autoCrop;
   const semanticBlur = options.blur && /\b(?:logo|face|person|license\s*plate|text|address|number|object|background|area|part|region|\bthe\b.{0,45})\b/i.test(request);
-  const locateRegion = semanticCrop || semanticBlur;
+  const semanticErase = options.erase;
+  const semanticReplace = options.replace;
+  const locateRegion = semanticCrop || semanticBlur || semanticErase || semanticReplace;
   progressAction(box, locateRegion ? "Locating the requested image area" : options.removeBackground ? "Removing the image background and trimming it" : options.resize ? "Resizing the image" : "Editing the attached image", file.name, "Using the attached image and recent conversation to choose the requested operation.");
   spin(t, locateRegion ? "Locating the requested image area…" : "Editing the attached image locally…");
   try {
-    const regionBox = locateRegion ? await locateImageCropBox(file, request, context) : null;
-    const processOptions = { ...options, ...(semanticCrop ? { cropBox: regionBox } : {}), ...(semanticBlur ? { blurBox: regionBox } : {}) };
-    const result = await window.EnvImageTools.autoProcess(file.blob || file.img, file.name, processOptions);
+    let guideImage = "", guide = null;
+    if (locateRegion) {
+      guide = await requestImageRegionGuide(file, box, request);
+      if (guide?.cancelled) { plain(t, "Image edit cancelled. The original image was left unchanged."); return; }
+      guideImage = guide?.guideImage || "";
+      progressAction(box, "Locating the requested image area", file.name, guideImage ? "Using your temporary drawing as a guide; it will not be included in the crop." : "Reading the original image to locate the requested area.");
+      spin(t, guideImage ? "Finding the object inside your guide…" : "Locating the requested image area…");
+    }
+    const regionBox = locateRegion ? await locateImageCropBox(file, request, context, guideImage) : null;
+    const maskPath = guide?.maskPath || null;
+    const processOptions = { ...options,
+      ...((semanticErase || semanticReplace) ? { eraseBox: guide?.selectionBox || regionBox, erasePath: maskPath } : {}),
+      ...(semanticCrop ? { cropBox: guide?.selectionBox || regionBox, cropPath: maskPath } : {}),
+      ...(semanticBlur ? { blurBox: guide?.selectionBox || regionBox, blurPath: maskPath } : {}) };
+    let result = await window.EnvImageTools.autoProcess(file.blob || file.img, file.name, processOptions);
     if (!result.ok) {
       const message = result.message || "I couldn't safely apply that automatic edit.";
       plain(t, message); history.push({ role: "user", content: request }, { role: "assistant", content: message }); return;
     }
+    let replacementPending = false;
+    if (semanticReplace) {
+      const layerPrompt = options.replacementDescription || (options.target ? "An original replacement for " + options.target : "A new logo that fits this image");
+      const selection = { maskPath, selectionBox: guide?.selectionBox || regionBox, layerPrompt };
+      const generated = await window.EnvImageTools.replaceWithGeneratedLayer(result.blob, result.name, selection);
+      if (generated.ok) result = { ...result, blob:generated.blob, name:generated.name, replacedObject:true };
+      else { replacementPending = true; if (generated.reason !== "generation-disabled") window.EnvImageTools.open(result.blob, result.name, selection); }
+    }
     const preview = document.createElement("figure"), image = document.createElement("img"), caption = document.createElement("figcaption"), actions = document.createElement("div");
     preview.className = "generated-image-result"; image.src = URL.createObjectURL(result.blob); image.alt = "Edited image"; image.style.cssText = "display:block;max-width:min(100%,640px);max-height:70vh;border-radius:12px";
-    caption.textContent = result.targetCropped ? "Cropped to the requested subject" : [result.removed && "Flat-color background removed", result.cropped && "transparent edges trimmed", result.blurred && "selected area blurred", result.resized && `resized to ${result.width} × ${result.height}`].filter(Boolean).join(" · ") + " · original attached image preserved";
-    const edit = document.createElement("button"); edit.type = "button"; edit.className = "pbtn"; edit.textContent = "Continue editing"; edit.onclick = () => window.EnvImageTools.open(result.blob, result.name);
+    caption.textContent = result.targetCropped ? "Cropped to the requested subject" : [result.removed && "Flat-color background removed", result.removedObject && (result.replacedObject ? "selected object removed and replacement generated" : "selected area repaired from nearby image texture"), replacementPending && "replacement prompt and persistent mask loaded in the editor", result.cropped && "transparent edges trimmed", result.blurred && "selected area blurred", result.resized && `resized to ${result.width} × ${result.height}`].filter(Boolean).join(" · ") + " · original attached image preserved";
+    const edit = document.createElement("button"); edit.type = "button"; edit.className = "pbtn"; edit.textContent = replacementPending ? "Generate replacement layer" : "Continue editing";
+    const persistentSelection = result.targetCropped ? {} : { maskPath, selectionBox: guide?.selectionBox || regionBox };
+    edit.onclick = async () => {
+      if (!replacementPending) return window.EnvImageTools.open(result.blob, result.name, persistentSelection);
+      edit.disabled = true; edit.textContent = "Generating replacement…";
+      const generated = await window.EnvImageTools.replaceWithGeneratedLayer(result.blob, result.name, { ...persistentSelection, layerPrompt: options.replacementDescription || "A new logo that fits this image" });
+      if (!generated.ok) { edit.disabled = false; edit.textContent = "Open replacement editor"; return; }
+      result = { ...result, blob:generated.blob, name:generated.name, replacedObject:true };
+      replacementPending = false; image.src = URL.createObjectURL(result.blob);
+      caption.textContent = "Selected object removed and replacement generated · original attached image preserved";
+      edit.disabled = false; edit.textContent = "Continue editing";
+      await window.__envAttachEditedImage(result.blob, result.name);
+      history.push({ role:"assistant", content:"Generated and attached the replacement image layer after removing the selected object." });
+    };
     const download = document.createElement("button"); download.type = "button"; download.className = "pbtn"; download.textContent = "Download PNG"; download.onclick = () => { const a = document.createElement("a"), url = URL.createObjectURL(result.blob); a.href = url; a.download = result.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500); };
     actions.append(edit, download); preview.append(image, caption, actions); t.replaceChildren(preview);
     await window.__envAttachEditedImage(result.blob, result.name);
@@ -7805,7 +7905,7 @@ async function send() {
   // equations. Only an explicit math request may route an image to the solver.
   const mathImageRequest = mathImageFiles.length > 0 && !requestedImageCrop && mathImageIntent;
   const graphImageRequest = mathImageRequest && /\b(?:graph|plot|sketch)\b/i.test(v);
-  const mathToolRequest = !mathBenchmarkRequest && !requestedImageCrop && (graphMathRequest || advancedMathRequest || mathImageRequest);
+  const mathToolRequest = !mathBenchmarkRequest && !directImageEdit && (graphMathRequest || advancedMathRequest || mathImageRequest);
   const captionRequested = /\b(?:caption(?:s|ing)?|subtitles?|srt|vtt)\b/i.test(v) && (/^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:mak\w*|create|generate|add|put|produce|export|download|burn|write|prepare|give|transcribe|caption|subtitle)\b/i.test(v) || /\b(?:i need|i want)\b.{0,35}\b(?:captions?|subtitles?|srt|vtt)\b/i.test(v) || /\b(?:captions?|subtitles?)\s+(?:for|on|in)\s+(?:this|my|the|attached)\s+video\b/i.test(v));
   const wantsVideoCaptions = !!videoFile && captionRequested;
   const videoClipRequested = !!videoFile && /\b(?:clips?|shorts?|highlight clips?)\b/i.test(v) && /\b(?:make|create|generate|cut|find|select|extract|turn|edit|produce|give|pick)\b/i.test(v);
@@ -7839,13 +7939,13 @@ async function send() {
   const openBlankCanvasRequest = isOpenBlankCanvasRequest(v);
   const vocalSeparationRequest = !!audioFile && !wantsTranscript && /\b(?:separat\w*|remov\w*|isolat\w*|extract\w*|strip)\b.{0,48}\b(?:vocal\w*|singing|voice|instrumental|acapella|stems?)\b|\b(?:vocal\w*|singing|voice|instrumental|acapella|stems?)\b.{0,40}\b(?:separat\w*|remov\w*|isolat\w*|extract\w*|strip)\b/i.test(v);
   const audioCleanupRequest = !!audioFile && !wantsTranscript && !vocalSeparationRequest && /\b(?:clean\s*(?:up)?\s*(?:the\s*)?(?:audio|recording|voice|sound)|(?:remove|reduce|lower)\s+(?:the\s+)?(?:background\s+)?(?:noise|hiss|hum|static)|denois\w*|normalize\s+(?:the\s+)?(?:audio|volume)|normalise\s+(?:the\s+)?(?:audio|volume)|(?:trim|cut)\s+(?:the\s+)?(?:leading\s+and\s+trailing\s+)?silence|improve\s+(?:the\s+)?(?:audio|recording|voice))\b/i.test(v);
-  const imageGenerationRequest = !wantsTranscript && isImageGenerationRequest(v);
+  const imageGenerationRequest = !wantsTranscript && !directImageEdit && isImageGenerationRequest(v);
   const priorImageCrop = previousTurns.slice(-8).some(turn => turn.role === "user" && /\b(?:crop|trim|cut\s+out)\b/i.test(turn.content || ""));
   const cropTargetFollowup = !directImageEdit && priorImageCrop && String(v || "").trim().length <= 90 && !/^(?:how|why|what|which|can|could|would|is|are|do|does|thanks?|thank\s+you|hello|hi)\b/i.test(String(v || "").trim());
   const editOptions = directImageEdit || (cropTargetFollowup ? { removeBackground: false, crop: true, autoCrop: false, followup: true } : null);
-  const imageNeedsVision = !!editOptions?.crop && !editOptions.autoCrop;
+  const imageNeedsVision = !!editOptions && ((!editOptions.autoCrop && (!!editOptions.crop || !!editOptions.erase || !!editOptions.replace)) || (!!editOptions.blur && /\b(?:logo|face|person|license\s*plate|text|address|number|object|background|area|part|region|the)\b/i.test(v)));
   const imageEditFile = contextTempFiles().filter(f => f.img && !f.videoSheet).at(-1);
-  const imageEditRequest = !wantsTranscript && !imageGenerationRequest && !!editOptions && !!imageEditFile;
+  const imageEditRequest = !wantsTranscript && !!editOptions && !!imageEditFile;
   const capabilityQuestion = !wantsTranscript && !imageGenerationRequest && isAssistantCapabilityQuestion(v);
   const wantsImageGeneration = imageGenerationRequest && window.__envizionPrefs?.imageGeneration === true;
   const imageGenerationDisabled = imageGenerationRequest && !wantsImageGeneration;
@@ -7859,15 +7959,13 @@ async function send() {
     }
     if (stopFlag) box.querySelector(".t").textContent = "Stopped while the model was loading.";
     else {
-    if (requestedImageCrop) {
-      if (!imageEditFile) {
-        const message = "I can crop the P logo, but I don’t have a selected image attached. Attach the image and I’ll crop directly from its pixels.";
+    if (directImageEdit && !imageEditFile) {
+        const message = "I can edit that part of the image, but I don’t have a selected image attached. Attach the image and I’ll use the right image tool for the requested edit.";
         plain(box.querySelector(".t"), message); history.push({ role: "user", content: v }, { role: "assistant", content: message });
-      } else {
-        const cropContext = previousTurns.filter(turn => /\b(?:crop|cropping|logo|image edit|attached image)\b/i.test(String(turn.content || "")))
-          .slice(-6).map(turn => (turn.role === "user" ? "User: " : "Assistant: ") + String(turn.content || "").slice(0, 700)).join("\n");
-        await editAttachedImageReply(imageEditFile, editOptions, v, box, cropContext);
-      }
+    } else if (imageEditRequest) {
+      const cropContext = previousTurns.filter(turn => /\b(?:crop|cropping|logo|watermark|image edit|attached image|remove|replace)\b/i.test(String(turn.content || "")))
+        .slice(-6).map(turn => (turn.role === "user" ? "User: " : "Assistant: ") + String(turn.content || "").slice(0, 700)).join("\n");
+      await editAttachedImageReply(imageEditFile, editOptions, v, box, cropContext);
     } else if (mathBenchmarkRequest) {
       progressAction(box, "Running the local math engine benchmark", "", "Checking exact arithmetic and symbolic, numerical, and linear-algebra tools.");
       await runMathEngineBenchmark(v, box);
