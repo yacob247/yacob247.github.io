@@ -63,6 +63,11 @@ body{background:radial-gradient(ellipse at 50% -25%,#35256a 0,transparent 52%),v
 @media(max-width:1040px){.app{grid-template-columns:220px minmax(0,1fr)}.right{display:none}.catalog-toolbar{top:61px}}
 @media(max-width:760px){.app{display:flex;min-height:100dvh;height:100dvh}.side{display:none}.main{width:100%}.top{height:60px;padding:0 13px}.stage{padding:17px 12px}.directory-hero{align-items:flex-start;flex-direction:column;gap:12px;margin:5px 2px 16px}.directory-hero p{font-size:12px}.catalog-total{padding:7px 10px}.catalog-toolbar{grid-template-columns:minmax(0,1fr) auto;top:60px;padding:8px;gap:7px}.catalog-search{grid-column:1/-1}.catalog-filter{font-size:12px;padding:10px 8px}.catalog-count{display:none}.group-start{font-size:11px;padding:9px}.character-grid{grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:9px}.character-info{padding:9px}.character-monogram{width:58px;height:58px;border-radius:18px;font-size:21px}.character-name{font-size:13px}.character-description{font-size:10px;min-height:30px}.character-actions{margin-top:8px}.chat-character{padding:7px 8px}.composer-wrap{padding:8px 10px max(10px,env(safe-area-inset-bottom))}.bubble{max-width:88%}.model-pill{display:none}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+.catalog-pagination{grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:14px;padding:16px}
+.catalog-pagination button{border:1px solid #334155;border-radius:10px;background:#1e293b;color:#f1f5f9;padding:9px 14px;font-weight:700}
+.catalog-pagination button:hover:not(:disabled){border-color:#00d4ff;color:#fff}
+.catalog-pagination button:disabled{opacity:.4;cursor:not-allowed}
+.catalog-pagination span{color:#94a3b8;font-size:12px}
 </style></head>
 <body><div class="app">
 <aside class="side"><div class="brand"><span class="brand-mark">✳</span> gather</div><button class="navbtn primary" id="newChat">▦ &nbsp; Browse characters</button><div class="eyebrow">Character series</div><div id="people" class="thread-list"></div><div class="eyebrow">Recent conversations</div><div id="threads" class="thread-list"></div><div class="side-bottom"><div class="local-badge"><b>✦ Owner-curated library</b>628 characters from 21 series. Only the catalog owner adds characters.</div></div></aside>
@@ -82,7 +87,80 @@ function persist(){try{localStorage.setItem(CHATKEY,JSON.stringify(chats))}catch
 function current(){return chats.find(c=>c.id===active)}
 function saveCurrent(){const c=current();if(c){c.updated=Date.now();persist();renderThreads()}}
 function renderPeople(){const counts=new Map();for(const p of people)counts.set(p.series,(counts.get(p.series)||0)+1);const series=[...counts.keys()].sort((a,b)=>a.localeCompare(b));$("#people").innerHTML=`<button class="thread series-link ${selectedSeries===""?"active":""}" data-series=""><span class="thread-title">All characters</span><span class="series-count">${people.length}</span></button>`+series.map(s=>`<button class="thread series-link ${selectedSeries===s?"active":""}" data-series="${esc(s)}"><span class="thread-title">${esc(s)}</span><span class="series-count">${counts.get(s)}</span></button>`).join("");$("#people").querySelectorAll("[data-series]").forEach(b=>b.onclick=()=>{selectedSeries=b.dataset.series;$("#seriesFilter").value=selectedSeries;renderPeople();renderDirectory();newChat()});const options=[`<option value="">All series</option>`,...series.map(s=>`<option value="${esc(s)}">${esc(s)} (${counts.get(s)})</option>`)];$("#seriesFilter").innerHTML=options.join("");$("#seriesFilter").value=selectedSeries}
-function renderDirectory(){const q=$("#catalogSearch").value.trim().toLocaleLowerCase();const list=people.filter(p=>(!selectedSeries||p.series===selectedSeries)&&(!q||[p.name,p.series,...(p.aliases||[]),p.category,p.personaPrompt].join(" ").toLocaleLowerCase().includes(q)));$("#catalogCount").textContent=`Showing ${list.length.toLocaleString()} of ${people.length.toLocaleString()}`;$("#selectedCount").textContent=selectedIds.size;const grid=$("#characterGrid");if(!list.length){grid.innerHTML=`<div class="empty-results">No characters match that search. Try another name or series.</div>`;return}grid.innerHTML=list.map(p=>{const monogram=p.name.split(/\s+/).slice(0,2).map(x=>x[0]).join("").toUpperCase();const alias=p.aliases?.length?` · ${p.aliases.join(" · ")}`:"";const category=p.category?` · ${p.category}`:"";return `<article class="character-card"><div class="character-art"><span class="rating-chip">${esc(p.contentRating||"general")}</span><div class="character-monogram">${esc(monogram)}</div></div><div class="character-info"><div class="character-series">${esc(p.series)}${esc(category)}</div><div class="character-name" title="${esc(p.name+alias)}">${esc(p.name)}</div><p class="character-description">${esc(p.personaPrompt||"A curated fictional character.")}</p><div class="character-actions"><button class="chat-character" data-open="${esc(p.id)}">Chat with them ↗</button><label class="select-character"><input type="checkbox" data-select="${esc(p.id)}" ${selectedIds.has(p.id)?"checked":""}> Add to group</label></div></div></article>`}).join("");grid.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const p=people.find(x=>x.id===b.dataset.open);if(p)openWith([p])});grid.querySelectorAll("[data-select]").forEach(b=>b.onchange=()=>{if(b.checked)selectedIds.add(b.dataset.select);else selectedIds.delete(b.dataset.select);$("#selectedCount").textContent=selectedIds.size})}
+let catalogPage = 0;
+let lastCatalogFilter = null;
+const catalogPageSize = 100;
+function renderDirectory(){
+  const q=$("#catalogSearch").value.trim().toLocaleLowerCase();
+  const filterKey=selectedSeries+"|"+q;
+  if(filterKey!==lastCatalogFilter){catalogPage=0;lastCatalogFilter=filterKey}
+
+  const list=people.filter(p=>
+    (!selectedSeries||p.series===selectedSeries)&&
+    (!q||[p.name,p.series,...(p.aliases||[]),p.category,p.personaPrompt]
+      .join(" ").toLocaleLowerCase().includes(q))
+  );
+
+  const totalPages=Math.max(1,Math.ceil(list.length/catalogPageSize));
+  catalogPage=Math.min(catalogPage,totalPages-1);
+  const start=catalogPage*catalogPageSize;
+  const pageItems=list.slice(start,start+catalogPageSize);
+
+  $("#catalogCount").textContent=list.length
+    ? `Showing ${start+1}–${Math.min(start+catalogPageSize,list.length)} of ${list.length.toLocaleString()} · page ${catalogPage+1}/${totalPages}`
+    : "No matches";
+
+  const grid=$("#characterGrid");
+  if(!list.length){
+    grid.innerHTML=`<div class="empty-results">No characters match that search. Try another name or series.</div>`;
+    return;
+  }
+
+  grid.innerHTML=pageItems.map(p=>{
+    const monogram=p.name.split(/\s+/).slice(0,2).map(x=>x[0]).join("").toUpperCase();
+    const alias=p.aliases?.length?` · ${p.aliases.join(" · ")}`:"";
+    const category=p.category?` · ${p.category}`:"";
+    return `<article class="character-card">
+      <div class="character-art">
+        <span class="rating-chip">${esc(p.contentRating||"general")}</span>
+        <div class="character-monogram">${esc(monogram)}</div>
+      </div>
+      <div class="character-info">
+        <div class="character-series">${esc(p.series)}${esc(category)}</div>
+        <div class="character-name" title="${esc(p.name+alias)}">${esc(p.name)}</div>
+        <p class="character-description">${esc(p.personaPrompt||"A curated fictional character.")}</p>
+        <div class="character-actions">
+          <button class="chat-character" data-open="${esc(p.id)}">Chat with them ↗</button>
+          <label class="select-character">
+            <input type="checkbox" data-select="${esc(p.id)}" ${selectedIds.has(p.id)?"checked":""}>
+            Add to group
+          </label>
+        </div>
+      </div>
+    </article>`;
+  }).join("");
+
+  grid.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{
+    const p=people.find(x=>x.id===b.dataset.open);
+    if(p)openWith([p]);
+  });
+
+  grid.querySelectorAll("[data-select]").forEach(b=>b.onchange=()=>{
+    if(b.checked)selectedIds.add(b.dataset.select);
+    else selectedIds.delete(b.dataset.select);
+    $("#selectedCount").textContent=selectedIds.size;
+  });
+
+  const pager=document.createElement("div");
+  pager.className="catalog-pagination";
+  pager.innerHTML=`
+    <button data-prev ${catalogPage===0?"disabled":""}>← Previous</button>
+    <span>Page ${catalogPage+1} of ${totalPages}</span>
+    <button data-next ${catalogPage>=totalPages-1?"disabled":""}>Next →</button>`;
+  grid.append(pager);
+  pager.querySelector("[data-prev]").onclick=()=>{catalogPage--;renderDirectory()};
+  pager.querySelector("[data-next]").onclick=()=>{catalogPage++;renderDirectory()};
+}
 function renderThreads(){const items=[...chats].sort((a,b)=>b.updated-a.updated);$("#threads").innerHTML=items.slice(0,30).map(c=>`<button class="thread ${c.id===active?"active":""}" data-chat="${esc(c.id)}"><span class="dot" style="background:${c.group?.length>1?"#a5c6ff":"#f39a79"}"></span><span class="thread-title">${esc(c.title||"Conversation")}</span></button>`).join("");$("#threads").querySelectorAll("[data-chat]").forEach(b=>b.onclick=()=>{active=b.dataset.chat;render()})}
 function renderMembers(){const c=current();$("#members").innerHTML=(c?.group||[]).map(id=>people.find(p=>p.id===id)).filter(Boolean).map((p,i)=>`<article class="persona-card ${i===0?"selected":""}" data-member="${esc(p.id)}"><div class="person-row"><div class="person-avatar">${esc(p.emoji)}</div><div><div class="person-name">${esc(p.name)}</div><div class="person-role">${esc(p.role)}</div></div></div><span class="tag">${esc(p.traits.split(",")[0])}</span></article>`).join("")||`<div class="status">Choose a person or make a group.</div>`;$("#members").querySelectorAll("[data-member]").forEach(x=>x.onclick=()=>{const p=people.find(p=>p.id===x.dataset.member);toast(`${p.name}: ${p.role}`)})}
 function renderMessages(){const c=current(),box=$("#messages");box.innerHTML="";$("#directory").classList.toggle("hidden",!!c);$("#welcome").classList.toggle("hidden",!c||!!c.messages?.length);if(!c)return;for(const m of c.messages){const p=people.find(x=>x.id===m.person)||null;const row=document.createElement("div");row.className="msg "+(m.role==="user"?"user":"");const av=document.createElement("div");av.className="avatar";av.textContent=m.role==="user"?"Y":(p?.emoji||"✦");const bubble=document.createElement("div");bubble.className="bubble";if(m.role!=="user"&&m.name){const name=document.createElement("div");name.className="speaker";name.textContent=m.name;bubble.append(name)}if(m.image){const im=document.createElement("img");im.src=m.image;im.alt=m.alt||"AI-generated picture";bubble.append(im)}if(m.text){const tx=document.createElement("div");tx.textContent=m.text;bubble.append(tx)}row.append(av,bubble);box.append(row)}$("#stage").scrollTop=$("#stage").scrollHeight}
