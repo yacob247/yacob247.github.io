@@ -322,10 +322,180 @@ function renderMessages(){const c=current(),box=$("#messages");box.innerHTML="";
 function render(){const c=current();document.body.classList.toggle("in-chat",!!c);$("#navDiscover")?.classList.toggle("on",!c);$("#title").textContent=c?.title||"Gather character library";$("#subtitle").textContent=c?(c.group.length>1?`${c.group.length} characters · group conversation`:"Character chat · fictional roleplay"):"Search the owner-curated character library";$(".composer-wrap").classList.toggle("hidden",!c);$("#catalogTotal").textContent=`${people.length.toLocaleString()} characters · ${new Set(people.map(p=>p.series)).size} series`;renderPeople();renderDirectory();renderThreads();renderMembers();renderMessages()}
 function newChat(){active=null;render();$("#catalogSearch").focus()}
 function openWith(group){if(!group?.length)return;const c={id:uid(),title:group.length===1?group[0].name+" · new chat":group.map(p=>p.name).join(", "),group:group.map(p=>p.id),messages:[],updated:Date.now()};chats.push(c);active=c.id;selectedIds.clear();persist();render()}
-function byteLabel(value){if(!Number.isFinite(value)||value<0)return "";const units=["B","KB","MB","GB"];let n=value,i=0;while(n>=1024&&i<units.length-1){n/=1024;i++}return `${n.toFixed(i?1:0)} ${units[i]}`}
-let modelProgressAt=0,modelProgressTimer=null;
-function showModelProgress(p={}){modelProgressAt=Date.now();if((p.status==="progress_total"||p.status==="progress"||p.total>0)&&p.total>0){const pct=Number.isFinite(p.progress)?Math.round(p.progress):Math.round(p.loaded/p.total*100);const label=p.status==="progress_total"?"Qwen files":(p.file||"Qwen file");status(`${label} · ${pct}% (${byteLabel(p.loaded)} / ${byteLabel(p.total)})`)}else if(p.status==="ready")status("People are ready to chat.","ready");else if(p.status==="done")status(`Loaded ${p.file||"a model file"} · preparing Qwen…`);else if(p.file)status(`Preparing ${p.file}…`);else if(p.status==="download")status(`Downloading ${p.file||"Qwen model files"}…`)}
-async function loadModel(){if(engine)return engine;if(modelPromise)return modelPromise;modelPromise=(async()=>{if(!navigator.gpu)throw Error("WebGPU is not available. Open this page in a current Chrome or Edge browser with hardware acceleration enabled.");status("Loading Qwen runtime…");T=await import(TJS);T.env.useBrowserCache=true;T.env.allowLocalModels=false;T.env.allowRemoteModels=true;T.env.remoteHost=R2;T.env.remotePathTemplate="{model}/";modelProgressAt=Date.now();modelProgressTimer=setInterval(()=>{if(Date.now()-modelProgressAt>12000)status("Qwen is still loading on this device. The first setup can take several minutes; keep this tab open.")},12000);status("Loading Qwen tokenizer…");processor=await T.AutoProcessor.from_pretrained(MODEL,{progress_callback:showModelProgress});status("Loading Qwen weights onto this device…");engine=await T.AutoModelForImageTextToText.from_pretrained(MODEL,{device:"webgpu",dtype:{embed_tokens:"q4f16",vision_encoder:"q4f16",decoder_model_merged:"q4f16"},progress_callback:showModelProgress});status("People are ready to chat.","ready");return engine})().catch(e=>{modelPromise=null;processor=null;engine=null;status("Qwen could not load: "+e.message);throw e}).finally(()=>{clearInterval(modelProgressTimer);modelProgressTimer=null});return modelPromise}
+/* ---------- fast parallel loader (R2 only, no fallback) ---------- */
+const PHONE=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||"")||(navigator.maxTouchPoints>1&&window.matchMedia?.("(pointer: coarse)").matches);
+const CHUNK = (PHONE ? 1 : 8) * 1048576; // smaller phone ranges reduce transient buffering while large weights stream
+const STREAMS = 16;                      // parallel range requests for the desktop buffer loader
+const R2_CACHE = "r2-model-v1";  // bump this name if you ever replace the files in the bucket
+const BIGRE = /\.(onnx|onnx_data)$|tokenizer\.json$/;
+const nativeFetch = window.fetch.bind(window);
+const T0 = performance.now(), lap = m => console.log("[load] " + ((performance.now() - T0) / 1000).toFixed(1) + "s  " + m);
+const prog = { total: 0, got: 0 }; let lastDraw = 0, modelProgressAt=performance.now(), modelProgressTimer=null;
+function showProg(force) {
+  const now=performance.now(); modelProgressAt=now; if(!force && now-lastDraw<120) return; lastDraw=now;
+  if(!prog.total) return;
+  const pct=Math.min(100,Math.round(prog.got/prog.total*100));
+  status("Downloading Qwen model · "+Math.round(prog.got/1048576)+" / "+Math.round(prog.total/1048576)+" MB · "+pct+"%");
+}
+let slots = STREAMS; const waiters = [];
+const acquire = () => slots > 0 ? (slots--, Promise.resolve()) : new Promise(r => waiters.push(r));
+const release = () => { const w = waiters.shift(); if (w) w(); else slots++; };
+
+async function readInto(resp, buf, off) {
+  const rd = resp.body.getReader(); let pos = off, counted = 0;
+  for (;;) {
+    const { done, value } = await rd.read(); if (done) break;
+    buf.set(value, pos); pos += value.length; counted += value.length; prog.got += value.length; showProg();
+  }
+  return counted;
+}
+async function chunk(url, a, b, buf) {
+  await acquire();
+  try {
+    for (let n = 0; ; n++) {
+      let counted = 0;
+      try {
+        const r = await nativeFetch(url, { headers: { Range: "bytes=" + a + "-" + b } });
+        if (r.status !== 206) throw new Error("HTTP " + r.status + " for " + url);
+        counted = await readInto(r, buf, a);
+        if (counted !== b - a + 1) throw new Error("short chunk");
+        return;
+      } catch (e) { prog.got -= counted; if (n >= 3) throw e; await new Promise(r => setTimeout(r, 400 * (n + 1))); }
+    }
+  } finally { release(); }
+}
+async function download(url) {
+  let total = 0;
+  try {   // 1 tiny request to learn the file size, then every 8 MB piece downloads in parallel
+    const p = await nativeFetch(url, { headers: { Range: "bytes=0-0" } });
+    const m = /\/(\d+)$/.exec(p.headers.get("content-range") || "");
+    if (p.status === 206 && m) total = +m[1];
+    p.body && p.body.cancel && p.body.cancel();
+  } catch (_) {}
+  if (!total) {   // server did not report ranges: plain single download from R2
+    const r = await nativeFetch(url); if (!r.ok) throw new Error("HTTP " + r.status + " for " + url);
+    const buf = new Uint8Array(+r.headers.get("content-length") || 0);
+    if (buf.length) { prog.total += buf.length; await readInto(r, buf, 0); return buf; }
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  const buf = new Uint8Array(total); prog.total += total;
+  const jobs = [];
+  for (let a = 0; a < total; a += CHUNK) jobs.push(chunk(url, a, Math.min(a + CHUNK, total) - 1, buf));
+  await Promise.all(jobs);
+  lap("downloaded " + url.split("/").pop() + " (" + Math.round(total / 1048576) + " MB)");
+  return buf;
+}
+// A Response that streams views of ONE shared buffer: no extra copy of the file is ever made.
+function respFor(buf) {
+  let i = 0;
+  const stream = new ReadableStream({ pull(c) { if (i >= buf.length) { c.close(); return; } c.enqueue(buf.subarray(i, i + CHUNK)); i += CHUNK; } });
+  return new Response(stream, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(buf.length) } });
+}
+function trackDownload(resp) {
+  const size = Number(resp.headers.get("content-length")) || 0;
+  if (size) { prog.total += size; showProg(true); }
+  if (!resp.body) return resp;
+  const reader = resp.body.getReader();
+  const body = new ReadableStream({
+    async pull(c) {
+      try {
+        const part = await reader.read();
+        if (part.done) { c.close(); return; }
+        prog.got += part.value.byteLength; showProg(); c.enqueue(part.value);
+      } catch (e) { c.error(e); }
+    },
+    cancel(reason) { return reader.cancel(reason); }
+  });
+  return new Response(body, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+}
+async function mobileStream(url) {
+  const probe = await nativeFetch(url, { headers: { Range: "bytes=0-0" } });
+  const match = /bytes\s+\d+-\d+\/(\d+)/i.exec(probe.headers.get("content-range") || "");
+  if (probe.status !== 206 || !match) {
+    if (probe.body) await probe.body.cancel().catch(() => {});
+    return trackDownload(await nativeFetch(url));
+  }
+  const total = Number(match[1]);
+  if (probe.body) await probe.body.cancel().catch(() => {});
+  prog.total += total; showProg(true);
+  let offset = 0, reader = null, expected = 0, received = 0;
+  const body = new ReadableStream({
+    async pull(c) {
+      try {
+        while (true) {
+          if (!reader) {
+            if (offset >= total) { c.close(); return; }
+            const end = Math.min(offset + CHUNK, total) - 1;
+            const response = await nativeFetch(url, { headers: { Range: "bytes=" + offset + "-" + end } });
+            if (response.status !== 206) throw new Error("HTTP " + response.status + " for " + url);
+            reader = response.body.getReader(); expected = end - offset + 1; received = 0;
+          }
+          const part = await reader.read();
+          if (!part.done) {
+            received += part.value.byteLength; prog.got += part.value.byteLength; showProg(); c.enqueue(part.value); return;
+          }
+          reader = null;
+          if (received !== expected) throw new Error("short mobile range for " + url);
+          offset += expected;
+          if (offset >= total) { c.close(); return; }
+        }
+      } catch (e) { c.error(e); }
+    },
+    cancel(reason) { return reader ? reader.cancel(reason) : undefined; }
+  });
+  return new Response(body, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(total) } });
+}
+let putChain = Promise.resolve();   // cache saves run one at a time, in the background
+const saveLater = (c, url, buf) => { putChain = putChain.then(() => c.put(url, respFor(buf))).then(() => lap("cached " + url.split("/").pop())).catch(e => lap("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e))); };
+const saveResponseLater = (c, url, response) => {
+  // On phones, consume each streamed clone immediately. Queuing Cache.put calls
+  // can leave tee branches unread, buffering whole ONNX responses in RAM.
+  if (PHONE) { c.put(url, response).then(() => lap("cached " + url.split("/").pop())).catch(e => lap("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e))); return; }
+  putChain = putChain.then(() => c.put(url, response)).then(() => lap("cached " + url.split("/").pop())).catch(e => lap("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e)));
+};
+const pending = new Map();
+function fastGet(url) {
+  if (pending.has(url)) return pending.get(url);
+  const p = (async () => {
+    let c = null;
+    try { if (typeof caches !== "undefined") { c = await caches.open(R2_CACHE); const hit = await c.match(url); if (hit) { lap("from cache " + url.split("/").pop()); return { hit }; } } } catch (_) { c = null; }
+    if (PHONE) {
+      status("loading model from Cloudflare…");
+      const response = await mobileStream(url);
+      const cacheCopy = response.clone();
+      if (c) saveResponseLater(c, url, cacheCopy);
+      return { hit: response };
+    }
+    const buf = await download(url);
+    if (c) saveLater(c, url, buf);
+    return { buf };
+  })();
+  pending.set(url, p);
+  p.catch(() => pending.delete(url));
+  return p;
+}
+window.fetch = async (input, init) => {
+  const url = typeof input === "string" ? input : (input && input.url) || String(input);
+  const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
+  if (url.startsWith(R2) && method === "GET" && BIGRE.test(url.split("?")[0])) {
+    const r = await fastGet(url); pending.delete(url);
+    return r.hit ? r.hit : respFor(r.buf);
+  }
+  return nativeFetch(input, init);
+};
+function preload() {
+  const pre = document.createElement("link"); pre.rel = "preconnect"; pre.href = R2; pre.crossOrigin = ""; document.head.append(pre);
+  // On phones, let the model loader request each asset as needed. Pre-fetching all
+  // model files at once creates several full-size buffers and can make the browser reload.
+  if (PHONE) return;
+  const base = R2 + MODEL + "/";
+  // biggest first; started now so downloads overlap with loading the library and the small config files
+  ["onnx/decoder_model_merged_q4f16.onnx_data", "onnx/embed_tokens_q4f16.onnx_data", "onnx/vision_encoder_q4f16.onnx_data",
+   "tokenizer.json", "onnx/decoder_model_merged_q4f16.onnx", "onnx/vision_encoder_q4f16.onnx", "onnx/embed_tokens_q4f16.onnx"]
+    .forEach(f => fastGet(base + f).catch(() => {}));
+}
+
+async function loadModel(){if(engine)return engine;if(modelPromise)return modelPromise;modelPromise=(async()=>{if(!navigator.gpu)throw Error("WebGPU is not available. Open this page in a current Chrome or Edge browser with hardware acceleration enabled.");preload();modelProgressAt=Date.now();modelProgressTimer=setInterval(()=>{if(performance.now()-modelProgressAt>12000)status(prog.total&&prog.got<prog.total?"Still downloading Qwen · "+Math.round(prog.got/1048576)+" / "+Math.round(prog.total/1048576)+" MB. Keep this tab open.":"Qwen files are ready; still setting up WebGPU on this device…")},12000);status(PHONE?"Loading Qwen runtime…":"Downloading Qwen files in parallel…");T=await import(TJS);T.env.useBrowserCache=false;T.env.allowLocalModels=false;T.env.allowRemoteModels=true;T.env.remoteHost=R2;T.env.remotePathTemplate="{model}/";processor=await T.AutoProcessor.from_pretrained(MODEL);lap("processor ready");engine=await T.AutoModelForImageTextToText.from_pretrained(MODEL,{device:"webgpu",dtype:{embed_tokens:"q4f16",vision_encoder:"q4f16",decoder_model_merged:"q4f16"},progress_callback:p=>{if(p.status==="progress"){if(prog.total&&prog.got<prog.total)return;if(Number.isFinite(p.progress))status("Preparing Qwen model files · "+Math.round(p.progress)+"%");return}if(prog.total&&prog.got<prog.total)return;if(p.status)status(p.status==="ready"?"People are ready to chat.":"Loading Qwen into GPU…")}});lap("Qwen loaded on GPU");status("People are ready to chat.","ready");return engine})().catch(e=>{modelPromise=null;processor=null;engine=null;status("Qwen could not load: "+e.message);throw e}).finally(()=>{clearInterval(modelProgressTimer);modelProgressTimer=null});return modelPromise}
 const SYSTEM=`You are Gather, a casual character chat running locally in a browser. Follow the selected character cards and sound natural, lively, and in character. Format every reply with the character's brief feeling or action in single asterisks for italics, followed by the spoken words inside double quotation marks. Example: *She smiles, amused.* "You really came all this way?" Keep normal replies short: usually 1–3 sentences; write longer when the user asks. In group chats, let one or two characters speak briefly and format each as Name: *feeling or action* "spoken dialogue". Avoid repeating the user's message or using canned greetings. Do not invent real-world facts, private details, current events, or personal memories. Keep fictional roleplay clear when needed. Respect consent, age boundaries, and personal safety. Do not claim an image was generated unless image generation succeeded.`;
 function chatPrompt(c,user){const cast=c.group.map(id=>people.find(p=>p.id===id)).filter(Boolean);const cards=cast.map(p=>`Name: ${p.name}\nSeries: ${p.series}\nRole: ${p.role}\nTraits: ${p.traits}\nCharacter direction: ${p.system}\nOpening voice: ${p.greeting||"Respond naturally in character."}`).join("\n\n");const recent=c.messages.slice(-12).map(m=>(m.role==="user"?"User":m.name||"Person")+": "+m.text).join("\n");return `${SYSTEM}\n\nCHARACTER CARDS\n${cards}\n\nConversation so far:\n${recent||"(This is the beginning. Introduce the people naturally in response to the user's message.)"}\n\nUser: ${user}\n\nRespond now. In a group, use one or two distinct speakers and the exact Name: dialogue format. Do not add stage directions unless useful.`}
 async function reply(prompt){await loadModel();const formatted=processor.apply_chat_template([{role:"user",content:prompt}],{add_generation_prompt:true,enable_thinking:false});const inputs=await processor(formatted);const chunks=[];const streamer=new T.TextStreamer(processor.tokenizer,{skip_prompt:true,skip_special_tokens:true,callback_function:t=>chunks.push(t)});await engine.generate({...inputs,max_new_tokens:10000,do_sample:true,temperature:.78,repetition_penalty:1.12,streamer});return chunks.join("").trim()}
@@ -368,8 +538,9 @@ $("#sendBtn").onclick=()=>send();$("#input").addEventListener("keydown",e=>{if(e
 $("#clearBtn").onclick=()=>{const c=current();if(!c)return;c.messages=[];saveCurrent();render();toast("Conversation cleared.")};$("#menuBtn").onclick=()=>{const c=current();if(!c)return;const action=prompt("Type: rename, delete");if(action==="rename"){const n=prompt("Conversation name",c.title);if(n?.trim()){c.title=n.trim();saveCurrent();render()}}else if(action==="delete"){chats=chats.filter(x=>x.id!==c.id);gone.add(c.id);active=null;persist();render()}};
 $("#exportBtn").onclick=()=>{const c=current();if(!c){toast("Open a conversation first.");return}const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(c,null,2)],{type:"application/json"}));a.download=(c.title||"gather-chat").replace(/[^a-z0-9-_ ]/gi,"").trim().replace(/\s+/g,"-")+".json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
 $("#suggestions")?.addEventListener("click",e=>{const b=e.target.closest("[data-prompt]");if(b)showGroup(b.dataset.prompt)});
-async function loadCatalog(){try{const response=await fetch(CATALOG_URL);if(!response.ok)throw new Error(`Catalog request failed (${response.status}).`);const entries=await response.json();if(!Array.isArray(entries)||!entries.length)throw new Error("The character catalog is empty or invalid.");catalogPeople=entries.map(p=>({...p,emoji:(p.name||"✦").split(/\s+/).slice(0,2).map(x=>x[0]).join("").toUpperCase(),role:`${p.series}${p.category?` · ${p.category}`:""}`,traits:`${p.contentRating||"general"} · ${p.canonConfidence||"curated"}`,system:p.personaPrompt||"Stay in character and respond naturally."}));rebuildPeople();try{chats=JSON.parse(localStorage.getItem(CHATKEY)||"[]")}catch{chats=[]}if(!localStorage.getItem(localAccountKey("guest")))localStorage.setItem(localAccountKey("guest"),JSON.stringify(accountSnapshot()));if(authReady)restoreAccount(gUser?.uid||null);catalogReady=true;render();updateAuth();importFromHash();status("Curated character library ready.","ready")}catch(e){$("#catalogTotal").textContent="Catalog unavailable";$("#characterGrid").innerHTML=`<div class="empty-results">Could not load the character catalog: ${esc(e.message)}<br>Keep the JSON file beside index.html when publishing this page.</div>`;$("#catalogCount").textContent="Unable to load";status("Character catalog failed to load.");}}
+async function loadCatalog(){try{const response=await fetch(CATALOG_URL);if(!response.ok)throw new Error(`Catalog request failed (${response.status}).`);const entries=await response.json();if(!Array.isArray(entries)||!entries.length)throw new Error("The character catalog is empty or invalid.");catalogPeople=entries.map(p=>({...p,emoji:(p.name||"✦").split(/\s+/).slice(0,2).map(x=>x[0]).join("").toUpperCase(),role:`${p.series}${p.category?` · ${p.category}`:""}`,traits:`${p.contentRating||"general"} · ${p.canonConfidence||"curated"}`,system:p.personaPrompt||"Stay in character and respond naturally."}));rebuildPeople();try{chats=JSON.parse(localStorage.getItem(CHATKEY)||"[]")}catch{chats=[]}if(!localStorage.getItem(localAccountKey("guest")))localStorage.setItem(localAccountKey("guest"),JSON.stringify(accountSnapshot()));if(authReady)restoreAccount(gUser?.uid||null);catalogReady=true;render();updateAuth();importFromHash();if(engine)status("People are ready to chat.","ready");else if(!modelPromise)status("Curated character library ready.","ready")}catch(e){$("#catalogTotal").textContent="Catalog unavailable";$("#characterGrid").innerHTML=`<div class="empty-results">Could not load the character catalog: ${esc(e.message)}<br>Keep the JSON file beside index.html when publishing this page.</div>`;$("#catalogCount").textContent="Unable to load";status("Character catalog failed to load.");}}
 $("#createCharHero").onclick=()=>showCharacterEditor();$("#navDiscover").onclick=newChat;$("#navConv").onclick=()=>$("#threads").scrollIntoView({behavior:"smooth"});$("#navGroups").onclick=()=>{newChat();toast("Tick “Add to group” on 2–5 characters, then press Start group chat.")};$("#navSaved").onclick=()=>{if(!custom.length){toast("No saved characters yet — create one first.");return}selectedSeries="My characters";renderPeople();renderDirectory();newChat()};$("#navImage").onclick=()=>location.href="image-studio.html";$("#navSettings").onclick=$("#settingsBtn").onclick=showSettings;$("#exploreBtn").onclick=()=>$("#characterGrid").scrollIntoView({behavior:"smooth"});$("#sortBy").onchange=renderDirectory;document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();newChat()}});$("#authBtn").onclick=authClick;document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDialog()});setInterval(updateAuth,60000);updateAuth();
 initFirebaseAuth();
 loadCatalog();
+if(!PHONE){loadModel().catch(e=>console.warn("Qwen startup load:",e));}else{preload();status("Ready · Qwen will load when you start a chat.","ready");}
 </script></body></html>
