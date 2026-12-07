@@ -324,7 +324,7 @@ function newChat(){active=null;render();$("#catalogSearch").focus()}
 function openWith(group){if(!group?.length)return;const c={id:uid(),title:group.length===1?group[0].name+" · new chat":group.map(p=>p.name).join(", "),group:group.map(p=>p.id),messages:[],updated:Date.now()};chats.push(c);active=c.id;selectedIds.clear();persist();render()}
 /* ---------- fast parallel loader (R2 only, no fallback) ---------- */
 const PHONE=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||"")||(navigator.maxTouchPoints>1&&window.matchMedia?.("(pointer: coarse)").matches);
-const CHUNK = (PHONE ? 1 : 8) * 1048576; // smaller phone ranges reduce transient buffering while large weights stream
+const CHUNK = 8 * 1048576; // desktop parallel range size; phones bypass range chunking entirely
 const STREAMS = 16;                      // parallel range requests for the desktop buffer loader
 const R2_CACHE = "r2-model-v1";  // bump this name if you ever replace the files in the bucket
 const BIGRE = /\.(onnx|onnx_data)$|tokenizer\.json$/;
@@ -333,11 +333,11 @@ const T0 = performance.now(), lap = m => console.log("[load] " + ((performance.n
 const prog = { total: 0, got: 0 }; let lastDraw = 0, modelProgressAt=performance.now(), modelProgressTimer=null;
 function showProg(force) {
   const now=performance.now(); modelProgressAt=now; if(!force && now-lastDraw<120) return; lastDraw=now;
-  if(!prog.total) return;
+  if(!prog.total){if(PHONE&&prog.got)status("Streaming Qwen weights · "+Math.round(prog.got/1048576)+" MB received…");return;}
   const pct=Math.min(100,Math.round(prog.got/prog.total*100));
   status("Downloading Qwen model · "+Math.round(prog.got/1048576)+" / "+Math.round(prog.total/1048576)+" MB · "+pct+"%");
 }
-let slots = STREAMS; const waiters = [];
+let slots = PHONE ? 1 : STREAMS; const waiters = [];
 const acquire = () => slots > 0 ? (slots--, Promise.resolve()) : new Promise(r => waiters.push(r));
 const release = () => { const w = waiters.shift(); if (w) w(); else slots++; };
 
@@ -391,86 +391,37 @@ function respFor(buf) {
   const stream = new ReadableStream({ pull(c) { if (i >= buf.length) { c.close(); return; } c.enqueue(buf.subarray(i, i + CHUNK)); i += CHUNK; } });
   return new Response(stream, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(buf.length) } });
 }
-function trackDownload(resp) {
-  const size = Number(resp.headers.get("content-length")) || 0;
-  if (size) { prog.total += size; showProg(true); }
-  if (!resp.body) return resp;
-  const reader = resp.body.getReader();
-  const body = new ReadableStream({
-    async pull(c) {
-      try {
-        const part = await reader.read();
-        if (part.done) { c.close(); return; }
-        prog.got += part.value.byteLength; showProg(); c.enqueue(part.value);
-      } catch (e) { c.error(e); }
-    },
-    cancel(reason) { return reader.cancel(reason); }
+function trackDownload(resp,onFinished=null) {
+  const size=Number(resp.headers.get("content-length"))||0;
+  if(size){prog.total+=size;showProg(true)}
+  let finished=false;const finish=()=>{if(!finished){finished=true;onFinished?.()}};
+  if(!resp.body){finish();return resp}
+  const reader=resp.body.getReader();
+  const body=new ReadableStream({
+    async pull(c){try{const part=await reader.read();if(part.done){finish();c.close();return}prog.got+=part.value.byteLength;showProg();c.enqueue(part.value)}catch(e){finish();c.error(e)}},
+    cancel(reason){finish();return reader.cancel(reason)}
   });
-  return new Response(body, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
-}
-async function mobileStream(url) {
-  const probe = await nativeFetch(url, { headers: { Range: "bytes=0-0" } });
-  const match = /bytes\s+\d+-\d+\/(\d+)/i.exec(probe.headers.get("content-range") || "");
-  if (probe.status !== 206 || !match) {
-    if (probe.body) await probe.body.cancel().catch(() => {});
-    return trackDownload(await nativeFetch(url));
-  }
-  const total = Number(match[1]);
-  if (probe.body) await probe.body.cancel().catch(() => {});
-  prog.total += total; showProg(true);
-  let offset = 0, reader = null, expected = 0, received = 0;
-  const body = new ReadableStream({
-    async pull(c) {
-      try {
-        while (true) {
-          if (!reader) {
-            if (offset >= total) { c.close(); return; }
-            const end = Math.min(offset + CHUNK, total) - 1;
-            const response = await nativeFetch(url, { headers: { Range: "bytes=" + offset + "-" + end } });
-            if (response.status !== 206) throw new Error("HTTP " + response.status + " for " + url);
-            reader = response.body.getReader(); expected = end - offset + 1; received = 0;
-          }
-          const part = await reader.read();
-          if (!part.done) {
-            received += part.value.byteLength; prog.got += part.value.byteLength; showProg(); c.enqueue(part.value); return;
-          }
-          reader = null;
-          if (received !== expected) throw new Error("short mobile range for " + url);
-          offset += expected;
-          if (offset >= total) { c.close(); return; }
-        }
-      } catch (e) { c.error(e); }
-    },
-    cancel(reason) { return reader ? reader.cancel(reason) : undefined; }
-  });
-  return new Response(body, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(total) } });
+  return new Response(body,{status:resp.status,statusText:resp.statusText,headers:resp.headers});
 }
 let putChain = Promise.resolve();   // cache saves run one at a time, in the background
 const saveLater = (c, url, buf) => { putChain = putChain.then(() => c.put(url, respFor(buf))).then(() => lap("cached " + url.split("/").pop())).catch(e => lap("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e))); };
-const saveResponseLater = (c, url, response) => {
-  // On phones, consume each streamed clone immediately. Queuing Cache.put calls
-  // can leave tee branches unread, buffering whole ONNX responses in RAM.
-  if (PHONE) { c.put(url, response).then(() => lap("cached " + url.split("/").pop())).catch(e => lap("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e))); return; }
-  putChain = putChain.then(() => c.put(url, response)).then(() => lap("cached " + url.split("/").pop())).catch(e => lap("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e)));
-};
+
 const pending = new Map();
 function fastGet(url) {
-  if (pending.has(url)) return pending.get(url);
+  if (!PHONE&&pending.has(url)) return pending.get(url);
   const p = (async () => {
     let c = null;
-    try { if (typeof caches !== "undefined") { c = await caches.open(R2_CACHE); const hit = await c.match(url); if (hit) { lap("from cache " + url.split("/").pop()); return { hit }; } } } catch (_) { c = null; }
-    if (PHONE) {
-      status("loading model from Cloudflare…");
-      const response = await mobileStream(url);
-      const cacheCopy = response.clone();
-      if (c) saveResponseLater(c, url, cacheCopy);
-      return { hit: response };
+    if(!PHONE){try{if(typeof caches!=="undefined"){c=await caches.open(R2_CACHE);const hit=await c.match(url);if(hit){lap("from cache "+url.split("/").pop());return {hit}}}}catch(_){c=null}}
+    if(PHONE){
+      await acquire();let handedOff=false;
+      try{status("Streaming Qwen weight directly on phone · no range chunks or extra cache copy…");const response=await nativeFetch(url,{cache:"no-store"});if(!response.ok)throw new Error("HTTP "+response.status+" for "+url);handedOff=true;return {hit:trackDownload(response,release)}}
+      finally{if(!handedOff)release()}
     }
     const buf = await download(url);
     if (c) saveLater(c, url, buf);
     return { buf };
   })();
-  pending.set(url, p);
+  if(!PHONE)pending.set(url,p);
   p.catch(() => pending.delete(url));
   return p;
 }
