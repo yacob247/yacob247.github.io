@@ -413,12 +413,13 @@ function fastGet(url) {
   if (!PHONE&&pending.has(url)) return pending.get(url);
   const p = (async () => {
     let c = null;
-    if(!PHONE){try{if(typeof caches!=="undefined"){c=await caches.open(R2_CACHE);const hit=await c.match(url);if(hit){lap("from cache "+url.split("/").pop());return {hit}}}}catch(_){c=null}}
+    if(!PHONE){try{if(typeof caches!=="undefined"){c=await caches.open(R2_CACHE);const hit=/tokenizer\.json$/.test(url.split("?")[0])?await c.match(url):null;if(hit){lap("from cache "+url.split("/").pop());return {hit}}}}catch(_){c=null}}
     if(PHONE){
       await acquire();let handedOff=false;
       try{status("Streaming Qwen weight directly on phone · no range chunks or extra cache copy…");const response=await nativeFetch(url,{cache:"no-store"});if(!response.ok)throw new Error("HTTP "+response.status+" for "+url);handedOff=true;return {hit:trackDownload(response,release)}}
       finally{if(!handedOff)release()}
     }
+    if(!/tokenizer\.json$/.test(url.split("?")[0])){if(c)c.delete(url).catch(()=>{});return {buf:await getBytes(url)}} // weights: cached in 64 MB pieces
     const buf = await download(url);
     if (c) saveLater(c, url, buf);
     return { buf };
@@ -427,7 +428,7 @@ function fastGet(url) {
   p.catch(() => pending.delete(url));
   return p;
 }
-window.fetch = async (input, init) => {
+const __innerFetch = async (input, init) => {
   const url = typeof input === "string" ? input : (input && input.url) || String(input);
   const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
   if ((url.startsWith(R2) || url.startsWith(R2M)) && method === "GET" && BIGRE.test(url.split("?")[0])) {
@@ -436,6 +437,7 @@ window.fetch = async (input, init) => {
   }
   return nativeFetch(input, init);
 };
+window.fetch=async(input,init)=>{try{return await __innerFetch(input,init)}catch(e){console.error("[fetch failed]",typeof input==="string"?input:(input&&input.url)||String(input),e);throw e}};
 function preload() {
   const pre = document.createElement("link"); pre.rel = "preconnect"; pre.href = R2M; pre.crossOrigin = ""; document.head.append(pre);
   // On phones, let the model loader request each asset as needed. Pre-fetching all
