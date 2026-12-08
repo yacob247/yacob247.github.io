@@ -457,7 +457,7 @@ function setupIO(){
   const inN=[...sess.inputNames],outN=[...sess.outputNames];
   const idsN=inN.find(n=>/input_ids/i.test(n)&&!/mm_|token_type/i.test(n)),posN=inN.find(n=>/position_ids/i.test(n)),mmN=inN.find(n=>/mm_token_type|token_type/i.test(n));
   const cacheN=inN.filter(n=>![idsN,posN,mmN].includes(n)),logitsN=outN.find(n=>/logits/i.test(n))||outN[0],cacheOut=outN.filter(n=>n!==logitsN);
-  console.log("[decode.onnx] inputs:",inN,"outputs:",outN,"metadata:",sess.inputMetadata);
+  console.log("[decode.onnx] inputs:",inN.join(", "),"\noutputs:",outN.slice(0,3).join(", "),"...");try{const mm=sess.inputMetadata;console.log("[decode.onnx] shapes: "+JSON.stringify((Array.isArray(mm)?mm:Object.entries(mm).map(([k,v])=>({name:k,...v}))).slice(0,6).map(m=>[m.name,m.type,m.shape])))}catch(e){}
   if(!idsN||!posN||cacheN.length!==48||cacheOut.length!==48)throw Error("decode.onnx has an unexpected signature (need input_ids, position_ids, 48 cache inputs/outputs). Inputs: "+inN.join(", ")+" | Outputs: "+outN.join(", "));
   const meta=sess.inputMetadata,metaFor=n=>Array.isArray(meta)?meta.find(m=>m.name===n):meta&&meta[n];
   const shapes=cacheN.map((n,i)=>{const fb=cacheFallbackShape(i),m=metaFor(n);if(m&&m.type&&m.type!=="float32")throw Error("Cache input "+n+" is "+m.type+"; only float32 is supported.");const s=m&&m.shape;return s&&s.length===fb.length?s.map((d,k)=>typeof d==="number"&&d>=0?d:fb[k]):fb});
@@ -465,16 +465,38 @@ function setupIO(){
 }
 const emptyCache=()=>io.shapes.map(s=>new ort.Tensor("float32",new Float32Array(s.reduce((a,b)=>a*b,1)),s));
 const disposeAll=a=>a&&a.forEach(t=>{try{t.dispose()}catch{}});
-async function step(tok,pos,cache,wantLogits){
-  const feeds={};feeds[io.idsN]=new ort.Tensor("int64",BigInt64Array.of(BigInt(tok)),[1,1]);
-  feeds[io.posN]=new ort.Tensor("int64",BigInt64Array.from([BigInt(pos),BigInt(pos),BigInt(pos),BigInt(pos)]),[4,1,1]);
-  if(io.mmN)feeds[io.mmN]=new ort.Tensor("int64",BigInt64Array.of(0n),[1,1]);
-  io.cacheN.forEach((n,i)=>feeds[io.cacheN[i]]=cache[i]);
+let batchOK=null;const CH=64;
+async function step(toks,pos,cache,wantLogits){
+  const n=toks.length,feeds={};
+  feeds[io.idsN]=new ort.Tensor("int64",BigInt64Array.from(toks,t=>BigInt(t)),[1,n]);
+  const pp=new BigInt64Array(4*n);for(let r=0;r<4;r++)for(let j=0;j<n;j++)pp[r*n+j]=BigInt(pos+j);
+  feeds[io.posN]=new ort.Tensor("int64",pp,[4,1,n]);
+  if(io.mmN)feeds[io.mmN]=new ort.Tensor("int64",new BigInt64Array(n),[1,n]);
+  io.cacheN.forEach((nm,i)=>feeds[nm]=cache[i]);
   const out=await sess.run(feeds);let logits=null;
-  if(wantLogits)logits=await out[io.logitsN].getData();
+  if(wantLogits){logits=await out[io.logitsN].getData();if(n>1)logits=logits.subarray(logits.length-logits.length/n)}
   try{out[io.logitsN].dispose()}catch{}
-  const next=io.cacheOut.map(n=>out[n]);disposeAll(cache);
+  const next=io.cacheOut.map(nm=>out[nm]);disposeAll(cache);
   return {cache:next,logits}
+}
+async function feed(toks,cache,fed,batch,onProg){
+  let logits=null,i=0;const n=toks.length;
+  while(i<n){
+    const rem=n-i,take=(batch&&rem>1)?Math.min(CH,rem-1):1,last=i+take===n;
+    const r=await step(toks.slice(i,i+take),fed.length,cache,last);
+    cache=r.cache;logits=r.logits;for(let k=0;k<take;k++)fed.push(toks[i+k]);i+=take;if(onProg)onProg(i,n)
+  }
+  return {cache,logits}
+}
+async function checkBatching(ids){
+  const t=ids.slice(0,Math.min(ids.length,12));let A=null,B=null;
+  try{
+    A=await feed(t,emptyCache(),[],true);B=await feed(t,emptyCache(),[],false);
+    let top=(l)=>{let b=0;for(let i=1;i<l.length;i++)if(l[i]>l[b])b=i;return b},md=0;
+    for(let i=0;i<A.logits.length;i++)md=Math.max(md,Math.abs(A.logits[i]-B.logits[i]));
+    const ok=top(A.logits)===top(B.logits)&&md<.25;console.log("[gen] batched prefill check: "+(ok?"OK":"MISMATCH")+" (max logit diff "+md.toFixed(4)+")");return ok
+  }catch(e){console.warn("[gen] batched prefill unavailable:",e&&e.message||e);return false}
+  finally{disposeAll(A&&A.cache);disposeAll(B&&B.cache)}
 }
 function sampleToken(logits,seen,temp=.55,topP=.85,pen=1.15){
   for(const t of seen){const v=logits[t];logits[t]=v>0?v/pen:v*pen}
@@ -488,22 +510,23 @@ function sampleToken(logits,seen,temp=.55,topP=.85,pen=1.15){
   return idx[order[0]]
 }
 async function runLM(ids,maxNew){
+  if(batchOK===null&&ids.length>=3){status("Checking fast prompt mode…");batchOK=await checkBatching(ids)}
   let cache,fed=[];
   if(lmState&&ids.length>lmState.fed.length&&lmState.fed.every((t,i)=>t===ids[i])){cache=lmState.cache;fed=lmState.fed;lmState=null}
   else{if(lmState){disposeAll(lmState.cache);lmState=null}cache=emptyCache()}
-  let logits=null;const startAt=fed.length;
-  for(let i=startAt;i<ids.length;i++){
-    const r=await step(ids[i],fed.length,cache,i===ids.length-1);cache=r.cache;logits=r.logits;fed.push(ids[i]);
-    if((i-startAt)%6===0)status("Reading the conversation · "+(i+1)+" / "+ids.length+" tokens")
-  }
+  const startAt=fed.length,tP=performance.now();let r;
+  try{r=await feed(ids.slice(startAt),cache,fed,!!batchOK,(i,n)=>status("Reading the conversation · "+(startAt+i)+" / "+ids.length+" tokens"))}
+  catch(e){if(batchOK){console.warn("[gen] batched prefill failed, retrying token by token:",e&&e.message||e);batchOK=false;disposeAll(cache);lmState=null;return runLM(ids,maxNew)}throw e}
+  cache=r.cache;let logits=r.logits;
+  const tG=performance.now();console.log("[gen] prefill "+(ids.length-startAt)+" tokens in "+((tG-tP)/1000).toFixed(1)+"s ("+(batchOK?"batched":"single")+")");
   const out=[],seen=new Set(ids);
   for(let n=0;n<maxNew;n++){
     const tok=sampleToken(logits,seen);if(STOP_IDS.has(tok))break;
     out.push(tok);seen.add(tok);if(n===maxNew-1)break;
     if(n%4===0)status("Writing · "+out.length+" tokens");
-    const r=await step(tok,fed.length,cache,true);cache=r.cache;logits=r.logits;fed.push(tok)
+    const s=await step([tok],fed.length,cache,true);cache=s.cache;logits=s.logits;fed.push(tok)
   }
-  lmState={fed,cache};status("People are ready to chat.","ready");
+  console.log("[gen] "+out.length+" tokens in "+((performance.now()-tG)/1000).toFixed(1)+"s");lmState={fed,cache};status("People are ready to chat.","ready");
   return processor.tokenizer.decode(out,{skip_special_tokens:true}).trim()
 }
 async function loadModel(){if(engine)return engine;if(modelPromise)return modelPromise;modelPromise=(async()=>{if(!navigator.gpu)throw Error("WebGPU is not available. Open this page in a current Chrome or Edge browser with hardware acceleration enabled.");preload();modelProgressAt=performance.now();modelProgressTimer=setInterval(()=>{if(performance.now()-modelProgressAt>12000)status(prog.total&&prog.got<prog.total?"Still downloading Qwen · "+Math.round(prog.got/1048576)+" / "+Math.round(prog.total/1048576)+" MB. Keep this tab open.":"Qwen files are ready; still setting up WebGPU on this device…")},12000);status("Loading runtime…");T=await import(TJS);T.env.useBrowserCache=false;T.env.allowLocalModels=false;T.env.allowRemoteModels=true;T.env.remoteHost=R2M;T.env.remotePathTemplate="{model}/";processor=await T.AutoProcessor.from_pretrained(MODEL);lap("processor ready");ort=await import(ORT_URL);const base=R2M+MODEL+"/";status("Downloading Qwen files…");const [onnx,data]=await Promise.all([getBytes(base+"decode.onnx"),getBytes(base+"decode.onnx.data")]);lap("decode files downloaded");status("Loading Qwen into GPU…");sess=await ort.InferenceSession.create(onnx,{executionProviders:["webgpu"],externalData:[{path:"decode.onnx.data",data}],preferredOutputLocation:"gpu-buffer",graphOptimizationLevel:"all"});setupIO();lap("Qwen loaded on GPU");status("People are ready to chat.","ready");engine={sess};return engine})().catch(e=>{modelPromise=null;processor=null;engine=null;sess=null;status("Qwen could not load: "+e.message);throw e}).finally(()=>{clearInterval(modelProgressTimer);modelProgressTimer=null});return modelPromise}
