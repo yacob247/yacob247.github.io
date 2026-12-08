@@ -433,36 +433,58 @@ const ORT_URL="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webg
 const STOP_IDS=new Set([248044,248046]); // <|endoftext|>, <|im_end|>
 let ort=null,sess=null,io=null,lmState=null,lmLock=Promise.resolve(),filesP=null;
 /* Big files are cached in 100 MB pieces (Cache Storage), because reading one 3 GB entry back in a single go fails in Chrome. */
-const BCACHE="gather-big-v1",OLD_BCH=64*1048576,BCH=100*1048576,BSTREAMS=16;let bigSave=Promise.resolve();
+/* ---- model storage: IndexedDB (permanent, survives restarts). The old Cache-API copy is still read once, then moved over. ---- */
+const BCACHE="gather-big-v1",OLD_BCH=64*1048576,BCH=64*1048576,BSTREAMS=16;let bigSave=Promise.resolve();
+const IDB_NAME="qwen-model-v1";let dbP=null;
+const openDB=()=>dbP||(dbP=new Promise((res,rej)=>{const r=indexedDB.open(IDB_NAME,1);r.onupgradeneeded=()=>r.result.createObjectStore("kv");r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);r.onblocked=()=>rej(new Error("IndexedDB blocked"))}));
+const idbGet=async k=>{const db=await openDB();return new Promise((res,rej)=>{const q=db.transaction("kv","readonly").objectStore("kv").get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})};
+const idbPut=async(k,v)=>{const db=await openDB();return new Promise((res,rej)=>{const t=db.transaction("kv","readwrite");t.objectStore("kv").put(v,k);t.oncomplete=()=>res();t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||new Error("IndexedDB write aborted"))})};
+const idbDel=async k=>{const db=await openDB();return new Promise((res,rej)=>{const t=db.transaction("kv","readwrite");t.objectStore("kv").delete(k);t.oncomplete=()=>res();t.onerror=()=>rej(t.error)})};
 /* run fn(0..n-1) with at most `limit` running at once */
 async function pool(n,limit,fn){let next=0;await Promise.all(Array.from({length:Math.min(n,limit)},async()=>{for(;;){const i=next++;if(i>=n)return;await fn(i)}}))}
+const sizeTxt=n=>n<1048576?Math.round(n/1024)+" KB":Math.round(n/1048576)+" MB";
+function saveIDB(url,buf,name){
+  bigSave=bigSave.then(async()=>{
+    await idbDel(url+"|meta");const parts=Math.ceil(buf.length/BCH);
+    await pool(parts,4,i=>idbPut(url+"|"+i,buf.buffer.slice(buf.byteOffset+i*BCH,buf.byteOffset+Math.min(buf.length,(i+1)*BCH))));
+    await idbPut(url+"|meta",{total:buf.length,parts,ch:BCH});   /* meta goes in last: a half-saved file is never trusted */
+    lap("saved to IndexedDB "+name+" ("+sizeTxt(buf.length)+") - next time it loads from here")
+  }).catch(e=>lap("INDEXEDDB SAVE FAILED for "+name+": "+(e&&e.message||e)));
+}
 async function getBytes(url){
-  const name=url.split("/").pop();let c=null;
-  try{if(typeof caches!=="undefined"){c=await caches.open(BCACHE);navigator.storage&&navigator.storage.persist&&navigator.storage.persist().catch(()=>{})}}catch(_){c=null}
-  if(c){
-    try{
-      const mr=await c.match(url+"?meta=1");
+  const name=url.split("/").pop();
+  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist().then(ok=>lap("persistent storage: "+ok)).catch(()=>{})}catch(_){}
+  /* 1. IndexedDB */
+  try{
+    const meta=await idbGet(url+"|meta");
+    if(meta){
+      const buf=new Uint8Array(meta.total);let ok=true,done=0,lastDraw=0;
+      await pool(meta.parts,BSTREAMS,async i=>{
+        if(!ok)return;const part=await idbGet(url+"|"+i);if(!part){ok=false;return}
+        buf.set(new Uint8Array(part),i*meta.ch);done++;
+        const now=performance.now();if(meta.parts>1&&now-lastDraw>120){lastDraw=now;status("Loading "+name+" from IndexedDB · "+Math.round(done/meta.parts*100)+"%")}
+      });
+      if(ok){lap("from IndexedDB "+name+" ("+sizeTxt(meta.total)+", "+meta.parts+" piece"+(meta.parts>1?"s":"")+")");return buf}
+      lap("IndexedDB entry for "+name+" is incomplete")
+    }
+  }catch(e){lap("IndexedDB read failed for "+name+": "+(e&&e.message||e))}
+  /* 2. old Cache-API copy (moved into IndexedDB after reading) */
+  try{
+    if(typeof caches!=="undefined"){
+      const c=await caches.open(BCACHE),mr=await c.match(url+"?meta=1");
       if(mr){
-        const meta=await mr.json(),ch=meta.ch||OLD_BCH,buf=new Uint8Array(meta.total);let ok=true,done=0,lastDraw=0;
-        /* every cached piece is read 16 at a time, straight into its place in the final buffer (no extra copy) */
+        const meta=await mr.json(),ch=meta.ch||OLD_BCH,buf=new Uint8Array(meta.total);let ok=true;
         await pool(meta.parts,BSTREAMS,async i=>{
-          if(!ok)return;
-          const r=await c.match(url+"?part="+i);if(!r){ok=false;return}
-          const rd=r.body.getReader();let pos=i*ch;
-          for(;;){const {done:d,value}=await rd.read();if(d)break;buf.set(value,pos);pos+=value.length}
-          done++;const now=performance.now();if(meta.parts>1&&now-lastDraw>120){lastDraw=now;status("Loading "+name+" from cache · "+Math.round(done/meta.parts*100)+"%")}
+          if(!ok)return;const r=await c.match(url+"?part="+i);if(!r){ok=false;return}
+          const rd=r.body.getReader();let pos=i*ch;for(;;){const {done:d,value}=await rd.read();if(d)break;buf.set(value,pos);pos+=value.length}
         });
-        if(ok){lap("from cache "+name+" ("+(meta.total<1048576?Math.round(meta.total/1024)+" KB":Math.round(meta.total/1048576)+" MB")+", "+meta.parts+" piece"+(meta.parts>1?"s":"")+")");return buf}
+        if(ok){lap("from old cache "+name+" ("+sizeTxt(meta.total)+") - copying to IndexedDB");saveIDB(url,buf,name);return buf}
       }
-    }catch(e){lap("cache read failed for "+name+": "+(e&&e.message||e)+" - downloading again")}
-  }
+    }
+  }catch(e){lap("old cache read failed for "+name+": "+(e&&e.message||e))}
+  /* 3. download once */
   const buf=await download(url);   // 8 MB range pieces, 16 at a time
-  if(c)bigSave=bigSave.then(async()=>{
-    await c.delete(url+"?meta=1");const parts=Math.ceil(buf.length/BCH);
-    /* save in 100 MB pieces, 4 at a time; the meta entry goes in last so a half-saved file is never trusted */
-    await pool(parts,4,i=>c.put(url+"?part="+i,new Response(buf.slice(i*BCH,Math.min(buf.length,(i+1)*BCH)),{headers:{"content-type":"application/octet-stream"}})));
-    await c.put(url+"?meta=1",new Response(JSON.stringify({total:buf.length,parts,ch:BCH})));lap("cached "+name)
-  }).catch(e=>lap("CACHE SAVE FAILED for "+name+": "+(e&&e.message||e)));
+  saveIDB(url,buf,name);
   return buf
 }
 function cacheFallbackShape(i){const layer=i>>1,which=i&1,full=layer%4===3;return full?[1,2,0,256]:(which===0?[1,6144,4]:[1,16,128,128])}
