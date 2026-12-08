@@ -326,7 +326,7 @@ function newChat(){active=null;render();$("#catalogSearch").focus()}
 function openWith(group){if(!group?.length)return;const c={id:uid(),title:group.length===1?group[0].name+" · new chat":group.map(p=>p.name).join(", "),group:group.map(p=>p.id),messages:[],updated:Date.now()};chats.push(c);active=c.id;selectedIds.clear();persist();render()}
 /* ---------- fast parallel loader (R2 only, no fallback) ---------- */
 const PHONE=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||"")||(navigator.maxTouchPoints>1&&window.matchMedia?.("(pointer: coarse)").matches);
-const CHUNK = 8 * 1048576; // desktop parallel range size; phones bypass range chunking entirely
+const CHUNK = 100 * 1048576; // desktop parallel range size; phones bypass range chunking entirely
 const STREAMS = 16;                      // parallel range requests for the desktop buffer loader
 const R2_CACHE = "r2-model-v1";  // bump this name if you ever replace the files in the bucket
 const BIGRE = /\.(onnx|onnx_data|onnx\.data)$|tokenizer\.json$/;
@@ -419,7 +419,7 @@ function fastGet(url) {
       try{status("Streaming Qwen weight directly on phone · no range chunks or extra cache copy…");const response=await nativeFetch(url,{cache:"no-store"});if(!response.ok)throw new Error("HTTP "+response.status+" for "+url);handedOff=true;return {hit:trackDownload(response,release)}}
       finally{if(!handedOff)release()}
     }
-    if(!/tokenizer\.json$/.test(url.split("?")[0])){if(c)c.delete(url).catch(()=>{});return {buf:await getBytes(url)}} // weights: cached in 64 MB pieces
+    if(!/tokenizer\.json$/.test(url.split("?")[0])){if(c)c.delete(url).catch(()=>{});return {buf:await getBytes(url)}} // weights: cached in 100 MB pieces
     const buf = await download(url);
     if (c) saveLater(c, url, buf);
     return { buf };
@@ -453,8 +453,10 @@ function preload() {
 const ORT_URL="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webgpu.min.mjs";
 const STOP_IDS=new Set([248044,248046]); // <|endoftext|>, <|im_end|>
 let ort=null,sess=null,io=null,lmState=null,lmLock=Promise.resolve(),filesP=null;
-/* Big files are cached in 64 MB pieces (Cache Storage), because reading one 3 GB entry back in a single go fails in Chrome. */
-const BCACHE="gather-big-v1",BCH=64*1048576;let bigSave=Promise.resolve();
+/* Big files are cached in 100 MB pieces (Cache Storage), because reading one 3 GB entry back in a single go fails in Chrome. */
+const BCACHE="gather-big-v1",OLD_BCH=64*1048576,BCH=100*1048576,BSTREAMS=16;let bigSave=Promise.resolve();
+/* run fn(0..n-1) with at most `limit` running at once */
+async function pool(n,limit,fn){let next=0;await Promise.all(Array.from({length:Math.min(n,limit)},async()=>{for(;;){const i=next++;if(i>=n)return;await fn(i)}}))}
 async function getBytes(url){
   const name=url.split("/").pop();let c=null;
   try{if(typeof caches!=="undefined"){c=await caches.open(BCACHE);navigator.storage&&navigator.storage.persist&&navigator.storage.persist().catch(()=>{})}}catch(_){c=null}
@@ -462,21 +464,25 @@ async function getBytes(url){
     try{
       const mr=await c.match(url+"?meta=1");
       if(mr){
-        const meta=await mr.json(),buf=new Uint8Array(meta.total);let ok=true;
-        for(let i=0;i<meta.parts;i++){
-          const r=await c.match(url+"?part="+i);if(!r){ok=false;break}
-          buf.set(new Uint8Array(await r.arrayBuffer()),i*BCH);
-          if(meta.parts>1)status("Loading "+name+" from cache · "+Math.round((i+1)/meta.parts*100)+"%")
-        }
-        if(ok){lap("from cache "+name+" ("+Math.round(meta.total/1048576)+" MB)");return buf}
+        const meta=await mr.json(),ch=meta.ch||OLD_BCH,buf=new Uint8Array(meta.total);let ok=true,done=0,lastDraw=0;
+        /* every cached piece is read 16 at a time, straight into its place in the final buffer (no extra copy) */
+        await pool(meta.parts,BSTREAMS,async i=>{
+          if(!ok)return;
+          const r=await c.match(url+"?part="+i);if(!r){ok=false;return}
+          const rd=r.body.getReader();let pos=i*ch;
+          for(;;){const {done:d,value}=await rd.read();if(d)break;buf.set(value,pos);pos+=value.length}
+          done++;const now=performance.now();if(meta.parts>1&&now-lastDraw>120){lastDraw=now;status("Loading "+name+" from cache · "+Math.round(done/meta.parts*100)+"%")}
+        });
+        if(ok){lap("from cache "+name+" ("+Math.round(meta.total/1048576)+" MB, "+meta.parts+" pieces)");return buf}
       }
     }catch(e){lap("cache read failed for "+name+": "+(e&&e.message||e)+" - downloading again")}
   }
-  const buf=await download(url);
+  const buf=await download(url);   // 100 MB range pieces, 16 at a time
   if(c)bigSave=bigSave.then(async()=>{
     await c.delete(url+"?meta=1");const parts=Math.ceil(buf.length/BCH);
-    for(let i=0;i<parts;i++)await c.put(url+"?part="+i,new Response(buf.subarray(i*BCH,Math.min(buf.length,(i+1)*BCH)),{headers:{"content-type":"application/octet-stream"}}));
-    await c.put(url+"?meta=1",new Response(JSON.stringify({total:buf.length,parts})));lap("cached "+name)
+    /* save in 100 MB pieces, 4 at a time; the meta entry goes in last so a half-saved file is never trusted */
+    await pool(parts,4,i=>c.put(url+"?part="+i,new Response(buf.slice(i*BCH,Math.min(buf.length,(i+1)*BCH)),{headers:{"content-type":"application/octet-stream"}})));
+    await c.put(url+"?meta=1",new Response(JSON.stringify({total:buf.length,parts,ch:BCH})));lap("cached "+name)
   }).catch(e=>lap("CACHE SAVE FAILED for "+name+": "+(e&&e.message||e)));
   return buf
 }
@@ -643,5 +649,5 @@ async function loadCatalog(){try{const response=await fetch(CATALOG_URL);if(!res
 $("#createCharHero").onclick=()=>showCharacterEditor();$("#navDiscover").onclick=newChat;$("#navConv").onclick=()=>$("#threads").scrollIntoView({behavior:"smooth"});$("#navGroups").onclick=()=>{newChat();toast("Tick “Add to group” on 2–5 characters, then press Start group chat.")};$("#navSaved").onclick=()=>{if(!custom.length){toast("No saved characters yet — create one first.");return}selectedSeries="My characters";renderPeople();renderDirectory();newChat()};$("#navImage").onclick=()=>location.href="image-studio.html";$("#navSettings").onclick=$("#settingsBtn").onclick=showSettings;$("#exploreBtn").onclick=()=>$("#characterGrid").scrollIntoView({behavior:"smooth"});$("#sortBy").onchange=renderDirectory;document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();newChat()}});$("#authBtn").onclick=authClick;document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDialog()});setInterval(updateAuth,60000);updateAuth();
 initFirebaseAuth();
 loadCatalog();
-if(!PHONE){loadModel().catch(e=>console.warn("Qwen startup load:",e));}else{preload();status("Ready · Qwen will load when you start a chat.","ready");}
+if(!PHONE){addEventListener("unhandledrejection",e=>console.error("[unhandled]",e.reason&&e.reason.stack||e.reason));const _f=window.fetch;window.fetch=async(...a)=>{try{return await _f(...a)}catch(e){console.error("[FETCH FAIL]",String(a[0]&&a[0].url||a[0]),e&&e.stack);throw e}};loadModel().catch(e=>console.warn("Qwen startup load:",e&&e.stack||e));}else{preload();status("Ready · Qwen will load when you start a chat.","ready");}
 </script></body></html>
