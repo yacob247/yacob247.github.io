@@ -265,10 +265,10 @@ async function w() {
 			loading: !0,
 			ready: !1
 		});
-		let e = await caches.open("bigbrain-bs-roformer-v1").catch(() => null), t = await e?.match(d).catch(() => null);
+		let e = await caches.open("bigbrain-bs-polarformer-v1").catch(() => null), t = await e?.match(d).catch(() => null);
 		if (t) {
 			let n = await t.arrayBuffer();
-			if (n.byteLength > 3e8) return m = new Uint8Array(n), C("BS-RoFormer loaded from browser cache", 100, { loading: !1 }), m;
+			if (n.byteLength > 2e7) return m = new Uint8Array(n), C("BS-RoFormer loaded from browser cache", 100, { loading: !1 }), m;
 			await e.delete(d).catch(() => {});
 		}
 		let n = await fetch(d, {
@@ -290,7 +290,7 @@ async function w() {
 			for (let e of a) s.set(e, c), c += e.length;
 		}
 		a.length = 0, pre = null;
-		if (s.byteLength < 3e8) throw Error("Upload bs_roformer_fp16.onnx to R2 as Demucs2/bs_roformer_fp16.onnx.");
+		if (s.byteLength < 2e7) throw Error("The BS-PolarFormer model download looks incomplete or invalid. Check the URL and try again.");
 		m = s;
 		try {
 			await e?.put(d, new Response(s, { headers: { "Content-Type": "application/octet-stream" } }));
