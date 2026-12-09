@@ -231,7 +231,7 @@ async function u(e, t, n = {}, r) {
 	return h;
 }
 // src/vocal-api.ts
-var d = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/Demucs2/bs_roformer_fp16.onnx", f = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/Demucs2/runtime/", p = 44100;
+var d = "https://pub-80856abfe2884b58b8235610d95b5f97.r2.dev/images4-ai/BS-PolarFormer/bs_polarformer_fp16.onnx", f = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/Demucs2/runtime/", p = 44100;
 e.env.wasm.wasmPaths = {
 	"ort-wasm-simd-threaded.asyncify.mjs": f + "ort-wasm-simd-threaded.asyncify.mjs",
 	"ort-wasm-simd-threaded.asyncify.wasm": f + "ort-wasm-simd-threaded.asyncify.wasm"
