@@ -259,14 +259,103 @@ function canvasActivity(lang, code) {
   return "Writing the " + (kind || "requested") + " file";
 }
 async function addProgress(box, request, phase) { return progressAction(box, phase); }
+// ---------- Claude-style activity timeline (thinking, commands, output) ----------
+const TL_CHEV = '<span class="tl-chev" aria-hidden="true"></span>';
+function tlPanel(box) {
+  const d = box?.querySelector(".progress"), list = d?.querySelector("ol"); if (!d || !list) return null;
+  if (!d.dataset.wired) {
+    d.dataset.wired = "1"; d.classList.add("tlmode");
+    d.querySelector("summary").addEventListener("click", () => { d.dataset.manual = "1"; });
+    const h5 = d.querySelector(".th-sec h5"); if (h5) h5.remove();
+  }
+  d.hidden = false; if (!d.dataset.t0) d.dataset.t0 = String(Date.now());
+  if (!d.dataset.manual) d.open = true;
+  return { d, list };
+}
+function tlRow(box, kind, title, bodyHtml) {
+  const p = tlPanel(box); if (!p) return null;
+  const li = document.createElement("li"); li.className = "tl active"; li.dataset.kind = kind; li.dataset.t0 = String(Date.now());
+  const det = document.createElement("details"); det.open = true;
+  const sum = document.createElement("summary"); sum.innerHTML = '<span class="tl-title"></span>' + TL_CHEV;
+  sum.querySelector(".tl-title").textContent = title;
+  const body = document.createElement("div"); body.className = "tl-body"; if (bodyHtml) body.innerHTML = bodyHtml;
+  det.append(sum, body); li.append(det);
+  const prev = p.list.lastElementChild; if (prev) { prev.classList.remove("active"); prev.classList.add("done"); }
+  for (const x of p.list.children) { const dd = x.querySelector(":scope > details"); if (dd && !x.classList.contains("err")) dd.open = false; }
+  p.list.append(li); scrollDown();
+  return { li, det, title: sum.querySelector(".tl-title"), body };
+}
+function extractThought(s) {
+  const out = []; String(s || "").replace(/<(think|analysis|reasoning)\b[^>]*>([\s\S]*?)(?:<\/\1\s*>|$)/gi, (_, __, b) => { if (b.trim()) out.push(b.trim()); return ""; });
+  return out.join("\n\n").trim();
+}
+function tlThinkStart(box) {
+  const row = tlRow(box, "think", "Thinking…", '<div class="tl-meta">Thinking…</div><div class="tl-text"></div>');
+  if (row) { row.txt = row.body.querySelector(".tl-text"); row.meta = row.body.querySelector(".tl-meta"); row.text = ""; row.li.hidden = true; }
+  return row;
+}
+function tlThinkSet(box, row, text) {
+  text = String(text || "").trim(); if (!row || !text || text === row.text) return;
+  row.text = text; row.li.hidden = false; row.txt.textContent = text;
+  const first = text.replace(/\s+/g, " ").match(/^.{8,80}?(?:[.!?:](?=\s|$)|$)/);
+  row.title.textContent = (first ? first[0] : text.slice(0, 80)).replace(/[.:]$/, "") || "Thinking";
+  thSet(box, "think", text.replace(/\s+/g, " ").slice(-120)); scrollDown();
+}
+function tlThinkDone(row) {
+  if (!row || row.done) return; row.done = true;
+  if (!row.text) { row.li.remove(); return; }
+  const secs = Math.max(1, Math.round((Date.now() - +row.li.dataset.t0) / 1000));
+  row.meta.textContent = "Thought for " + secs + "s"; row.li.classList.remove("active"); row.li.classList.add("done"); row.det.open = false;
+}
+function tlCmdStart(box, lang = "python") {
+  const row = tlRow(box, "cmd", "Running a command…",
+    '<div class="tl-lang">' + lang + '</div><pre class="pc"></pre><div class="tl-lang out">Output</div><pre class="po"></pre><div class="pf"></div>');
+  if (row) { row.det.classList.add("pyrun", "tlcmd"); row.pc = row.body.querySelector(".pc"); row.po = row.body.querySelector(".po"); row.outLabel = row.body.querySelector(".tl-lang.out"); row.outLabel.hidden = true;
+    const i = document.createElement("i"); i.hidden = true; row.det.querySelector("summary").append(i); }
+  return row;
+}
+function tlHL(code) {
+  const esc = x => x.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const re = /(#[^\n]*)|("""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|\b(import|from|as|def|class|return|if|elif|else|for|while|in|not|and|or|is|with|try|except|finally|raise|lambda|None|True|False|pass|break|continue|yield|global|assert|del)\b|\b(print|open|len|range|str|int|float|list|dict|set|enumerate|zip|sorted|sum|min|max|round|isinstance)(?=\()|\b(\d+(?:\.\d+)?)\b/g;
+  let out = "", last = 0, m;
+  while ((m = re.exec(code))) {
+    out += esc(code.slice(last, m.index));
+    const cls = m[1] ? "c" : m[2] ? "s" : m[3] ? "k" : m[4] ? "f" : "n";
+    out += '<span class="hl-' + cls + '">' + esc(m[0]) + "</span>";
+    last = re.lastIndex; if (m[0] === "") re.lastIndex++;
+  }
+  return out + esc(code.slice(last));
+}
+function tlCmdCode(box, row, code, hint) {
+  if (!row) return; row.pc.innerHTML = tlHL(code); row.pc.scrollTop = 1e9;
+  thSet(box, "work", hint || "Running Python"); scrollDown();
+}
+function tlCmdDone(box, row, r, errMsg) {
+  if (!row) return;
+  pyRender(row.det, r, errMsg);
+  const err = errMsg || (r && r.err) || "";
+  row.outLabel.hidden = !row.po.textContent.trim(); row.li.classList.remove("active"); row.li.classList.add("done");
+  row.title.textContent = err ? "Command failed" : "Ran a command"; if (err) row.li.classList.add("err");
+  const changed = (r && r.changed) || []; if (changed.length) row.li.dataset.files = String(changed.length);
+}
+function tlSummary(d) {
+  const rows = [...d.querySelectorAll("ol > li")], n = k => rows.filter(x => x.dataset.kind === k).length;
+  const cmds = n("cmd"), files = rows.reduce((a, x) => a + (+x.dataset.files || 0), 0), parts = [];
+  if (cmds) parts.push("ran " + (cmds === 1 ? "a command" : cmds + " commands"));
+  if (files) parts.push("shared " + (files === 1 ? "a file" : files + " files"));
+  if (!parts.length) return null;
+  const t = parts.join(", "); return t.charAt(0).toUpperCase() + t.slice(1);
+}
 function finishProgress(box) {
   const d = box?.querySelector(".progress"); if (!d || d.hidden) return;
   const list = d.querySelector("ol");
   list.querySelectorAll("li").forEach(item => { item.classList.remove("active"); item.classList.add("done"); });
   const secs = Math.max(1, Math.round((Date.now() - (+d.dataset.t0 || Date.now())) / 1000));
-  d.querySelector(".th-label").textContent = d.dataset.planMode === "true" ? "Plan & checks complete" : "Completed in " + secs + "s";
+  const sum = d.classList.contains("tlmode") ? tlSummary(d) : null;
+  d.querySelector(".th-label").textContent = d.dataset.planMode === "true" ? "Plan & checks complete" : sum || "Thought for " + secs + "s";
   d.dataset.kind = "done"; d.classList.add("done");
-  const n = list.children.length; d.querySelector(".th-peek").textContent = n + " progress step" + (n === 1 ? "" : "s");
+  const n = list.children.length; d.querySelector(".th-peek").textContent = sum ? secs + "s" : n + " step" + (n === 1 ? "" : "s");
+  if (d.classList.contains("tlmode") && !d.dataset.manual) d.open = false;
 }
 function linkCard(box, cv) { box.querySelector(".card").dataset.cid = cv.id; box.querySelector(".card").style.display = "flex"; updateCard(cv); }
 function updateCard(cv) {
@@ -3268,7 +3357,7 @@ async function stream(userContent, onText, o = {}) {
   const historyText = conversationHistory.slice(-6).map(m => String(m.content || "").slice(-1800)).join("\n").slice(-7000);
   const images = o.noImg || o.useFiles === false ? [] : Array.isArray(o.images) ? o.images : contextTempFiles().filter(f => f.img).sort((a,b)=>(b.videoSampleTimes?1:0)-(a.videoSampleTimes?1:0)).slice(0, 1).map(f => f.img);
   const resumeState = o.resumeState || null;
-  let out = resumeState?.prefix || "", finish = null, generation = 0, lastUiUpdate = 0, lastUiText = "";
+  let out = resumeState?.prefix || "", finish = null, generation = 0, lastUiUpdate = 0, lastUiText = "", thoughtAcc = "", lastThoughtUi = 0;
   thSet(liveBox, "think");
   while (!stopFlag) {
     if (generation > 0) { try { await engine.resetChat(); } catch (_) {} }
@@ -3289,6 +3378,7 @@ async function stream(userContent, onText, o = {}) {
     let segment = "", segmentFinish = null;
     for await (const ch of s) {
       segment += ch.choices[0]?.delta?.content || "";
+      const rs = ch.choices[0]?.delta?.reasoning; if (rs) { thoughtAcc += rs; if (o.onThought && performance.now() - lastThoughtUi >= 90) { o.onThought(thoughtAcc); lastThoughtUi = performance.now(); } }
       if (ch.choices[0]?.finish_reason) segmentFinish = ch.choices[0].finish_reason;
       const display = out + segment;
       // Avoid reparsing and redrawing the entire growing canvas for every token.
@@ -3324,9 +3414,10 @@ async function stream(userContent, onText, o = {}) {
     }
     lastUiUpdate = 0;
   }
+  if (o.onThought && thoughtAcc) o.onThought(thoughtAcc);
   if (out !== lastUiText) onText(out); // always deliver the exact final text
   const continuation = finish === "length" && o.manualContinue ? { task: resumeState?.task || userContent, history: resumeState?.history || conversationHistory.slice(-6), summary: resumeState?.summary || "", summaryOffset: resumeState?.summaryOffset || 0, prefix: out, system: resumeState?.system || responseSystem, temperature: resumeState?.temperature ?? o.temperature, maxTok: resumeState?.maxTok ?? o.maxTok, noImg: resumeState?.noImg ?? o.noImg, useFiles: resumeState?.useFiles ?? o.useFiles, images: resumeState?.images || images, sourceChat: resumeState?.sourceChat || null, canvas: resumeState?.canvas || null } : null;
-  return { out, finish: stopFlag ? "abort" : finish, continuations: generation, continuation };
+  return { out, finish: stopFlag ? "abort" : finish, continuations: generation, continuation, thought: thoughtAcc };
 }
 
 const wantsInlineCode = v => /\b(?:in|here in) (?:the )?chat\b|\bshow (?:the )?code (?:in|here)\b/i.test(v);
@@ -3918,7 +4009,7 @@ async function generate(v, cv, box, researchQuery = "", includeFiles = false, ar
 const PY_STEPS = 5;
 const PY_IMG = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
 const pyOn = true;                 // always available: route() decides per request whether Python is needed
-const PY_SYSTEM = "You can RUN Python in the user's browser (Pyodide). First understand the complete request and relevant conversation, including whether the user means an attachment, a prior assistant answer, or a new topic. Use Python when execution is needed for exact calculation, counting, analysis, or file work; otherwise answer directly. Keep the operation focused on the user's requested result. For ordinary and very large arithmetic, calculate exactly and return the result; do not claim the number is too large to handle. Show derivation only if requested or useful. Use the minimum context needed: search a relevant file for surrounding passages when a question concerns a topic, and let Python read the full selected source for exact counts or whole-file operations instead of feeding all file text into the model. Attached originals are copied into /mnt/data; extracted text companions for images, PDFs, and Office documents are named <filename>.extracted.txt. Use the appropriate original or companion and print the requested result. For calculations, data analysis, file inspection, or file creation, reply with exactly ONE " + FENCE + "python code block and nothing else. If asked to show file contents, actually read and print the requested contents; never claim you cannot see an attached file when it is listed. If asked to diagnose or fix a file, inspect it first, make only requested corrections, save the corrected copy under a new filename, and report what changed. Do not imply the original was overwritten. Save files in /mnt/data. Use print() to show results. Python has no general internet access. When you get 'Output:', compare it with the request; if complete, answer plainly using the actual output; if more work is needed, send one distinct new Python block. Never invent results or claim Python could not handle ordinary arithmetic. The standard library and supported packages such as numpy, pandas, scipy and matplotlib are available when supported by this Pyodide build; do not claim arbitrary packages work. For Word and PDF requests, the companion notes below describe available document libraries and constraints; use them when appropriate rather than refusing supported tasks. For attached file work, use built-in helpers (view, outline, find, edit_lines, replace_text, edit_section); do not write custom parsers to locate code edits. Keep code focused and complete, and ask only when the source or requested operation is genuinely unclear.";
+const PY_SYSTEM = "You can RUN Python in the user's browser (Pyodide). First understand the complete request and relevant conversation, including whether the user means an attachment, a prior assistant answer, or a new topic. Use Python when execution is needed for exact calculation, counting, analysis, or file work; otherwise answer directly. Keep the operation focused on the user's requested result. For ordinary and very large arithmetic, calculate exactly and return the result; do not claim the number is too large to handle. Show derivation only if requested or useful. Use the minimum context needed: search a relevant file for surrounding passages when a question concerns a topic, and let Python read the full selected source for exact counts or whole-file operations instead of feeding all file text into the model. Attached originals are copied into /mnt/data; extracted text companions for images, PDFs, and Office documents are named <filename>.extracted.txt. Use the appropriate original or companion and print the requested result. For calculations, data analysis, file inspection, or file creation, first write one or two short plain sentences saying what you are about to do and why (the user sees this as your thinking), then reply with exactly ONE " + FENCE + "python code block and nothing after it. If asked to show file contents, actually read and print the requested contents; never claim you cannot see an attached file when it is listed. If asked to diagnose or fix a file, inspect it first, make only requested corrections, save the corrected copy under a new filename, and report what changed. Do not imply the original was overwritten. Save files in /mnt/data. Use print() to show results. Python has no general internet access. When you get 'Output:', compare it with the request; if complete, answer plainly using the actual output; if more work is needed, send one distinct new Python block. Never invent results or claim Python could not handle ordinary arithmetic. The standard library and supported packages such as numpy, pandas, scipy and matplotlib are available when supported by this Pyodide build; do not claim arbitrary packages work. For Word and PDF requests, the companion notes below describe available document libraries and constraints; use them when appropriate rather than refusing supported tasks. For attached file work, use built-in helpers (view, outline, find, edit_lines, replace_text, edit_section); do not write custom parsers to locate code edits. Keep code focused and complete, and ask only when the source or requested operation is genuinely unclear.";
 const PY_PDF_CREATE_RULES = "For this task, first understand and preserve the complete PDF request, then create the file. For a new PDF, use the built-in pdf_make(path, content, title=..., page_size=..., reserve_after_heading=..., blank_after=..., expected_pages=...) helper; do not improvise ReportLab APIs or read a nonexistent input file. Put the actual requested content in content as Markdown-style text (headings use #, paragraphs are separated by blank lines, bullets use -). Set expected_pages when the user specifies a page count, and use reserve_after_heading/blank_after when they request writing space. pdf_make saves the PDF, reopens it with pypdf, checks page count, and prints PDF_CREATED with the exact filename, byte size, and actual page count. Do not switch to DOCX or give a DOCX file a .pdf extension. On every retry, continue this same request and fix the reported issue without changing the content or layout requirements.";
 
 const PY_PRELUDE = String.raw`import os, re, zipfile
@@ -4361,7 +4452,6 @@ async function syncTemp(changed) {
 }
 async function pyAgent(v, box, researchQuery = "") {
   const t = box.querySelector(".t"), task = v.replace(/^\/py\b\s*/i, "").trim() || v;
-  const host = document.createElement("div"); host.className = "pyruns"; box.insertBefore(host, box.querySelector(".card"));
   const dm = /```(?:python|py)\s*\n([\s\S]*?)```/i.exec(v), direct = dm && /\b(run|execute)\b/i.test(v) ? dm[1] : pyDirect(task);   // "run this: ```python ...```" runs your code as written
   const wordTask = /\b(?:word\s+(?:document|docuemnt|doc)|docx|dotx|\.docx|\.dotx)\b/i.test(task);
   const pdfTask = /\bpdf\b|\.pdf\b/i.test(task);
@@ -4370,7 +4460,7 @@ async function pyAgent(v, box, researchQuery = "") {
   let hist = pdfCreationTask && !refersToPriorContext ? [] : historyFor(task), msg = pyFirst(task);
   const initialAction = wordTask ? "Preparing Python for the Word document" : pdfTask ? "Preparing Python for the PDF task" : tempFiles.length ? "Reading attached files in the Pyodide workspace" : "Planning the requested Python operation";
   spin(t, initialAction + "…");
-  progressAction(box, initialAction);
+  tlPanel(box);
   if (researchQuery) {
     try {
       const research = await collectReviewedWebResults(v, researchQuery, (label, url, detail) => { progressAction(box, label, url, detail); spin(t, progressSpinLabel(label)); });
@@ -4380,42 +4470,50 @@ async function pyAgent(v, box, researchQuery = "") {
     } catch (e) { console.warn("Python web research:", e); }
   }
   for (let step = 0; step < PY_STEPS && !stopFlag; step++) {
-    let reply, code = null;
-    if (step === 0 && direct) { code = direct; reply = FENCE + "python\n" + direct + "\n" + FENCE; progressAction(box, "Reading the supplied Python code"); }
+    let reply, code = null, think = null, cmd = null;
+    if (step === 0 && direct) { code = direct; reply = FENCE + "python\n" + direct + "\n" + FENCE; }
     else {
       status(step ? "reading the output…" : "preparing Python…");
       spin(t, step ? "Analyzing the previous output…" : "Planning the Python operation…");
-      progressAction(box, step ? "Analyzing the previous Python output" : "Planning how to read, edit, or analyze the requested files");
+      think = tlThinkStart(box);
+      let reasoned = "";
+      const showThought = narration => tlThinkSet(box, think, [reasoned, narration].filter(Boolean).join("\n\n"));
       const res = await stream(msg, text => {
         const p = parse(text);
+        reasoned = extractThought(text) || reasoned;
         if (p.code) {
           const action = pyActivity(task, p.code.code);
-          progressUpdate(box, action.label, action.detail);
+          showThought(p.chat);
+          if (!cmd) { tlThinkDone(think); cmd = tlCmdStart(box, p.code.lang === "text" ? "python" : p.code.lang); }
+          tlCmdCode(box, cmd, p.code.code, action.label);
           spin(t, action.label + "…");
-        } else spin(t, "Planning the Python operation…");
+        } else { showThought(""); spin(t, step ? "Analyzing the previous output…" : "Planning the Python operation…"); }
         scrollDown();
-      }, { system: PY_SYSTEM + (isSpreadsheetAnalysisRequest(task) ? "\n\n" + DATA_ANALYST_RULES : "") + (pdfCreationTask ? "\n\n" + PY_PDF_CREATE_RULES : "") + PY_HELP_DOC, history: hist, noImg: true, maxTok: explicitDocumentTask(task) ? 4500 : 2400, temperature: 0.15 });
-      if (stopFlag) { plain(t, ""); return; }
+      }, { onThought: x => { reasoned = x; showThought(""); },  system: PY_SYSTEM + (isSpreadsheetAnalysisRequest(task) ? "\n\n" + DATA_ANALYST_RULES : "") + (pdfCreationTask ? "\n\n" + PY_PDF_CREATE_RULES : "") + PY_HELP_DOC, history: hist, noImg: true, maxTok: explicitDocumentTask(task) ? 4500 : 2400, temperature: 0.15 });
+      if (stopFlag) { plain(t, ""); history.push({ role: "user", content: v }, { role: "assistant", content: "Stopped." }); return; }
       reply = res.out;
+      reasoned = res.thought || extractThought(reply) || reasoned;
       const p = parse(reply);
+      if (!p.code) { showThought(""); tlThinkDone(think); }
       if (p.code && /^(python|py|python3|text)$/.test(p.code.lang)) code = p.code.code;
       else if (pdfCreationTask) {
         msg = "Your previous response did not create the requested file or provide runnable Python. Continue the current PDF creation task now. Return exactly one complete Python block calling the built-in pdf_make helper to create the requested story PDF in /mnt/data, verify the saved PDF, and print PDF_CREATED with the filename, byte size, and page count. Do not read an input PDF, switch to DOCX, or ask for a file. Original request: " + task;
-        progressAction(box, "Preparing the PDF creation code");
+        tlThinkDone(think);
         continue;
       } else { writeAnswer(t, reply.trim() || "No response."); history.push({ role: "user", content: v }, { role: "assistant", content: t.textContent }); return; }
       spin(t, "Preparing the Python operation…");
     }
     hist.push({ role: "user", content: msg }, { role: "assistant", content: reply });
-    const card = pyCard(host, step + 1, code, "Python");
+    if (think) tlThinkDone(think);
+    if (!cmd) cmd = tlCmdStart(box, "python");
+    tlCmdCode(box, cmd, code);
     status("running Python…");
     const pyAction = pyActivity(task, code);
     const runAction = wordTask ? "Running Python to build the Word document" : pdfTask ? "Running Python to build or process the PDF" : pyAction.label;
-    progressAction(box, runAction, "", pyAction.detail);
-    spin(t, runAction + "…");
+    spin(t, runAction + "…"); thSet(box, "work", runAction);
     let r = null, errMsg = "";
     try { r = await PY.run(code); } catch (e) { errMsg = e.message; }
-    if (stopFlag) { pyRender(card, r, errMsg || "Stopped."); plain(t, "Stopped."); return; }
+    if (stopFlag) { tlCmdDone(box, cmd, r, errMsg || "Stopped."); plain(t, "Stopped."); history.push({ role: "user", content: v }, { role: "assistant", content: "Stopped." }); return; }
     let err = errMsg || (r && r.err) || "";
     if (!err && pdfCreationTask) {
       const pdf = (r && (r.changed || [])).find(f => /\.pdf$/i.test(f.path) && Number(f.size) > 8);
@@ -4427,14 +4525,13 @@ async function pyAgent(v, box, researchQuery = "") {
         err = "This attempt did not produce a verified PDF artifact: a non-empty newly changed .pdf file, a %PDF- file signature, and a printed PDF_CREATED line are all required. Preserve the original request, use the built-in pdf_make helper to create a real PDF in /mnt/data, verify the saved output, and print its exact filename, byte size, and page count.";
       }
     }
-    pyRender(card, r, err); syncTemp(r && r.changed);
-    const countMatch = /(?:word\s*count\s*[:=]?\s*(\d+)|(\d+)\s+words?)/i.exec((r && r.out) || "");
-    if (!err && countMatch) progressAction(box, "Checking the document word count: " + (countMatch[1] || countMatch[2]) + " words");
-    progressAction(box, err ? "Analyzing the Python error before a correction" : "Reading Python output and checking file changes");
+    tlCmdDone(box, cmd, r, err); syncTemp(r && r.changed);
     msg = "Output:\n" + clip((r && r.out) || "(nothing was printed)") + (err ? "\nError:\n" + err.slice(-1500) : "") + "\n\n" +
       (err ? (pdfCreationTask ? "Continue the same PDF creation request. Fix the exact error, call the built-in pdf_make helper with the requested content and layout, save the PDF under /mnt/data, verify it, and print PDF_CREATED with its filename, size, and page count. Do not read a nonexistent input PDF, switch to DOCX, or change the requested story/layout. Return ONE complete Python block." : "Fix the code and send ONE new python block. Keep it short and use the built-in helpers (view, outline, find, edit_lines, replace_text) with the exact file name; do not write regex or parsers.") : "Compare this output with the original request. If the requested result is complete, answer in plain text using only the actual output. If another calculation, read, or file action is still required, send ONE new python block for that next step.");
   }
-  writeAnswer(t, stopFlag ? "Stopped." : "I ran the code but could not finish in " + PY_STEPS + " tries. The output is shown above.");
+  const endMsg = stopFlag ? "Stopped." : "I ran the code but could not finish in " + PY_STEPS + " tries. The output is shown above.";
+  writeAnswer(t, endMsg);
+  history.push({ role: "user", content: v }, { role: "assistant", content: endMsg });
 }
 
 function isSpreadsheetAnalysisRequest(task) {
