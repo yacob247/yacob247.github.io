@@ -200,10 +200,10 @@ window.addEventListener("message", e => {
 
 (0, globalThis.__bigBrainModules.$)("editbtn").onclick = () => { if (globalThis.__bigBrainModules.busy || globalThis.__bigBrainModules.activeId == null) return; globalThis.__bigBrainModules.target = globalThis.__bigBrainModules.target === globalThis.__bigBrainModules.activeId ? null : globalThis.__bigBrainModules.activeId; (0, globalThis.__bigBrainModules.updateChip)(); (0, globalThis.__bigBrainModules.$)("in").focus(); };
 (0, globalThis.__bigBrainModules.$)("chipx").onclick = () => { globalThis.__bigBrainModules.target = null; (0, globalThis.__bigBrainModules.updateChip)(); };
-// ── Load PYTHON_USAGE_GUIDE.txt once (same folder as index.html) ──
-// ── Load PYTHON_USAGE_GUIDE.txt once and fold it into SYSTEM ──
+// ── Load PYTHON_USAGE_GUIDE.md once (same folder as index.html) ──
+// ── Load PYTHON_USAGE_GUIDE.md once and fold it into SYSTEM ──
 globalThis.__bigBrainModules.PYTHON_GUIDE = "";
-globalThis.__bigBrainModules.guideReady = fetch("PYTHON_USAGE_GUIDE.txt")
+globalThis.__bigBrainModules.guideReady = fetch("PYTHON_USAGE_GUIDE.md")
   .then(r => (r.ok ? r.text() : ""))
   .then(t => {
     globalThis.__bigBrainModules.PYTHON_GUIDE = t || "";
@@ -211,7 +211,7 @@ globalThis.__bigBrainModules.guideReady = fetch("PYTHON_USAGE_GUIDE.txt")
       // Mutate SYSTEM in place so any existing call site picks it up,
       // even ones that read __bigBrainModules.SYSTEM directly.
       globalThis.__bigBrainModules.SYSTEM +=
-        '\n\n<PYTHON_USAGE_GUIDE name="PYTHON_USAGE_GUIDE.txt">\n' +
+        '\n\n<PYTHON_USAGE_GUIDE name="PYTHON_USAGE_GUIDE.md">\n' +
         t +
         '\n</PYTHON_USAGE_GUIDE>';
     }

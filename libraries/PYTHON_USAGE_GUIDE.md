@@ -2835,4 +2835,57 @@ Destroy proxies, revoke URLs. Memory leaks are bugs.
 
 Complete programs, not fragments. The user should be able to copy-paste and run.
 
+=== PYODIDE CODE TEMPLATES (COPY THESE EXACTLY) ===
+
+When the user asks for a poster, image, or file in /py mode, find the matching
+template below and copy it exactly. Do not invent code. Do not use subprocess.
+Do not use pip. Use micropip.
+
+--- TEMPLATE: POSTER WITH TEXT (Pyodide + Pillow) ---
+
+import micropip
+await micropip.install("pillow")
+from PIL import Image, ImageDraw, ImageFont
+import io, base64
+
+img = Image.new('RGB', (1080, 1920), color='#F4F1EA')
+draw = ImageDraw.Draw(img)
+
+# Navy header bar
+draw.rectangle([0, 0, 1080, 300], fill='#1A2B4C')
+
+title_font = ImageFont.load_default(size=80)
+body_font = ImageFont.load_default(size=40)
+
+draw.text((540, 120), "TITLE HERE", fill='white', font=title_font, anchor="mm")
+draw.text((540, 220), "subtitle here", fill='#a0a0a0', font=body_font, anchor="mm")
+
+y_pos = 450
+for line in ["line one", "line two", "line three"]:
+    draw.text((100, y_pos), line, fill='#333333', font=body_font)
+    y_pos += 120
+
+draw.rectangle([0, 1770, 1080, 1920], fill='#1A2B4C')
+draw.text((540, 1845), "footer text", fill='white', font=body_font, anchor="mm")
+
+buffer = io.BytesIO()
+img.save(buffer, format="PNG")
+b64 = base64.b64encode(buffer.getvalue()).decode()
+
+import js
+js.eval(f"document.getElementById('log').innerHTML += '<img src=\"data:image/png;base64,{b64}\" style=\"max-width:100%\">'")
+
+--- RULES FOR PYODIDE ---
+
+- Install packages with: import micropip; await micropip.install("packagename")
+- NEVER use subprocess. It does not exist in Pyodide.
+- NEVER use pip. It does not exist in Pyodide.
+- NEVER use os.system(). It does not exist in Pyodide.
+- To display an image in chat: convert to base64, then js.eval() an <img> tag.
+- To download a file: use pyodide.ffi.to_js and js.Blob (see Part 12 of the guide).
+- Pillow text: use ImageDraw.text() with anchor="mm" for centered text.
+- Pillow rectangles: use draw.rectangle([x1, y1, x2, y2], fill='#hex')
+- Load fonts with ImageFont.load_default(size=N) — no font files needed.
+
+=== END TEMPLATES ===
 End of PYTHON_PYODIDE_ENGINEERING_GUIDE.md
