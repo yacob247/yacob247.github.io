@@ -1,0 +1,104 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>pyodide harness</title></head>
+<body><pre id="log">booting</pre>
+<script type="module">
+const out = [];
+const log = s => { out.push(s); document.getElementById("log").textContent = out.join("\n"); };
+const BASE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
+const m = await import("/BigBrain_Modular/05-python-calculator-web.js");
+const M = globalThis.__bigBrainModules;
+const src = await (await fetch("/BigBrain_Modular/05-python-calculator-web.functions.js")).text();
+// Pull only the fileVerifyPrelude declaration text out of the functions file.
+const start = src.indexOf("globalThis.__bigBrainModules.fileVerifyPrelude = String.raw`");
+const end = src.indexOf("`;", start + 60);
+const prelude = eval(src.slice(start + "globalThis.__bigBrainModules.fileVerifyPrelude = ".length, end + 1));
+window.__result = { ok: false, log };
+
+try {
+  window.__py = await loadPyodide({ indexURL: BASE });
+  const py = window.__py;
+  let buf = [];
+  py.setStdout({ batched: s => buf.push(s) });
+  py.setStderr({ batched: s => buf.push(s) });
+  py.FS.mkdirTree("/mnt/data"); py.FS.chdir("/mnt/data");
+  await py.loadPackage("micropip");
+  await py.runPythonAsync("import micropip\nawait micropip.install(['python-docx>=1.2.0','openpyxl>=3.1.2'])\n");
+  log("packages installed");
+
+  const run = async (name, code) => {
+    buf = [];
+    let err = "";
+    try { await py.runPythonAsync(prelude + "\n" + code); } catch (e) { err = String(e.message || e); }
+    log("=== " + name + " ===\n" + buf.join("\n") + (err ? "\nERROR: " + err : ""));
+    return { out: buf.join("\n"), err };
+  };
+
+  // Test 1: docx edit — change IMPORTANT -> CRITICAL keeping bold + red, then verify with _verify_file.
+  await run("docx edit", `
+from docx import Document
+from docx.shared import RGBColor
+d = Document()
+h = d.add_heading("Quarterly Report", 0)
+p = d.add_paragraph("This section is ")
+r = p.add_run("IMPORTANT")
+r.bold = True; r.font.color.rgb = RGBColor(0xFF, 0x00, 0x00)
+p.add_run(" — please review the figures below.")
+d.add_paragraph("Last paragraph stays untouched.")
+d.save("Test_A1.docx")
+src = Document("Test_A1.docx")
+target = [x for para in src.paragraphs for x in para.runs if x.text == "IMPORTANT"]
+print("runs before:", len(target))
+for x in target: x.text = "CRITICAL"
+src.save("Test_A1_edited.docx")
+chk = Document("Test_A1_edited.docx")
+hits = [(x.text, x.bold, x.font.color.rgb) for para in chk.paragraphs for x in para.runs if "CRITICAL" in x.text]
+print("CRITICAL runs:", hits)
+print("title kept:", chk.paragraphs[0].text)
+print("last kept:", chk.paragraphs[-1].text)
+print("IMPORTANT left:", any("IMPORTANT" in para.text for para in chk.paragraphs))
+import json
+print("VERIFY:" + json.dumps(_verify_file("Test_A1_edited.docx")))
+`);
+
+  // Test 2: xlsx edit — only A2 changes.
+  await run("xlsx edit", `
+from openpyxl import Workbook, load_workbook
+wb = Workbook(); ws = wb.active
+ws["A1"] = "Item"; ws["A2"] = "Price"; ws["A2"] = 100; ws["B2"] = 50; ws["A3"] = "Keep me"
+wb.save("book.xlsx")
+wb2 = load_workbook("book.xlsx"); ws2 = wb2.active
+ws2["A2"] = 200
+wb2.save("book_edited.xlsx")
+chk = load_workbook("book_edited.xlsx").active
+print("A1:", chk["A1"].value, "| A2:", chk["A2"].value, "| B2:", chk["B2"].value, "| A3:", chk["A3"].value)
+import json
+print("VERIFY:" + json.dumps(_verify_file("book_edited.xlsx")))
+`);
+
+  // Test 3: docx from scratch.
+  await run("docx create", `
+from docx import Document
+d = Document()
+d.add_heading("Hello", 0)
+d.add_paragraph("This is one paragraph.")
+d.save("hello.docx")
+chk = Document("hello.docx")
+print("paragraphs:", len(chk.paragraphs), "| first:", chk.paragraphs[0].text)
+import json
+print("VERIFY:" + json.dumps(_verify_file("hello.docx")))
+`);
+
+  // Negative control: _verify_file must reject a file that does not exist.
+  await run("negative", `
+import json
+print("VERIFY:" + json.dumps(_verify_file("missing.docx")))
+`);
+
+  window.__result.ok = true;
+} catch (e) {
+  log("HARNESS ERROR: " + (e && e.message || e));
+  window.__result.error = String(e && e.message || e);
+}
+window.__result.done = true;
+</script>
+</body></html>

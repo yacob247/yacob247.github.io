@@ -296,6 +296,14 @@ globalThis.__bigBrainModules.tlCmdDone = function tlCmdDone(box, row, r, errMsg)
   const changed = (r && r.changed) || []; if (changed.length) row.li.dataset.files = String(changed.length);
 };
 
+// Append an out-of-band verification line to a finished Python command row's output.
+globalThis.__bigBrainModules.tlCmdLog = function tlCmdLog(box, row, line) {
+  if (!row || !line) return;
+  (0, globalThis.__bigBrainModules.devAdd)("info", "File verification: " + line);
+  row.po.textContent += (row.po.textContent.trim() ? "\n" : "") + line;
+  row.outLabel.hidden = false;
+};
+
 globalThis.__bigBrainModules.tlSummary = function tlSummary(d) {
   const rows = [...d.querySelectorAll("ol > li")], n = k => rows.filter(x => x.dataset.kind === k).length;
   const cmds = n("cmd"), files = rows.reduce((a, x) => a + (+x.dataset.files || 0), 0), parts = [];

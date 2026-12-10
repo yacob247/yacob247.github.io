@@ -227,6 +227,9 @@ globalThis.__bigBrainModules.isAdvancedMathRequest = function isAdvancedMathRequ
 globalThis.__bigBrainModules.parseIntent = function parseIntent(raw, v) {
   const m = /INTENT\s*:\s*(SEARCH|CHAT|CODE|PYTHON|PYODIDE)/i.exec(raw || ""); if (!m) return null;
   let intent = m[1].toUpperCase();
+  // Deterministic overrides: a document-edit task or an explicit Python request never becomes canvas CODE.
+  if ((0, globalThis.__bigBrainModules.isFileEditTask)(globalThis.__bigBrainModules.tempFiles, v) || (0, globalThis.__bigBrainModules.pythonOverrideRequested)(v))
+    return { intent: "PYODIDE", query: "", research: false, check: false, useFiles: true, canvasId: null, fileEdit: true };
   const plainArithmetic = /^\s*(?:(?:what\s*is|what'?s|whats|how\s+much\s+is|what\s+do\s+you\s+get\s+if)\s+)?[+-]?(?:\d[\d,_]*)(?:\.\d[\d,_]*)?\s*(?:[+\-*/×÷^%]\s*[+-]?(?:\d[\d,_]*)(?:\.\d[\d,_]*)?\s*)+(?:=|\?)?\s*[.!?]*\s*$/i.test(String(v || ""));
   const explicitCalculation = /\b(?:calculate|compute|work\s*out|multiply|multiplication|product\s+of|divide|division|evaluate|use\s+(?:the\s+)?calculator)\b/i.test(v || "");
   if ((plainArithmetic || explicitCalculation) && !/\b(?:web ?page|website|html|canvas|app|write\s+(?:the\s+)?code|create\s+(?:a\s+)?(?:script|program))\b/i.test(v || "")) intent = "PYTHON";
@@ -302,6 +305,23 @@ globalThis.__bigBrainModules.recentArtifactContext = function recentArtifactCont
     return { newCanvas: false, text: "Earlier user request: " + priorRequest.content + "\nThe assistant asked what content or design the user wanted. The latest message supplies that missing detail, so continue the earlier file request now with sensible defaults.\nLatest detail: " + v };
   }
   return null;
+};
+
+// ---------- file-edit routing guard (office/document attachments) ----------
+// A request that attaches a .docx/.xlsx/.pptx/.pdf/.csv/.txt/.md file AND asks
+// to change its contents must run in Python, never in the HTML canvas.
+globalThis.__bigBrainModules.OFFICE_EXT = /\.(docx|xlsx|pptx|pdf|csv|txt|md)$/i;
+globalThis.__bigBrainModules.EDIT_VERB = /\b(edit|change|modify|replace|update|append|insert|remove|delete|swap|rename|fill|fix|correct)\b/i;
+globalThis.__bigBrainModules.PYTHON_OVERRIDE = /\busing\s+python\b|\bwith\s+python\b|\bpython-docx\b|\bopenpyxl\b|\bpython-pptx\b|\bpypdf\b|\bdo\s+not\s+(?:write|produce|create|generate)\s+html\b|\bno\s+html\b|\bnot\s+html\b|\bdon'?t\s+write\s+html\b/i;
+
+globalThis.__bigBrainModules.isFileEditTask = function isFileEditTask(files, message) {
+  const hasOfficeFile = (files || []).some(f => f && globalThis.__bigBrainModules.OFFICE_EXT.test(f.name || f.path || ""));
+  return hasOfficeFile && globalThis.__bigBrainModules.EDIT_VERB.test(String(message || ""));
+};
+
+// Explicit user intent ("using Python", "do not write HTML") always wins.
+globalThis.__bigBrainModules.pythonOverrideRequested = function pythonOverrideRequested(message) {
+  return globalThis.__bigBrainModules.PYTHON_OVERRIDE.test(String(message || ""));
 };
 
 globalThis.__bigBrainModules.explicitDocumentTask = function explicitDocumentTask(v) {
@@ -614,6 +634,9 @@ globalThis.__bigBrainModules.route = async function route(v, modes = {}) {
   if (/^\/web\b/i.test(v)) return { intent: "SEARCH", query: (0, globalThis.__bigBrainModules.normalizeSearchQuery)((0, globalThis.__bigBrainModules.webQuery)(v), v), research: true, check: false, useFiles: globalThis.__bigBrainModules.tempFiles.length > 0 };
   if (/^\/py\b/i.test(v)) return { intent: "PYODIDE", query: "", research: false, useFiles: globalThis.__bigBrainModules.tempFiles.length > 0 };
   if (/^\/calc\b/i.test(v)) return { intent: "PYTHON", query: "", research: false, useFiles: globalThis.__bigBrainModules.tempFiles.length > 0 };
+  // Explicit Python overrides and attached-file edit tasks run in Python, before any canvas route.
+  if ((0, globalThis.__bigBrainModules.pythonOverrideRequested)(v)) return { intent: "PYODIDE", query: "", research: false, useFiles: true, fileEdit: true };
+  if ((0, globalThis.__bigBrainModules.isFileEditTask)(globalThis.__bigBrainModules.tempFiles, v)) return { intent: "PYODIDE", query: "", research: false, useFiles: true, fileEdit: true };
   if ((0, globalThis.__bigBrainModules.isSpreadsheetAnalysisRequest)(v)) return { intent: "PYODIDE", query: "", research: false, useFiles: true };
   if ((0, globalThis.__bigBrainModules.isConversationClosure)(v)) return { intent: "CHAT", query: "", research: false, useFiles: false };
   const continuation = (0, globalThis.__bigBrainModules.recentArtifactContext)(v);
@@ -1457,7 +1480,9 @@ globalThis.__bigBrainModules.send = async function send() {
       const directVisualAnswer=hasAttachedVisual&&!/\b(?:run (?:this|python)|execute|calculate|compute|write code|program|edit this file|search the web)\b/i.test(v);
       const writingRequest=(0, globalThis.__bigBrainModules.isWritingToolRequest)(v)&&!(0, globalThis.__bigBrainModules.extractWebsite)(v)&&!(0, globalThis.__bigBrainModules.explicitDocumentTask)(v);
       const translationRequest = (0, globalThis.__bigBrainModules.parseTranslationRequest)(v), dictionaryRequest = (0, globalThis.__bigBrainModules.parseDictionaryRequest)(v);
-      const it = translationRequest?{intent:"TRANSLATE",translation:translationRequest,useFiles:globalThis.__bigBrainModules.tempFiles.some(f=>f.selected!==false)}:dictionaryRequest?{intent:"DICTIONARY",dictionary:dictionaryRequest}:writingRequest?{intent:"WRITING",useFiles:globalThis.__bigBrainModules.tempFiles.some(f=>f.selected!==false)}:directVisualAnswer?{intent:"CHAT",useFiles:true}:await (0, globalThis.__bigBrainModules.route)(v, modes);
+      // File-edit tasks and explicit "use Python / no HTML" overrides always go to the Python pipeline.
+      const fileEditTask = (0, globalThis.__bigBrainModules.isFileEditTask)(globalThis.__bigBrainModules.tempFiles, v) || (0, globalThis.__bigBrainModules.pythonOverrideRequested)(v);
+      const it = fileEditTask?{intent:"PYODIDE",query:"",research:false,useFiles:true,fileEdit:true}:translationRequest?{intent:"TRANSLATE",translation:translationRequest,useFiles:globalThis.__bigBrainModules.tempFiles.some(f=>f.selected!==false)}:dictionaryRequest?{intent:"DICTIONARY",dictionary:dictionaryRequest}:writingRequest?{intent:"WRITING",useFiles:globalThis.__bigBrainModules.tempFiles.some(f=>f.selected!==false)}:directVisualAnswer?{intent:"CHAT",useFiles:true}:await (0, globalThis.__bigBrainModules.route)(v, modes);
     // A general "what is this/showing?" question with selected video frames
     // should be answered from the inspected frames, not sent to web search.
       if((visualNotes||hasVideoSheets)&&it?.intent==="SEARCH"&&!/^\s*\/(?:web|search)\b/i.test(v))it.intent="CHAT";
@@ -1480,6 +1505,12 @@ globalThis.__bigBrainModules.send = async function send() {
       else if (it?.intent === "PYODIDE" && globalThis.__bigBrainModules.pyOn && prefs.useFiles !== false) await (0, globalThis.__bigBrainModules.pyAgent)(v, box, it.research ? it.query : "");
       else if (it?.intent === "PYODIDE" && prefs.useFiles === false) await (0, globalThis.__bigBrainModules.chatReply)(v, box, false, "File access is turned off in Workspace controls, so no attachment contents were read. The user can enable file access or ask a question that does not need the file.", false);
       else if (it?.intent === "CODE") {
+        // Canvas guard: a file-edit task must never be rendered as an HTML artifact.
+        if (globalThis.__bigBrainModules.isFileEditTask(globalThis.__bigBrainModules.tempFiles, v) || globalThis.__bigBrainModules.pythonOverrideRequested(v)) {
+          (0, globalThis.__bigBrainModules.progressAction)(box, "Handing this file edit to the Python pipeline", "", "Document editing must open and save the attachment with a Python document library, not build an HTML page.");
+          await (0, globalThis.__bigBrainModules.pyAgent)(v, box, "");
+          return;
+        }
         if ((0, globalThis.__bigBrainModules.wantsInlineCode)(v)) await (0, globalThis.__bigBrainModules.chatReply)(v, box, true, "", !!it.useFiles);
         else await (0, globalThis.__bigBrainModules.generate)(v, canvasTarget, box, it.research ? it.query : "", !!it.useFiles, it.artifactContext || "", taskPlan);
       } else if (it?.intent === "SEARCH" && globalThis.__bigBrainModules.webOn) {

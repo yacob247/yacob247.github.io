@@ -35,6 +35,8 @@ globalThis.__bigBrainModules.pyWorkerMain = function pyWorkerMain() {           
       try {
         const installs = [], noDeps = [];
         if (/\b(?:from|import)\s+docx\b/.test(m.code)) { await py.loadPackage(["lxml", "typing-extensions"]); installs.push("python-docx>=1.2.0"); }
+        if (/\b(?:from|import)\s+openpyxl\b/.test(m.code)) { await py.loadPackage("et-xmlfile"); installs.push("openpyxl>=3.1.2"); }
+        if (/\b(?:from|import)\s+pptx\b/.test(m.code)) { await py.loadPackage(["lxml", "pillow"]); installs.push("python-pptx>=0.6.23"); }
         const pdfHelper = /\bpdf_make\s*\(/.test(m.code);
         if (/\b(?:from|import)\s+pypdf\b/.test(m.code) || pdfHelper) installs.push("pypdf>=5.4.0");
         if (/\b(?:from|import)\s+reportlab\b/.test(m.code) || pdfHelper) { await py.loadPackage("pillow"); installs.push("reportlab==4.4.10"); }
@@ -140,12 +142,66 @@ globalThis.__bigBrainModules.syncTemp = async function syncTemp(changed) {
   (0, globalThis.__bigBrainModules.updateTemp)();
 };
 
+// Output-file verification: reuse the same library to reopen a produced file and read it back.
+// Fails silently to false; the caller decides how to report it.
+globalThis.__bigBrainModules.fileVerifyPrelude = String.raw`import os, json
+def _verify_file(path):
+    p = path if path.startswith("/") else os.path.join("/mnt/data", path)
+    r = {"path": p, "exists": os.path.exists(p), "size": os.path.getsize(p) if os.path.exists(p) else 0, "readable": False, "summary": "", "error": ""}
+    if not r["exists"]: r["error"] = "output file does not exist"; return r
+    if r["size"] <= 0: r["error"] = "output file is empty"; return r
+    ext = os.path.splitext(p)[1].lower()
+    try:
+        if ext == ".docx":
+            from docx import Document; d = Document(p); ps = [x for x in d.paragraphs if x.text.strip()]
+            r["summary"] = "paragraphs=%d" % len(d.paragraphs); r["readable"] = len(d.paragraphs) > 0
+        elif ext == ".xlsx":
+            from openpyxl import load_workbook; wb = load_workbook(p); ws = wb.active
+            cells = sum(1 for row in ws.iter_rows() for c in row if c.value is not None)
+            r["summary"] = "cells=%d active=%s" % (cells, ws.title); r["readable"] = cells > 0
+        elif ext == ".pptx":
+            from pptx import Presentation; pr = Presentation(p)
+            r["summary"] = "slides=%d" % len(pr.slides); r["readable"] = len(pr.slides) > 0
+        elif ext == ".pdf":
+            from pypdf import PdfReader; rd = PdfReader(p)
+            r["summary"] = "pages=%d" % len(rd.pages); r["readable"] = len(rd.pages) >= 1
+        elif ext in (".txt", ".md", ".csv"):
+            with open(p, encoding="utf-8", errors="replace") as f: t = f.read()
+            rows = t.count("\n") + 1 if ext == ".csv" else 0
+            r["summary"] = ("chars=%d" % len(t)) + (" rows=%d" % rows if ext == ".csv" else ""); r["readable"] = len(t) > 0
+        else:
+            r["readable"] = r["size"] > 0
+    except Exception as e:
+        r["error"] = "%s: %s" % (type(e).__name__, e)
+    if not r["error"] and not r["readable"]: r["error"] = "file opened but contains no content"
+    return r
+`;
+
+// Returns { ok, failed:[{path,error}], verified:[{path,size,summary}] } for every newly produced file.
+globalThis.__bigBrainModules.verifyOutputFiles = async function verifyOutputFiles(changed) {
+  const files = (changed || []).filter(f => f && f.path && !/^[^/]+\.extracted\.txt$/i.test(f.path));
+  const verified = [], failed = [];
+  for (const f of files) {
+    let r = null;
+    try {
+      const run = await globalThis.__bigBrainModules.PY.run(globalThis.__bigBrainModules.fileVerifyPrelude + "print('VERIFY:' + json.dumps(_verify_file(" + JSON.stringify(f.path) + ")))");
+      const line = (run.out || "").split("\n").find(x => /^VERIFY:/.test(x));
+      r = line ? JSON.parse(line.slice(7)) : null;
+      if (!r) r = { exists: false, size: 0, error: run.err || "verification produced no result" };
+    } catch (e) { r = { exists: false, size: 0, error: e.message }; }
+    if (r.exists && r.readable && !r.error) verified.push({ path: f.path, size: r.size, summary: r.summary });
+    else failed.push({ path: f.path, error: r.error || (r.size ? "file could not be read back" : "file is empty or missing") });
+  }
+  return { ok: !failed.length, failed, verified };
+};
+
 globalThis.__bigBrainModules.pyAgent = async function pyAgent(v, box, researchQuery = "") {
   const t = box.querySelector(".t"), task = v.replace(/^\/py\b\s*/i, "").trim() || v;
   const dm = /```(?:python|py)\s*\n([\s\S]*?)```/i.exec(v), direct = dm && /\b(run|execute)\b/i.test(v) ? dm[1] : (0, globalThis.__bigBrainModules.pyDirect)(task);   // "run this: ```python ...```" runs your code as written
   const wordTask = /\b(?:word\s+(?:document|docuemnt|doc)|docx|dotx|\.docx|\.dotx)\b/i.test(task);
   const pdfTask = /\bpdf\b|\.pdf\b/i.test(task);
   const pdfCreationTask = (0, globalThis.__bigBrainModules.isNewPdfCreationTask)(task);
+  const fileEditTask = (0, globalThis.__bigBrainModules.isFileEditTask)(globalThis.__bigBrainModules.tempFiles, task);
   const refersToPriorContext = /\b(?:as\s+(?:above|before|discussed)|from\s+(?:our\s+)?(?:earlier|previous)|previously|same\s+(?:story|document|content|layout)|that\s+(?:story|document|content|outline))\b/i.test(task);
   let hist = pdfCreationTask && !refersToPriorContext ? [] : (0, globalThis.__bigBrainModules.historyFor)(task), msg = (0, globalThis.__bigBrainModules.pyFirst)(task);
   const initialAction = wordTask ? "Preparing Python for the Word document" : pdfTask ? "Preparing Python for the PDF task" : globalThis.__bigBrainModules.tempFiles.length ? "Reading attached files in the Pyodide workspace" : "Planning the requested Python operation";
@@ -159,6 +215,7 @@ globalThis.__bigBrainModules.pyAgent = async function pyAgent(v, box, researchQu
       rb.textContent = "🔎 Python research: " + research.active.map(s => s.name).join(", ") + (research.failed.length ? " (unavailable: " + research.failed.join(", ") + ")" : "");
     } catch (e) { console.warn("Python web research:", e); }
   }
+  let verification = null;
   for (let step = 0; step < globalThis.__bigBrainModules.PY_STEPS && !globalThis.__bigBrainModules.stopFlag; step++) {
     let reply, code = null, think = null, cmd = null;
     if (step === 0 && direct) { code = direct; reply = globalThis.__bigBrainModules.FENCE + "python\n" + direct + "\n" + globalThis.__bigBrainModules.FENCE; }
@@ -205,6 +262,14 @@ globalThis.__bigBrainModules.pyAgent = async function pyAgent(v, box, researchQu
     try { r = await globalThis.__bigBrainModules.PY.run(code); } catch (e) { errMsg = e.message; }
     if (globalThis.__bigBrainModules.stopFlag) { (0, globalThis.__bigBrainModules.tlCmdDone)(box, cmd, r, errMsg || "Stopped."); (0, globalThis.__bigBrainModules.plain)(t, "Stopped."); globalThis.__bigBrainModules.history.push({ role: "user", content: v }, { role: "assistant", content: "Stopped." }); return; }
     let err = errMsg || (r && r.err) || "";
+    verification = null;
+    if (!err && fileEditTask && (r && (r.changed || []).length)) {
+      verification = await (0, globalThis.__bigBrainModules.verifyOutputFiles)(r.changed);
+      verification.verified.forEach(x => (0, globalThis.__bigBrainModules.tlCmdLog)(box, cmd, "verified " + x.path + " — " + x.size + " bytes — " + x.summary));
+      if (!verification.ok) err = "The output file was not verified: " + verification.failed.map(x => x.path + " — " + x.error).join("; ") + ". Reopen the saved file with the same library, check its content, then report only what is actually there.";
+    } else if (!err && fileEditTask && r && !(r.changed || []).length) {
+      err = "No new output file was produced for this file-edit request. Create the requested file under /mnt/data, reopen it, and verify its content.";
+    }
     if (!err && pdfCreationTask) {
       const pdf = (r && (r.changed || [])).find(f => /\.pdf$/i.test(f.path) && Number(f.size) > 8);
       let validPdf = false;
@@ -216,10 +281,10 @@ globalThis.__bigBrainModules.pyAgent = async function pyAgent(v, box, researchQu
       }
     }
     (0, globalThis.__bigBrainModules.tlCmdDone)(box, cmd, r, err); (0, globalThis.__bigBrainModules.syncTemp)(r && r.changed);
-    msg = "Output:\n" + (0, globalThis.__bigBrainModules.clip)((r && r.out) || "(nothing was printed)") + (err ? "\nError:\n" + err.slice(-1500) : "") + "\n\n" +
+    msg = "Output:\n" + (0, globalThis.__bigBrainModules.clip)((r && r.out) || "(nothing was printed)") + (err ? "\nError:\n" + err.slice(-1500) : "") + (verification && verification.ok ? "\nApp-side verification (independent reopen of the saved file): " + verification.verified.map(x => x.path + " — " + x.size + " bytes — " + x.summary).join("; ") : "") + "\n\n" +
       (err ? (pdfCreationTask ? "Continue the same PDF creation request. Fix the exact error, call the built-in pdf_make helper with the requested content and layout, save the PDF under /mnt/data, verify it, and print PDF_CREATED with its filename, size, and page count. Do not read a nonexistent input PDF, switch to DOCX, or change the requested story/layout. Return ONE complete Python block." : "Fix the code and send ONE new python block. Keep it short and use the built-in helpers (view, outline, find, edit_lines, replace_text) with the exact file name; do not write regex or parsers.") : "Compare this output with the original request. If the requested result is complete, answer in plain text using only the actual output. If another calculation, read, or file action is still required, send ONE new python block for that next step.");
   }
-  const endMsg = globalThis.__bigBrainModules.stopFlag ? "Stopped." : "I ran the code but could not finish in " + globalThis.__bigBrainModules.PY_STEPS + " tries. The output is shown above.";
+  const endMsg = globalThis.__bigBrainModules.stopFlag ? "Stopped." : verification && !verification.ok ? "Python finished, but the saved file could not be verified: " + verification.failed.map(x => x.path + " — " + x.error).join("; ") + ". This run is reported as failed." : "I ran the code but could not finish in " + globalThis.__bigBrainModules.PY_STEPS + " tries. The output is shown above.";
   (0, globalThis.__bigBrainModules.writeAnswer)(t, endMsg);
   globalThis.__bigBrainModules.history.push({ role: "user", content: v }, { role: "assistant", content: endMsg });
 };
