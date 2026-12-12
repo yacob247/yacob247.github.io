@@ -87,6 +87,7 @@ function verifyFirebaseToken_(idToken) {
     method: "post",
     contentType: "application/json",
     payload: JSON.stringify({ idToken: idToken }),
+    headers: { "Referer": DASHBOARD_ORIGIN + "/", "Accept": "application/json" },
     muteHttpExceptions: true
   });
   var status = response.getResponseCode();
@@ -390,7 +391,7 @@ function verifySite_(user, id) {
   var response;
   try {
     response = UrlFetchApp.fetch("https://" + s.hostname + "/", {
-      method: "get", followRedirects: true, muteHttpExceptions: true,
+      method: "get", followRedirects: false, muteHttpExceptions: true,
       headers: { Accept: "text/html" }
     });
   } catch (e) {
