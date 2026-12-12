@@ -1,77 +1,91 @@
-export const VERIFICATION_FILE_PATH = "/.well-known/envizion-verification.txt";
-export const VERIFICATION_DNS_LABEL = "_envizion";
+export const VERIFICATION_META_NAME = "envizion-verification";
 const PREFIX = "envizion-site-verification=";
-const TIMEOUT_MS = 5000;
+const TIMEOUT_MS = 7000;
+const MAX_HTML_BYTES = 256 * 1024;
 
 export function expectedValue(token) {
-  return `${PREFIX}${token}`;
+  return PREFIX + token;
 }
 
 export function verificationInstructions(hostname, token) {
   const value = expectedValue(token);
   return {
-    fileOption: { url: `https://${hostname}${VERIFICATION_FILE_PATH}`, content: value },
-    dnsOption: { type: "TXT", name: `${VERIFICATION_DNS_LABEL}.${hostname}`, value },
+    metaName: VERIFICATION_META_NAME,
+    value,
+    line: '<meta name="' + VERIFICATION_META_NAME + '" content="' + value + '">',
+    page: "https://" + hostname + "/",
+    location: "Paste this one line inside the <head> section of your homepage index.html, then publish the website.",
   };
 }
 
-async function readLimited(response, max) {
+/** Extract only the matching meta element; page scripts are never evaluated. */
+export function extractVerificationValue(html) {
+  const tags = String(html || "").match(/<meta\b[^>]*>/gi) || [];
+  for (const tag of tags) {
+    const name = tag.match(/\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const content = tag.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const foundName = name && (name[1] ?? name[2] ?? name[3] ?? "");
+    const foundContent = content && (content[1] ?? content[2] ?? content[3] ?? "");
+    if (String(foundName).toLowerCase() === VERIFICATION_META_NAME) return String(foundContent);
+  }
+  return "";
+}
+
+async function readLimited(response, maxBytes) {
   const reader = response.body && response.body.getReader();
   if (!reader) return "";
   const decoder = new TextDecoder();
   let out = "";
   let total = 0;
-  while (total < max) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    out += decoder.decode(value, { stream: true });
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, maxBytes - total);
+      total += chunk.byteLength;
+      out += decoder.decode(chunk, { stream: total < maxBytes });
+      if (chunk.byteLength < value.byteLength) break;
+    }
+  } finally {
+    try { await reader.cancel(); } catch {}
   }
-  reader.cancel().catch(() => {});
-  return out.slice(0, max);
+  return out;
 }
 
-/** Redirects are never followed. Hostnames are validated before they get here. */
+/** Verify the exact random token in the canonical HTTPS homepage. Redirects are not followed. */
 export async function verifyOwnership(hostname, token) {
   const expected = expectedValue(token);
-  const checks = { wellKnownFile: "not_found", dnsTxt: "not_found" };
-
+  const checks = { homepageMeta: "not_checked" };
   try {
-    const res = await fetch(`https://${hostname}${VERIFICATION_FILE_PATH}`, {
+    const response = await fetch("https://" + hostname + "/", {
+      method: "GET",
       redirect: "manual",
-      headers: { "User-Agent": "EnvizionAdsVerifier/1.0" },
+      headers: { Accept: "text/html", "User-Agent": "EnvizionAdsVerifier/2.0" },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (res.status === 200) {
-      const text = (await readLimited(res, 512)).trim();
-      if (text === expected) return { verified: true, method: "well_known_file", checks: { ...checks, wellKnownFile: "match" } };
-      checks.wellKnownFile = "content_mismatch";
-    } else {
-      checks.wellKnownFile = `http_${res.status}`;
+    if (response.status >= 300 && response.status < 400) {
+      checks.homepageMeta = "redirected";
+      return { verified: false, checks };
     }
-  } catch {
-    checks.wellKnownFile = "unreachable";
-  }
-
-  try {
-    const name = `${VERIFICATION_DNS_LABEL}.${hostname}`;
-    const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=TXT`, {
-      headers: { Accept: "application/dns-json" },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const answers = Array.isArray(data.Answer) ? data.Answer : [];
-      const found = answers.some(
-        (a) => a.type === 16 && typeof a.data === "string" && a.data.replace(/"\s+"/g, "").replace(/^"|"$/g, "") === expected
-      );
-      if (found) return { verified: true, method: "dns_txt", checks: { ...checks, dnsTxt: "match" } };
-      checks.dnsTxt = "no_matching_record";
-    } else {
-      checks.dnsTxt = `http_${res.status}`;
+    if (response.status !== 200) {
+      checks.homepageMeta = "http_" + response.status;
+      return { verified: false, checks };
     }
+    if (!(response.headers.get("Content-Type") || "").toLowerCase().includes("text/html")) {
+      checks.homepageMeta = "not_html";
+      return { verified: false, checks };
+    }
+    const declaredLength = Number(response.headers.get("Content-Length") || 0);
+    if (declaredLength > MAX_HTML_BYTES) {
+      checks.homepageMeta = "homepage_too_large";
+      return { verified: false, checks };
+    }
+    const html = await readLimited(response, MAX_HTML_BYTES);
+    const matched = extractVerificationValue(html) === expected;
+    checks.homepageMeta = matched ? "match" : "meta_not_found_or_mismatch";
+    return { verified: matched, method: matched ? "homepage_meta" : undefined, checks };
   } catch {
-    checks.dnsTxt = "lookup_failed";
+    checks.homepageMeta = "unreachable";
+    return { verified: false, checks };
   }
-  return { verified: false, checks };
 }

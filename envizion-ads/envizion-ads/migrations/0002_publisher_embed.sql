@@ -1,0 +1,2 @@
+ALTER TABLE sites ADD COLUMN grace_visits INTEGER NOT NULL DEFAULT 3 CHECK (grace_visits BETWEEN 0 AND 10);
+ALTER TABLE sites ADD COLUMN overlay_delay_seconds INTEGER NOT NULL DEFAULT 60 CHECK (overlay_delay_seconds BETWEEN 0 AND 600);

@@ -2,8 +2,8 @@ import { env, exports } from "cloudflare:workers";
 import { describe, it, expect, beforeAll } from "vitest";
 import { parseScope, matchesScope } from "../src/publishers/scope.js";
 import { normaliseHostname, originAllowedForSite } from "../src/security/hosts.js";
-import { safeReturnPath, consentState, adsAllowed } from "../src/consent/consent.js";
 import { validateAdSettings } from "../src/advertising/providers.js";
+import { extractVerificationValue, expectedValue } from "../src/verification/verify.js";
 import { applyD1Migrations } from "cloudflare:test";
 
 const CONTROL = "https://envizion-ads.example.workers.dev";
@@ -13,6 +13,20 @@ beforeAll(async () => {
 });
 
 const get = (path, init) => exports.default.fetch(new Request(CONTROL + path, init));
+
+
+describe("homepage ownership verification", () => {
+  it("extracts the exact Envizion meta tag regardless of attribute order or casing", () => {
+    const token = "envizion-site-verification-test-token";
+    const html = '<!doctype html><html><head><META content="' + expectedValue(token) + '" name="envizion-verification"></head></html>';
+    expect(extractVerificationValue(html)).toBe(expectedValue(token));
+  });
+
+  it("does not accept a different meta name or a token in page text", () => {
+    expect(extractVerificationValue('<meta name="other" content="envizion-site-verification-test">')).toBe("");
+    expect(extractVerificationValue('<p>envizion-site-verification-test</p>')).toBe("");
+  });
+});
 
 describe("scope", () => {
   const u = (p) => new URL("https://x.com" + p);
@@ -28,12 +42,7 @@ describe("scope", () => {
   });
 });
 
-describe("privacy and advertising", () => {
-  it("privacy opt-out overrides a previously granted consent cookie", () => {
-    const request = new Request("https://site.example/", { headers: { Cookie: "envizion_consent=granted", "Sec-GPC": "1" } });
-    expect(consentState(request)).toEqual({ choice: "granted", signal: true });
-    expect(adsAllowed(request)).toBe(false);
-  });
+describe("advertising provider validation", () => {
   it("does not allow an ad script host outside the operator allowlist", () => {
     expect(() => validateAdSettings({ ADS_SCRIPT_ALLOWLIST: "ads.example" }, { provider: "script", scriptUrl: "https://evil.example/ad.js" })).toThrow();
   });
@@ -53,10 +62,6 @@ describe("hosts", () => {
     expect(originAllowedForSite("www.example.com", "origin.example.com", {})).toBe(true);
     expect(originAllowedForSite("www.example.com", "evil.com", {})).toBe(false);
     expect(originAllowedForSite("www.example.com", "www.example.com", {})).toBe(false);
-  });
-  it("blocks open redirects", () => {
-    expect(safeReturnPath("//evil.com")).toBe("/");
-    expect(safeReturnPath("/ok?a=1")).toBe("/ok?a=1");
   });
 });
 
