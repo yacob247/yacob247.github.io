@@ -19,6 +19,27 @@
   function set(key, value) { try { localStorage.setItem(key, value); } catch (_) {} }
   function remove(key) { try { localStorage.removeItem(key); } catch (_) {} }
 
+  function injectStyles() {
+    if (document.getElementById("envizion-ads-styles")) return;
+    var style = document.createElement("style");
+    style.id = "envizion-ads-styles";
+    style.textContent =
+      ".envizion-lock-scroll{overflow:hidden!important}" +
+      ".envizion-backdrop{position:fixed;inset:0;z-index:2147483646;display:grid;place-items:center;padding:22px;background:rgba(8,16,30,.86);font:15px/1.6 system-ui,-apple-system,Segoe UI,sans-serif;color:#152238}" +
+      ".envizion-panel{width:min(100%,560px);max-height:90vh;overflow:auto;padding:clamp(22px,5vw,34px);border-radius:18px;background:#fff;box-shadow:0 24px 90px rgba(0,0,0,.34)}" +
+      ".envizion-panel h2{margin:0 0 12px;font-size:25px;line-height:1.2;letter-spacing:-.03em}" +
+      ".envizion-panel p{margin:0 0 16px}" +
+      ".envizion-panel small{display:block;margin-top:15px;color:#64748b;font-size:12px}" +
+      ".envizion-actions{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0 4px}" +
+      ".envizion-primary,.envizion-secondary{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:9px 15px;border:1px solid #165dca;border-radius:9px;background:#165dca;color:#fff;font:700 13px system-ui,sans-serif;text-decoration:none;cursor:pointer}" +
+      ".envizion-secondary{border-color:#cbd5e1;background:#fff;color:#152238}" +
+      ".envizion-primary:disabled{opacity:.55;cursor:wait}" +
+      ".envizion-choice{position:fixed;z-index:2147483000;left:16px;right:16px;bottom:16px;max-width:620px;margin:auto;padding:17px 19px;border:1px solid #dbe2ea;border-radius:13px;background:#fff;box-shadow:0 10px 34px rgba(0,0,0,.2);font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;color:#152238}" +
+      ".envizion-choice p{margin:0 0 10px}" +
+      "@media(max-width:480px){.envizion-actions>*{flex:1 1 100%}.envizion-panel{padding:22px}}";
+    document.head.appendChild(style);
+  }
+
   function inScope(config) {
     var current = new URL(window.location.href);
     var path = current.pathname.replace(/\/+$/, "") || "/";
@@ -37,7 +58,7 @@
     return false;
   }
 
-  // A cosmetic-filter test only; this is heuristic and can produce false positives.
+  // Cosmetic-filter test only; this heuristic can produce false positives and cannot detect every blocker.
   function detectAdBlocking() {
     return new Promise(function (resolve) {
       var bait = document.createElement("div");
@@ -46,9 +67,9 @@
       bait.style.cssText = "position:absolute!important;left:-10000px!important;top:-10000px!important;width:10px!important;height:10px!important;overflow:hidden!important;";
       (document.body || document.documentElement).appendChild(bait);
       requestAnimationFrame(function () {
-        var style = getComputedStyle(bait);
+        var computed = getComputedStyle(bait);
         var blocked = !bait.isConnected || bait.offsetHeight === 0 || bait.offsetWidth === 0 ||
-          style.display === "none" || style.visibility === "hidden";
+          computed.display === "none" || computed.visibility === "hidden";
         bait.remove();
         resolve(blocked);
       });
@@ -56,10 +77,10 @@
   }
 
   function node(tag, text, className) {
-    var el = document.createElement(tag);
-    if (text) el.textContent = text;
-    if (className) el.className = className;
-    return el;
+    var element = document.createElement(tag);
+    if (text) element.textContent = text;
+    if (className) element.className = className;
+    return element;
   }
   function close(element) {
     if (element && element.parentNode) element.parentNode.removeChild(element);
@@ -91,14 +112,15 @@
 
     var row = node("div", "", "envizion-actions");
     row.appendChild(action("Check again", function (event) {
-      event.currentTarget.disabled = true;
+      var checkButton = event.currentTarget;
+      checkButton.disabled = true;
       detectAdBlocking().then(function (stillBlocked) {
         if (!stillBlocked) {
           remove(visitKey);
           close(shade);
           window.location.reload();
         } else {
-          event.currentTarget.disabled = false;
+          checkButton.disabled = false;
           if (mode !== "warning") showPanel(config, "blocked");
         }
       });
@@ -150,10 +172,13 @@
     banner.appendChild(node("p", "Advertising helps support " + (config.publisherName || host) + ". Allow the site's approved advertising provider to load?"));
     var row = node("div", "", "envizion-actions");
     row.appendChild(action("Allow advertising", function () {
-      set(consentKey, "granted"); close(banner); loadAds(config);
+      set(consentKey, "granted");
+      close(banner);
+      loadAds(config);
     }));
     row.appendChild(action("Not now", function () {
-      set(consentKey, "denied"); close(banner);
+      set(consentKey, "denied");
+      close(banner);
     }, true));
     banner.appendChild(row);
     document.body.appendChild(banner);
@@ -161,6 +186,7 @@
 
   function apply(config) {
     if (!config || !config.enabled || !inScope(config) || hasPrivacyOptOut()) return;
+    injectStyles();
     detectAdBlocking().then(function (blocked) {
       if (!blocked) {
         remove(visitKey);
@@ -191,6 +217,7 @@
       .then(function (response) { return response.ok ? response.json() : null; })
       .then(apply).catch(function () {});
   }
+
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
   else boot();
 })();
