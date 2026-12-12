@@ -4,7 +4,7 @@
   if (!script || script.dataset.envizionLoaded === "true") return;
   script.dataset.envizionLoaded = "true";
 
-  var workerBase = new URL(script.src).origin;
+  var widgetBaseUrl = new URL(script.src);
   var host = (script.dataset.envizionHost || window.location.hostname).trim().toLowerCase();
   var visitKey = "envizion:visits:" + host;
   var visitTimeKey = "envizion:last-visit:" + host;
@@ -30,7 +30,8 @@
       ".envizion-panel{width:min(100%,560px);max-height:90vh;overflow:auto;padding:clamp(22px,5vw,34px);border-radius:18px;background:#fff;box-shadow:0 24px 90px rgba(0,0,0,.34)}" +
       ".envizion-panel h2{margin:0 0 12px;font-size:25px;line-height:1.2;letter-spacing:-.03em}" +
       ".envizion-panel p{margin:0 0 16px}" +
-      ".envizion-panel small{display:block;margin-top:15px;color:#64748b;font-size:12px}" +\n      ".envizion-privacy-link{display:inline-block;margin-top:10px;color:#165dca;font-size:12px}" +
+      ".envizion-panel small{display:block;margin-top:15px;color:#64748b;font-size:12px}" +
+      ".envizion-privacy-link{display:inline-block;margin-top:10px;color:#165dca;font-size:12px}" +
       ".envizion-actions{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0 4px}" +
       ".envizion-primary,.envizion-secondary{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:9px 15px;border:1px solid #165dca;border-radius:9px;background:#165dca;color:#fff;font:700 13px system-ui,sans-serif;text-decoration:none;cursor:pointer}" +
       ".envizion-secondary{border-color:#cbd5e1;background:#fff;color:#152238}" +
@@ -228,11 +229,24 @@
 
   function boot() {
     if (!host || hasPrivacyOptOut()) return;
-    var url = new URL(workerBase + "/api/embed/config");
-    url.searchParams.set("host", host);
-    fetch(url.toString(), { method: "GET", mode: "cors", credentials: "omit", cache: "no-store" })
-      .then(function (response) { return response.ok ? response.json() : null; })
-      .then(apply).catch(function () {});
+    var appsScriptUrl = script.dataset.envizionAppsScript || "";
+    if (!appsScriptUrl) return;
+
+    var bridgeUrl = new URL("apps-script-bridge.js", widgetBaseUrl).href;
+    var bridgeScript = document.createElement("script");
+    bridgeScript.src = bridgeUrl;
+    bridgeScript.async = true;
+    bridgeScript.onload = function () {
+      if (!window.EnvizionAppsBridge) return;
+      window.EnvizionAppsBridge.connect(appsScriptUrl)
+        .then(function (bridge) {
+          return bridge.call({ action: "publicConfig", hostname: host });
+        })
+        .then(apply)
+        .catch(function () {});
+    };
+    bridgeScript.onerror = function () {};
+    document.head.appendChild(bridgeScript);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
