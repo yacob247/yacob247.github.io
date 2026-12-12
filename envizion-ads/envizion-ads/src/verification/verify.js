@@ -4,7 +4,7 @@ const TIMEOUT_MS = 7000;
 const MAX_HTML_BYTES = 256 * 1024;
 
 export function expectedValue(token) {
-  return `${PREFIX}${token}`;
+  return PREFIX + token;
 }
 
 export function verificationInstructions(hostname, token) {
@@ -12,18 +12,18 @@ export function verificationInstructions(hostname, token) {
   return {
     metaName: VERIFICATION_META_NAME,
     value,
-    line: `<meta name="${VERIFICATION_META_NAME}" content="${value}">`,
-    page: `https://${hostname}/`,
+    line: '<meta name="' + VERIFICATION_META_NAME + '" content="' + value + '">',
+    page: "https://" + hostname + "/",
     location: "Paste this one line inside the <head> section of your homepage index.html, then publish the website.",
   };
 }
 
-/** Read a single HTML meta element without evaluating or executing page content. */
+/** Extract only the matching meta element; page scripts are never evaluated. */
 export function extractVerificationValue(html) {
-  const tags = String(html || "").match(/<meta\\b[^>]*>/gi) || [];
+  const tags = String(html || "").match(/<meta\b[^>]*>/gi) || [];
   for (const tag of tags) {
-    const name = tag.match(/\\bname\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))/i);
-    const content = tag.match(/\\bcontent\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))/i);
+    const name = tag.match(/\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const content = tag.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
     const foundName = name && (name[1] ?? name[2] ?? name[3] ?? "");
     const foundContent = content && (content[1] ?? content[2] ?? content[3] ?? "");
     if (String(foundName).toLowerCase() === VERIFICATION_META_NAME) return String(foundContent);
@@ -41,8 +41,7 @@ async function readLimited(response, maxBytes) {
     while (total < maxBytes) {
       const { done, value } = await reader.read();
       if (done) break;
-      const remaining = maxBytes - total;
-      const chunk = value.subarray(0, remaining);
+      const chunk = value.subarray(0, maxBytes - total);
       total += chunk.byteLength;
       out += decoder.decode(chunk, { stream: total < maxBytes });
       if (chunk.byteLength < value.byteLength) break;
@@ -53,21 +52,15 @@ async function readLimited(response, maxBytes) {
   return out;
 }
 
-/**
- * Ownership is proved by an exact, random value in the published homepage HTML.
- * Redirects are not followed: the publisher must add the domain's canonical hostname.
- */
+/** Verify the exact random token in the canonical HTTPS homepage. Redirects are not followed. */
 export async function verifyOwnership(hostname, token) {
   const expected = expectedValue(token);
   const checks = { homepageMeta: "not_checked" };
   try {
-    const response = await fetch(`https://${hostname}/`, {
+    const response = await fetch("https://" + hostname + "/", {
       method: "GET",
       redirect: "manual",
-      headers: {
-        "Accept": "text/html",
-        "User-Agent": "EnvizionAdsVerifier/2.0",
-      },
+      headers: { Accept: "text/html", "User-Agent": "EnvizionAdsVerifier/2.0" },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (response.status >= 300 && response.status < 400) {
@@ -75,11 +68,10 @@ export async function verifyOwnership(hostname, token) {
       return { verified: false, checks };
     }
     if (response.status !== 200) {
-      checks.homepageMeta = `http_${response.status}`;
+      checks.homepageMeta = "http_" + response.status;
       return { verified: false, checks };
     }
-    const type = (response.headers.get("Content-Type") || "").toLowerCase();
-    if (!type.includes("text/html")) {
+    if (!(response.headers.get("Content-Type") || "").toLowerCase().includes("text/html")) {
       checks.homepageMeta = "not_html";
       return { verified: false, checks };
     }
@@ -89,9 +81,9 @@ export async function verifyOwnership(hostname, token) {
       return { verified: false, checks };
     }
     const html = await readLimited(response, MAX_HTML_BYTES);
-    const value = extractVerificationValue(html);
-    checks.homepageMeta = value === expected ? "match" : value ? "content_mismatch" : "meta_not_found";
-    return { verified: value === expected, method: value === expected ? "homepage_meta" : undefined, checks };
+    const matched = extractVerificationValue(html) === expected;
+    checks.homepageMeta = matched ? "match" : "meta_not_found_or_mismatch";
+    return { verified: matched, method: matched ? "homepage_meta" : undefined, checks };
   } catch {
     checks.homepageMeta = "unreachable";
     return { verified: false, checks };
