@@ -4,7 +4,7 @@
   if (!script || script.dataset.envizionLoaded === "true") return;
   script.dataset.envizionLoaded = "true";
 
-  var workerBase = new URL(script.src).origin;
+  var widgetBaseUrl = new URL(script.src);
   var host = (script.dataset.envizionHost || window.location.hostname).trim().toLowerCase();
   var visitKey = "envizion:visits:" + host;
   var visitTimeKey = "envizion:last-visit:" + host;
@@ -228,11 +228,24 @@
 
   function boot() {
     if (!host || hasPrivacyOptOut()) return;
-    var url = new URL(workerBase + "/api/embed/config");
-    url.searchParams.set("host", host);
-    fetch(url.toString(), { method: "GET", mode: "cors", credentials: "omit", cache: "no-store" })
-      .then(function (response) { return response.ok ? response.json() : null; })
-      .then(apply).catch(function () {});
+    var appsScriptUrl = script.dataset.envizionAppsScript || "";
+    if (!appsScriptUrl || !window.EnvizionAppsBridge) return;
+
+    var bridgeUrl = new URL("apps-script-bridge.js", widgetBaseUrl).href;
+    var bridgeScript = document.createElement("script");
+    bridgeScript.src = bridgeUrl;
+    bridgeScript.async = true;
+    bridgeScript.onload = function () {
+      if (!window.EnvizionAppsBridge) return;
+      window.EnvizionAppsBridge.connect(appsScriptUrl)
+        .then(function (bridge) {
+          return bridge.call({ action: "publicConfig", hostname: host });
+        })
+        .then(apply)
+        .catch(function () {});
+    };
+    bridgeScript.onerror = function () {};
+    document.head.appendChild(bridgeScript);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
