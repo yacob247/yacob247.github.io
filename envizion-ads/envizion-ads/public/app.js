@@ -144,7 +144,7 @@
       var site = data.site;
       var feedback = el("div");
       var verification = site.verification || {};
-      var integrationCode = '<script async src="' + window.location.origin + '/widget.js" data-envizion-host="' + site.hostname + '"><\\/script>';
+      var integrationCode = '<script async src="' + window.location.origin + '/widget.js" data-envizion-host="' + site.hostname + '"></scr' + 'ipt>';
       var verified = site.status === "verified";
 
       var verificationPanel;
