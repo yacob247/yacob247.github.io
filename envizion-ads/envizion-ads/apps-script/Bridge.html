@@ -1,0 +1,59 @@
+<!doctype html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+</head>
+<body>
+<script>
+(function () {
+  "use strict";
+  var dashboardOrigin = "https://yacob247.github.io";
+
+  function send(message, origin) {
+    window.parent.postMessage(message, origin || "*");
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent || !event.data || event.data.type !== "envizion:bridge-request") return;
+
+    var request = event.data.request || {};
+    var isPublicRead = request.action === "publicConfig";
+    if (!isPublicRead && event.origin !== dashboardOrigin) {
+      send({
+        type: "envizion:bridge-response",
+        id: event.data.id,
+        ok: false,
+        error: "This Apps Script connection only accepts dashboard account requests from Envizion."
+      }, event.origin);
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function (result) {
+        send({
+          type: "envizion:bridge-response",
+          id: event.data.id,
+          ok: true,
+          result: result
+        }, event.origin);
+      })
+      .withFailureHandler(function (error) {
+        send({
+          type: "envizion:bridge-response",
+          id: event.data.id,
+          ok: false,
+          error: error && error.message ? error.message : "The Apps Script operation failed."
+        }, event.origin);
+      })
+      .envizionApi(request);
+  });
+
+  send({ type: "envizion:bridge-ready", protocol: 1 }, dashboardOrigin);
+  window.addEventListener("load", function () {
+    send({ type: "envizion:bridge-ready", protocol: 1 }, dashboardOrigin);
+  });
+})();
+</script>
+</body>
+</html>
