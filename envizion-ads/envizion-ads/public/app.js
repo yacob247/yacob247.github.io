@@ -1,193 +1,345 @@
 (function () {
   "use strict";
+
   var app = document.getElementById("app");
   var who = document.getElementById("who");
   var state = { csrf: "", publisher: null };
 
   function el(tag, attrs, children) {
-    var n = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "text") n.textContent = attrs[k];
-      else if (k === "class") n.className = attrs[k];
-      else if (k.indexOf("on") === 0) n.addEventListener(k.slice(2), attrs[k]);
-      else if (attrs[k] !== false && attrs[k] !== null && attrs[k] !== undefined) n.setAttribute(k, attrs[k]);
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (key) {
+      var value = attrs[key];
+      if (key === "text") node.textContent = value;
+      else if (key === "class") node.className = value;
+      else if (key.indexOf("on") === 0) node.addEventListener(key.slice(2), value);
+      else if (value !== false && value !== null && value !== undefined) node.setAttribute(key, value);
     });
-    (children || []).forEach(function (c) { if (c) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
-    return n;
+    (children || []).forEach(function (child) {
+      if (child !== null && child !== undefined) node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    });
+    return node;
   }
-  function show() { app.replaceChildren.apply(app, arguments); }
 
+  function show() { app.replaceChildren.apply(app, arguments); }
   function api(method, path, body) {
     var headers = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (method !== "GET") headers["X-CSRF-Token"] = state.csrf;
-    return fetch(path, { method: method, headers: headers, credentials: "same-origin", body: body === undefined ? undefined : JSON.stringify(body) })
-      .then(function (r) {
-        return r.json().catch(function () { return {}; }).then(function (data) {
-          if (!r.ok) { var e = new Error(data.message || "Request failed."); e.status = r.status; throw e; }
-          return data;
-        });
+    if (method !== "GET" && method !== "HEAD") headers["X-CSRF-Token"] = state.csrf;
+    return fetch(path, {
+      method: method, headers: headers, credentials: "same-origin",
+      body: body === undefined ? undefined : JSON.stringify(body)
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok) {
+          var error = new Error(data.message || "Request failed.");
+          error.status = response.status;
+          throw error;
+        }
+        return data;
       });
+    });
   }
 
-  function msg(text, ok) { return el("div", { class: "msg" + (ok ? " ok" : ""), role: ok ? "status" : "alert", text: text }); }
+  function msg(text, ok) {
+    return el("div", { class: "msg" + (ok ? " ok" : ""), role: ok ? "status" : "alert", text: text });
+  }
   function field(label, input, hint) {
-    return el("div", {}, [el("label", {}, [label, hint ? el("span", { class: "hint", text: hint }) : null]), input]);
+    return el("div", { class: "field" }, [
+      el("label", {}, [label, hint ? el("span", { class: "hint", text: hint }) : null]), input
+    ]);
+  }
+  function input(type, value, placeholder, extra) {
+    return el("input", Object.assign({ type: type, value: value || "", placeholder: placeholder || "" }, extra || {}));
+  }
+  function button(text, handler, style) {
+    return el("button", { type: "button", class: style || "button", text: text, onclick: handler });
+  }
+  function copyText(value, label) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(value).then(function () { alert(label || "Copied."); })
+        .catch(function () { window.prompt("Copy this text:", value); });
+    } else window.prompt("Copy this text:", value);
   }
 
-  /* ---------- sign in / register ---------- */
   function authView(mode, error) {
-    var isReg = mode === "register";
-    var email = el("input", { type: "email", autocomplete: "email", required: "required" });
-    var pw = el("input", { type: "password", autocomplete: isReg ? "new-password" : "current-password", required: "required", minlength: isReg ? "12" : false });
-    var box = el("div");
-    var form = el("form", { onsubmit: function (e) {
-      e.preventDefault();
-      api("POST", isReg ? "/api/auth/register" : "/api/auth/login", { email: email.value, password: pw.value })
-        .then(boot).catch(function (err) { box.replaceChildren(msg(err.message)); });
+    var registering = mode === "register";
+    var email = input("email", "", "you@example.com", { autocomplete: "email", required: "required" });
+    var password = input("password", "", "At least 12 characters", {
+      autocomplete: registering ? "new-password" : "current-password",
+      required: "required", minlength: registering ? "12" : null
+    });
+    var feedback = el("div");
+    var form = el("form", { onsubmit: function (event) {
+      event.preventDefault();
+      api("POST", registering ? "/api/auth/register" : "/api/auth/login", {
+        email: email.value, password: password.value
+      }).then(boot).catch(function (e) { feedback.replaceChildren(msg(e.message)); });
     } }, [
-      field("Email", email),
-      field("Password", pw, isReg ? "At least 12 characters." : null),
-      box,
-      el("div", { class: "row" }, [
-        el("button", { class: "primary", type: "submit", text: isReg ? "Create account" : "Sign in" }),
-        el("button", { class: "link", type: "button", text: isReg ? "I already have an account" : "Create an account", onclick: function () { authView(isReg ? "login" : "register"); } })
+      field("Email address", email),
+      field("Password", password, registering ? "Use 12 or more characters." : null),
+      feedback,
+      el("div", { class: "actions" }, [
+        el("button", { class: "button primary", type: "submit", text: registering ? "Create publisher account" : "Sign in" }),
+        button(registering ? "I already have an account" : "Create an account", function () {
+          authView(registering ? "login" : "register");
+        }, "button text-button")
       ])
     ]);
-    if (error) box.appendChild(msg(error));
-    show(el("h1", { text: isReg ? "Create your publisher account" : "Sign in" }),
-      el("p", { class: "lead", text: "Connect your website to Envizion Ads. Nothing changes on your site until you prove you own it and switch the integration on." }),
-      el("div", { class: "panel" }, [form]));
+    if (error) feedback.appendChild(msg(error));
+    show(
+      el("section", { class: "auth-shell" }, [
+        el("div", { class: "eyebrow", text: "PUBLISHER CONSOLE" }),
+        el("h1", { text: registering ? "Create your publisher account" : "Welcome back" }),
+        el("p", { class: "lead", text: "Verify your website, choose your visitor policy and install Envizion Ads without moving your website behind a proxy." }),
+        el("div", { class: "panel" }, [form])
+      ])
+    );
   }
 
-  /* ---------- site list ---------- */
   function listView() {
-    var host = el("input", { type: "text", placeholder: "www.example.com", required: "required" });
-    var out = el("div");
-    api("GET", "/api/sites").then(function (d) {
-      var sites = d.sites;
+    var address = input("url", "", "https://www.example.com", { required: "required" });
+    var feedback = el("div");
+    api("GET", "/api/sites").then(function (data) {
       show(
-        el("h1", { text: "Your websites" }),
-        el("p", { class: "lead", text: "Add a website, verify that you own it, then choose where Envizion Ads applies." }),
-        el("div", { class: "panel" }, [el("form", { onsubmit: function (e) {
-          e.preventDefault();
-          api("POST", "/api/sites", { url: host.value }).then(function (r) { detailView(r.site.id); })
-            .catch(function (err) { out.replaceChildren(msg(err.message)); });
-        } }, [field("Website address", host, "A hostname or URL. Entering it does not change your site."), out,
-          el("div", { class: "row" }, [el("button", { class: "primary", type: "submit", text: "Add website" })])])]),
-        sites.length ? null : el("p", { text: "No websites yet. Add your first one above." }),
-        el("div", {}, sites.map(function (s) {
-          return el("div", { class: "panel site" }, [
-            el("a", { class: "name", href: "#", text: s.hostname, onclick: function (e) { e.preventDefault(); detailView(s.id); } }),
-            el("span", {}, [el("span", { class: "tag " + s.status, text: s.status }), " ", el("span", { class: "tag", text: s.enabled ? "integration on" : "integration off" })])
+        el("div", { class: "page-heading" }, [
+          el("div", { class: "eyebrow", text: "PUBLISHER CONSOLE" }),
+          el("h1", { text: "Your websites" }),
+          el("p", { class: "lead", text: "Add your website, prove ownership with one line in your homepage, then install the Envizion script." })
+        ]),
+        el("section", { class: "panel add-site" }, [
+          el("h2", { text: "Add a website" }),
+          el("form", { onsubmit: function (event) {
+            event.preventDefault();
+            api("POST", "/api/sites", { url: address.value }).then(function (result) {
+              detailView(result.site.id);
+            }).catch(function (e) { feedback.replaceChildren(msg(e.message)); });
+          } }, [
+            field("Website address", address, "Use the canonical hostname visitors see in their browser."),
+            feedback,
+            el("div", { class: "actions" }, [
+              el("button", { class: "button primary", type: "submit", text: "Add website" })
+            ])
+          ])
+        ]),
+        el("div", { class: "section-heading" }, [
+          el("h2", { text: "Connected websites" }),
+          el("span", { class: "muted", text: String(data.sites.length) + " total" })
+        ]),
+        data.sites.length ? el("div", { class: "site-list" }, data.sites.map(function (site) {
+          return el("button", { class: "site-card", type: "button", onclick: function () { detailView(site.id); } }, [
+            el("span", { class: "site-card-title", text: site.hostname }),
+            el("span", { class: "status " + site.status, text: site.status }),
+            el("span", { class: "muted", text: site.enabled ? "Integration enabled" : "Integration disabled" })
           ]);
-        }))
+        })) : el("div", { class: "empty panel" }, [
+          el("h3", { text: "No websites added yet" }),
+          el("p", { text: "Add your first website above to generate its verification line." })
+        ])
       );
     }).catch(handleAuthError);
   }
 
-  /* ---------- site detail ---------- */
   function detailView(id) {
-    api("GET", "/api/sites/" + id).then(function (d) {
-      var s = d.site;
-      var box = el("div");
-      var origin = el("input", { type: "text", value: s.origin, placeholder: "https://origin.example.com" });
-      var scopeType = el("select", {}, [["hostname", "Whole hostname"], ["path_prefix", "A path and its subpaths"], ["exact_url", "One exact URL"]]
-        .map(function (o) { return el("option", { value: o[0], text: o[1], selected: s.scope.type === o[0] ? "selected" : false }); }));
-      var scopeVal = el("input", { type: "text", value: s.scope.value || "", placeholder: "/blog" });
-      var policyName = el("input", { type: "text", value: s.notice.publisherName });
-      var policyUrl = el("input", { type: "url", value: s.notice.policyUrl, placeholder: "https://www.example.com/privacy" });
-      var access = el("select", {}, [["open", "Open: content shows, ads follow the visitor's choice"],
-        ["alternative", "Alternative: visitors who decline get a link you provide"],
-        ["restricted", "Restricted: content needs acceptance (check your local law)"]]
-        .map(function (o) { return el("option", { value: o[0], text: o[1], selected: s.accessPolicy === o[0] ? "selected" : false }); }));
-      var altUrl = el("input", { type: "url", value: s.notice.alternativeUrl, placeholder: "https://www.example.com/subscribe" });
-      var adProvider = el("select", {}, [["none", "No advertising provider"], ["script", "Approved external ad script"]]
-        .map(function (o) { return el("option", { value: o[0], text: o[1], selected: (s.ads && s.ads.provider) === o[0] ? "selected" : false }); }));
-      var adScriptUrl = el("input", { type: "url", value: s.ads ? s.ads.scriptUrl : "", placeholder: "https://approved-provider.example/ads.js" });
-      var enabled = el("input", { type: "checkbox", checked: s.enabled ? "checked" : false });
+    api("GET", "/api/sites/" + encodeURIComponent(id)).then(function (data) {
+      var site = data.site;
+      var feedback = el("div");
+      var verification = site.verification || {};
+      var integrationCode = '<script async src="' + window.location.origin + '/widget.js" data-envizion-host="' + site.hostname + '"><\\/script>';
+      var verified = site.status === "verified";
 
-      var verifyPanel = s.status === "verified"
-        ? el("p", { text: "Ownership verified by " + s.verification.method.replace(/_/g, " ") + "." })
-        : el("div", {}, [
-            el("p", { text: "Prove you control " + s.hostname + " with either option, then press Check ownership." }),
-            el("p", { text: "Option 1. Publish this file at " + s.verification.fileOption.url }),
-            el("pre", { text: s.verification.fileOption.content }),
-            el("p", { text: "Option 2. Add a DNS TXT record named " + s.verification.dnsOption.name }),
-            el("pre", { text: s.verification.dnsOption.value }),
-            el("button", { class: "primary", type: "button", text: "Check ownership", onclick: function (e) {
-              e.target.disabled = true;
-              api("POST", "/api/sites/" + id + "/verify").then(function (r) {
-                if (r.verified) detailView(id);
-                else { e.target.disabled = false; box.replaceChildren(msg(r.message + " (file: " + r.checks.wellKnownFile + ", DNS: " + r.checks.dnsTxt + ")")); }
-              }).catch(function (err) { e.target.disabled = false; box.replaceChildren(msg(err.message)); });
-            } })
-          ]);
+      var verificationPanel;
+      if (verified) {
+        verificationPanel = el("div", { class: "verified-card" }, [
+          el("span", { class: "status verified", text: "Ownership verified" }),
+          el("p", { text: "Envizion has found your unique verification line on the published homepage." })
+        ]);
+      } else {
+        verificationPanel = el("div", { class: "verify-content" }, [
+          el("p", { text: "Add this single line inside the <head> section of your homepage index.html, publish your changes, then verify below." }),
+          el("pre", { class: "code-block", text: verification.line || "" }),
+          el("div", { class: "actions" }, [
+            button("Copy verification line", function () { copyText(verification.line || ""); }, "button"),
+            button("Check ownership", function (event) {
+              event.target.disabled = true;
+              api("POST", "/api/sites/" + id + "/verify", {}).then(function (result) {
+                if (result.verified) detailView(id);
+                else {
+                  event.target.disabled = false;
+                  feedback.replaceChildren(msg(result.message || "The verification line was not found. Publish it on the homepage and try again."));
+                }
+              }).catch(function (e) { event.target.disabled = false; feedback.replaceChildren(msg(e.message)); });
+            }, "button primary")
+          ]),
+          el("p", { class: "hint", text: "Envizion checks the publicly published homepage. It does not edit your website during verification." })
+        ]);
+      }
 
-      var form = el("form", { onsubmit: function (e) {
-        e.preventDefault();
-        api("PATCH", "/api/sites/" + id, {
-          origin: origin.value,
-          scope: scopeType.value === "hostname" ? { type: "hostname" } : { type: scopeType.value, value: scopeVal.value },
+      var name = input("text", site.notice.publisherName, "Publisher or website name");
+      var policy = input("url", site.notice.policyUrl, "https://example.com/privacy");
+      var access = el("select", {}, [
+        el("option", { value: "alternative", selected: site.accessPolicy === "alternative" ? "selected" : null, text: "Ads or an alternative access option" }),
+        el("option", { value: "restricted", selected: site.accessPolicy === "restricted" ? "selected" : null, text: "Require ad support after the grace visits" }),
+        el("option", { value: "open", selected: site.accessPolicy === "open" ? "selected" : null, text: "Warnings only; never restrict access" })
+      ]);
+      var payment = input("url", site.paymentUrl || "", "https://checkout.example.com/...");
+      var grace = input("number", String(site.graceVisits == null ? 3 : site.graceVisits), "3", { min: "0", max: "10", step: "1" });
+      var delay = input("number", String(site.overlayDelaySeconds == null ? 60 : site.overlayDelaySeconds), "60", { min: "0", max: "600", step: "5" });
+      var adsProvider = el("select", {}, [
+        el("option", { value: "none", selected: site.ads.provider === "none" ? "selected" : null, text: "No ad script configured" }),
+        el("option", { value: "script", selected: site.ads.provider === "script" ? "selected" : null, text: "Approved external ad script" })
+      ]);
+      var adScript = input("url", site.ads.scriptUrl || "", "https://ads-provider.example/ads.js");
+      var enabled = el("input", { type: "checkbox", checked: site.enabled ? "checked" : null });
+      var scope = el("select", {}, [
+        el("option", { value: "hostname", selected: site.scope.type === "hostname" ? "selected" : null, text: "Entire website" }),
+        el("option", { value: "path_prefix", selected: site.scope.type === "path_prefix" ? "selected" : null, text: "A path and its subpages" }),
+        el("option", { value: "exact_url", selected: site.scope.type === "exact_url" ? "selected" : null, text: "One exact page" })
+      ]);
+      var scopeValue = input("text", site.scope.value || "", "/news");
+
+      var settingsForm = el("form", { onsubmit: function (event) {
+        event.preventDefault();
+        var payload = {
+          scope: scope.value === "hostname" ? { type: "hostname" } : { type: scope.value, value: scopeValue.value },
           accessPolicy: access.value,
-          notice: { publisherName: policyName.value, policyUrl: policyUrl.value, alternativeUrl: altUrl.value },
-          ads: { provider: adProvider.value, scriptUrl: adScriptUrl.value },
+          notice: { publisherName: name.value, policyUrl: policy.value },
+          paymentUrl: payment.value,
+          graceVisits: Number(grace.value),
+          overlayDelaySeconds: Number(delay.value),
+          ads: { provider: adsProvider.value, scriptUrl: adScript.value },
           enabled: enabled.checked
-        }).then(function () { box.replaceChildren(msg("Saved.", true)); detailMeta(id); })
-          .catch(function (err) { box.replaceChildren(msg(err.message)); });
+        };
+        api("PATCH", "/api/sites/" + id, payload).then(function () {
+          feedback.replaceChildren(msg("Settings saved.", true));
+          detailView(id);
+        }).catch(function (e) { feedback.replaceChildren(msg(e.message)); });
       } }, [
-        field("Origin", origin, "Where Envizion fetches your pages from: a different hostname on your domain, such as https://origin.example.com."),
-        el("div", { class: "grid2" }, [field("Where it applies", scopeType), field("Path", scopeVal, "Used for the path and exact URL options.")]),
-        el("div", { class: "grid2" }, [field("Name shown to visitors", policyName), field("Privacy policy URL", policyUrl, "Required before you can switch on.")]),
-        field("Access policy", access), field("Alternative URL", altUrl, "Needed for the alternative policy."),
-        el("h2", { text: "Advertising provider" }),
-        field("Provider", adProvider, "Envizion does not include an ad network. Choose none until you have a provider you are authorised to use."),
-        field("Provider script URL", adScriptUrl, "Must be HTTPS and its hostname must be approved by the Envizion operator in ADS_SCRIPT_ALLOWLIST. It loads only after visitor consent and is disabled by browser privacy signals."),
-        el("label", { class: "check" }, [enabled, "Integration on"]),
-        el("div", { class: "row" }, [el("button", { class: "primary", type: "submit", text: "Save settings" })])
+        el("div", { class: "form-grid" }, [
+          field("Publisher display name", name),
+          field("Privacy policy URL", policy, "Visitors should be able to read the policy before making an advertising choice.")
+        ]),
+        field("Visitor access policy", access, "Choose what happens after the free grace visits. Respect applicable privacy requirements."),
+        field("Ad-free payment or subscription URL", payment, "Links to your own checkout. Automatic payment verification and unlocking require a connected payment provider."),
+        el("div", { class: "form-grid" }, [
+          field("Free visits when blocking is detected", grace, "Default: 3 visits on this browser."),
+          field("Warning delay (seconds)", delay, "Default: 60 seconds before the warning overlay.")
+        ]),
+        el("h3", { text: "Advertising provider" }),
+        field("Provider", adsProvider, "Only use an advertising provider you are authorised to load."),
+        field("Provider script URL", adScript, "HTTPS URL; its host must be enabled in the Envizion operator allowlist."),
+        el("div", { class: "form-grid" }, [
+          field("Apply to", scope),
+          field("Path (when required)", scopeValue, "For example /articles")
+        ]),
+        el("label", { class: "check-row" }, [enabled, "Enable Envizion on this website"]),
+        el("div", { class: "actions" }, [
+          el("button", { class: "button primary", type: "submit", text: "Save settings" })
+        ])
       ]);
 
-      var meta = el("div", { id: "meta" });
       show(
-        el("a", { class: "back", href: "#", text: "All websites", onclick: function (e) { e.preventDefault(); listView(); } }),
-        el("h1", { text: s.hostname }),
-        el("p", { class: "lead" }, [el("span", { class: "tag " + s.status, text: s.status })]),
-        el("div", { class: "panel" }, [el("h2", { text: "Ownership" }), verifyPanel]),
-        el("div", { class: "panel" }, [el("h2", { text: "Settings" }), box, form]),
-        el("div", { class: "panel" }, [el("h2", { text: "Activity" }), meta]),
-        el("div", { class: "row" }, [el("button", { class: "danger", type: "button", text: "Remove website", onclick: function () {
-          if (window.confirm("Remove " + s.hostname + " and its statistics?")) api("DELETE", "/api/sites/" + id).then(listView).catch(function (err) { box.replaceChildren(msg(err.message)); });
-        } })])
+        el("a", { class: "back-link", href: "#", text: "← All websites", onclick: function (event) { event.preventDefault(); listView(); } }),
+        el("div", { class: "page-heading" }, [
+          el("div", { class: "eyebrow", text: "WEBSITE SETTINGS" }),
+          el("h1", { text: site.hostname }),
+          el("p", { class: "lead", text: "Verify ownership, choose the visitor experience, then install one script in your shared website template." })
+        ]),
+        el("section", { class: "panel" }, [
+          el("div", { class: "section-heading" }, [el("h2", { text: "1. Verify website ownership" }), el("span", { class: "status " + site.status, text: site.status })]),
+          verificationPanel
+        ]),
+        el("section", { class: "panel" }, [
+          el("div", { class: "section-heading" }, [el("h2", { text: "2. Configure visitor access" })]),
+          feedback, settingsForm
+        ]),
+        el("section", { class: "panel" }, [
+          el("div", { class: "section-heading" }, [el("h2", { text: "3. Install Envizion" }), el("span", { class: "status " + (site.enabled ? "verified" : "pending"), text: site.enabled ? "Enabled" : "Disabled" })]),
+          el("p", { text: "Copy this single script tag into the shared header or footer used by your pages. On a site with a shared template, it will load on every page using that template." }),
+          el("pre", { class: "code-block", text: integrationCode }),
+          el("div", { class: "actions" }, [
+            button("Copy installation code", function () { copyText(integrationCode); }, "button primary")
+          ]),
+          el("div", { class: "install-options" }, [
+            el("div", { class: "install-option" }, [
+              el("h3", { text: "GitHub connected installation" }),
+              el("p", { text: "Automatic repository installation requires Envizion's GitHub App to be configured. It should create a reviewable pull request limited to the selected repository." }),
+              el("span", { class: "tag", text: "GitHub App setup required" })
+            ]),
+            el("div", { class: "install-option" }, [
+              el("h3", { text: "Manual installation" }),
+              el("p", { text: "No repository access is required. Paste the script tag into your shared site template and publish it." }),
+              el("span", { class: "tag success", text: "Available now" })
+            ])
+          ]),
+          el("p", { class: "hint", text: "Verification proves you can edit the homepage. It does not grant Envizion permission to change other files. Websites without a shared template need the script added to each independent HTML page or a supported repository integration." })
+        ]),
+        el("section", { class: "panel" }, [
+          el("h2", { text: "Activity" }),
+          analytics(id)
+        ]),
+        el("div", { class: "actions" }, [
+          button("Remove website", function () {
+            if (confirm("Remove this website and its Envizion settings?")) {
+              api("DELETE", "/api/sites/" + id).then(listView).catch(function (e) { alert(e.message); });
+            }
+          }, "button danger")
+        ])
       );
-      detailMeta(id);
     }).catch(handleAuthError);
   }
 
-  function detailMeta(id) {
-    var meta = document.getElementById("meta");
-    if (!meta) return;
-    Promise.all([api("GET", "/api/sites/" + id + "/analytics?days=30"), api("GET", "/api/sites/" + id + "/audit")]).then(function (r) {
-      var a = r[0], t = r[1].events;
-      var rows = Object.keys(a.totals).map(function (k) { return el("tr", {}, [el("td", { text: k.replace(/_/g, " ") }), el("td", { text: String(a.totals[k]) })]); });
-      meta.replaceChildren(
-        el("p", { class: "hint", text: "Last 30 days. Ad script loaded means the file loaded in the visitor's browser, not that an ad was shown. Ad impressions and clicks are not measured." }),
-        el("table", {}, [el("tbody", {}, rows)]),
-        el("h2", { text: "Recent changes" }),
-        t.length ? el("table", {}, [el("tbody", {}, t.slice(0, 10).map(function (e) { return el("tr", {}, [el("td", { text: e.time.slice(0, 16).replace("T", " ") }), el("td", { text: e.action })]); }))]) : el("p", { text: "Nothing yet." })
+  function analytics(id) {
+    var node = el("div", { class: "muted", text: "Loading activity…" });
+    Promise.all([
+      api("GET", "/api/sites/" + id + "/analytics?days=30"),
+      api("GET", "/api/sites/" + id + "/audit")
+    ]).then(function (result) {
+      var totals = result[0].totals || {};
+      var labels = [
+        ["Page views observed", totals.pageviews || 0],
+        ["Visitor warning pages", totals.gated_documents || 0],
+        ["Ad script loaded", totals.ad_script_loaded || 0],
+        ["Ad script failed", totals.ad_script_failed || 0]
+      ];
+      node.replaceChildren(
+        el("div", { class: "stats-grid" }, labels.map(function (item) {
+          return el("div", { class: "stat" }, [
+            el("strong", { text: String(item[1]) }),
+            el("span", { text: item[0] })
+          ]);
+        })),
+        el("p", { class: "hint", text: "Browser-side counts are indicative only. Ad script loading is not proof that an ad was displayed, and ad impressions or clicks are not measured." })
       );
-    }).catch(function () {});
+    }).catch(function () { node.textContent = "Activity is not available yet."; });
+    return node;
   }
 
-  function handleAuthError(err) { if (err.status === 401) authView("login"); else show(msg(err.message)); }
+  function handleAuthError(error) {
+    if (error.status === 401) authView("login");
+    else show(msg(error.message));
+  }
 
   function boot() {
-    api("GET", "/api/me").then(function (d) {
-      state.csrf = d.csrfToken; state.publisher = d.publisher;
-      who.replaceChildren(el("span", { text: d.publisher.email }), el("button", { class: "link", type: "button", text: "Sign out", onclick: function () {
-        api("POST", "/api/auth/logout").then(function () { state.publisher = null; who.replaceChildren(); authView("login"); });
-      } }));
+    api("GET", "/api/me").then(function (data) {
+      state.csrf = data.csrfToken;
+      state.publisher = data.publisher;
+      who.replaceChildren(
+        el("span", { class: "account-email", text: data.publisher.email }),
+        button("Sign out", function () {
+          api("POST", "/api/auth/logout", {}).then(function () {
+            state.csrf = "";
+            state.publisher = null;
+            who.replaceChildren();
+            authView("login");
+          }).catch(function (error) { alert(error.message); });
+        }, "button small")
+      );
       listView();
-    }).catch(function () { who.replaceChildren(); authView("login"); });
+    }).catch(function () {
+      who.replaceChildren();
+      authView("login");
+    });
   }
+
   boot();
 })();
