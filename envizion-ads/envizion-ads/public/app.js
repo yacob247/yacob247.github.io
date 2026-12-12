@@ -274,8 +274,8 @@
           el("p", { class: "hint", text: "Verification proves you can edit the homepage. It does not grant Envizion permission to change other files. Websites without a shared template need the script added to each independent HTML page or a supported repository integration." })
         ]),
         el("section", { class: "panel" }, [
-          el("h2", { text: "Activity" }),
-          analytics(id)
+          el("h2", { text: "Activity and reporting" }),
+          el("p", { class: "muted", text: "Central visitor analytics is not enabled in this release. The grace-visit counter is stored locally in each visitor's browser; it is not a cross-device count." })
         ]),
         el("div", { class: "actions" }, [
           button("Remove website", function () {
