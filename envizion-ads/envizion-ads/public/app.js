@@ -1,6 +1,9 @@
 (function () {
   "use strict";
 
+  var appScriptUrl = document.currentScript && document.currentScript.src ? document.currentScript.src : new URL("./app.js", document.baseURI).href;
+  var widgetUrl = new URL("widget.js", appScriptUrl).href;
+  var apiBaseUrl = (document.documentElement && document.documentElement.dataset.envizionApiBase) || window.ENVIZION_API_BASE || window.location.origin;
   var app = document.getElementById("app");
   var who = document.getElementById("who");
   var state = { csrf: "", publisher: null };
@@ -25,7 +28,7 @@
     var headers = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (method !== "GET" && method !== "HEAD") headers["X-CSRF-Token"] = state.csrf;
-    return fetch(path, {
+    return fetch(new URL(path, apiBaseUrl).toString(), {
       method: method, headers: headers, credentials: "same-origin",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(function (response) {
@@ -144,7 +147,7 @@
       var site = data.site;
       var feedback = el("div");
       var verification = site.verification || {};
-      var integrationCode = '<script async src="' + window.location.origin + '/widget.js" data-envizion-host="' + site.hostname + '"></scr' + 'ipt>';
+      var integrationCode = '<script async src="' + widgetUrl + '" data-envizion-host="' + site.hostname + '"></scr' + 'ipt>';
       var verified = site.status === "verified";
 
       var verificationPanel;
