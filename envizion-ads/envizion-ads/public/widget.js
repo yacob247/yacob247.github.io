@@ -229,7 +229,7 @@
   function boot() {
     if (!host || hasPrivacyOptOut()) return;
     var appsScriptUrl = script.dataset.envizionAppsScript || "";
-    if (!appsScriptUrl || !window.EnvizionAppsBridge) return;
+    if (!appsScriptUrl) return;
 
     var bridgeUrl = new URL("apps-script-bridge.js", widgetBaseUrl).href;
     var bridgeScript = document.createElement("script");
