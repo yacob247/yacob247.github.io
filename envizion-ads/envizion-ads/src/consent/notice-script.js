@@ -20,7 +20,9 @@ export const NOTICE_SCRIPT = `/* Envizion Ads visitor notice. Served from this s
   var adProvider = attr("data-ad-provider");
   var adSrc = httpsUrl(attr("data-ad-src"));
   var COOKIE = "envizion_consent";
-  var signal = (navigator.globalPrivacyControl === true) ? "gpc" : ((navigator.doNotTrack === "1" || window.doNotTrack === "1") ? "dnt" : "");
+  var serverSignal = attr("data-privacy-signal") === "true";
+  var signal = serverSignal ? "server-opt-out" :
+    ((navigator.globalPrivacyControl === true) ? "gpc" : ((navigator.doNotTrack === "1" || window.doNotTrack === "1") ? "dnt" : ""));
   var listeners = [];
   var adState = "not_requested";
   var consent = readCookie();
@@ -72,7 +74,7 @@ export const NOTICE_SCRIPT = `/* Envizion Ads visitor notice. Served from this s
   }
 
   function loadAds() {
-    if (consent !== "granted" || adProvider !== "script" || !adSrc || adState !== "not_requested") { return; }
+    if (consent !== "granted" || signal || adProvider !== "script" || !adSrc || adState !== "not_requested") { return; }
     adState = "loading";
     var s = document.createElement("script");
     s.src = adSrc;
@@ -100,7 +102,7 @@ export const NOTICE_SCRIPT = `/* Envizion Ads visitor notice. Served from this s
     if (root && root.parentNode) { root.parentNode.removeChild(root); }
     root = null;
     if (!document.body) { return; }
-    var showBanner = forceBanner || (consent === "" && !signal);
+    var showBanner = forceBanner || consent === "" || (signal && consent === "granted");
 
     if (showBanner) {
       root = make("div", "", {
@@ -110,16 +112,16 @@ export const NOTICE_SCRIPT = `/* Envizion Ads visitor notice. Served from this s
       });
       root.setAttribute("role", "region");
       root.setAttribute("aria-label", "Advertising notice");
-      var text = publisher + " is supported by advertising delivered through Envizion Ads, a third-party service. " +
-        "If you accept, ads may be requested from Envizion's approved provider and your choice is stored in a cookie on this site. " +
-        "If you decline, no ads are requested. This choice is used only for advertising on this site.";
+      var text = publisher + " uses Envizion Ads for its advertising integration. " +
+        "If you accept, this site may request ads from its approved provider and store your choice in a cookie used only on this site. " +
+        "If you decline, Envizion will not request ads.";
       if (signal) {
-        text += " Your browser is sending a privacy opt-out signal, so ads stay off unless you choose Accept.";
+        text = "Your browser is sending a privacy opt-out signal. Envizion will not request optional advertising scripts for this visit.";
       }
       root.appendChild(make("p", text, { margin: "0 0 12px" }));
       if (errorMsg) { root.appendChild(make("p", errorMsg, { margin: "0 0 12px", fontWeight: "600" })); }
       var row = make("div", "", { display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" });
-      row.appendChild(button("Accept", function () { choose("granted"); }));
+      if (!signal) row.appendChild(button("Accept", function () { choose("granted"); }));
       row.appendChild(button("Decline", function () { choose("denied"); }));
       if (altUrl) {
         var alt = make("a", "Use the publisher's alternative", { color: "#111", marginLeft: "8px" });

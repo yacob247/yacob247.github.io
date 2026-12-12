@@ -33,6 +33,8 @@ export async function handleTenant(request, env, ctx, requestId) {
   const site = await findTenantSite(env, url.hostname);
   // No verified authorisation, no traffic.
   if (!site) return plain(404, "This hostname is not connected to Envizion.");
+  // A suspended publisher must not continue receiving proxied traffic.
+  if (site.status === "suspended") return plain(403, "This website's Envizion integration is suspended.");
 
   const live = site.status === "verified" && site.enabled === 1;
 
@@ -44,9 +46,12 @@ export async function handleTenant(request, env, ctx, requestId) {
 
   const inScope = live && matchesScope(url, { type: site.scope_type, value: site.scope_value });
   const isDoc = inScope && isDocumentRequest(request);
+  const privacySignal = consentState(request).signal;
+  const hasAdsProvider = site.ad_provider !== "none";
 
-  // The origin is not contacted unless the visitor has accepted.
-  if (isDoc && site.access_policy !== "open") {
+  // Privacy opt-out signals disable ads and bypass ad-consent content gates.
+  // A configured provider is required before an access policy may gate content.
+  if (isDoc && hasAdsProvider && site.access_policy !== "open" && !privacySignal) {
     const state = consentState(request);
     if (state.choice !== "granted") {
       countMetric(env, ctx, site.id, "gated_documents");
@@ -99,33 +104,38 @@ export async function handleTenant(request, env, ctx, requestId) {
 
   const isHtml = (out.get("Content-Type") || "").toLowerCase().includes("text/html");
   if (isDoc && request.method === "GET" && upstream.status === 200 && isHtml) {
-    if (site.access_policy !== "open") {
-      if (!/no-store/i.test(out.get("Cache-Control") || "")) out.set("Cache-Control", "private");
-      out.append("Vary", "Cookie");
+    if (hasAdsProvider) {
+      if (site.access_policy !== "open") {
+        if (!/no-store/i.test(out.get("Cache-Control") || "")) out.set("Cache-Control", "private");
+        out.append("Vary", "Cookie");
+      }
+      out.delete("ETag");
+      out.delete("Content-Length");
+      out.delete("Content-Encoding");
+      out.set("X-Envizion-Ads", "notice-injected");
+      countMetric(env, ctx, site.id, "pageviews");
+      return new HTMLRewriter()
+        .on("body", { element: (el) => el.append(noticeTag(site, privacySignal), { html: true }) })
+        .transform(new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out }));
     }
-    out.delete("ETag");
-    out.delete("Content-Length");
-    out.delete("Content-Encoding");
-    out.set("X-Envizion-Ads", "notice-injected");
     countMetric(env, ctx, site.id, "pageviews");
-    return new HTMLRewriter()
-      .on("body", { element: (el) => el.append(noticeTag(site), { html: true }) })
-      .transform(new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out }));
   }
 
   return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
 }
 
-function noticeTag(site) {
-  const a = (name, value) => (value ? ` ${name}="${escapeHtml(value)}"` : "");
+function noticeTag(site, privacySignal) {
+  if (site.ad_provider === "none") return "";
+  const a = (name, value) => (value !== undefined && value !== null && value !== "" ? ` ${name}="${escapeHtml(value)}"` : "");
   return (
     `<script defer src="/__envizion/notice.js" data-envizion-notice` +
     a("data-publisher", site.publisher_name || site.hostname) +
     a("data-policy-url", site.policy_url) +
     a("data-alt-url", site.access_policy === "alternative" ? site.alt_url : "") +
     a("data-policy", site.access_policy) +
-    a("data-ad-provider", site.ad_provider !== "none" ? site.ad_provider : "") +
+    a("data-ad-provider", site.ad_provider) +
     a("data-ad-src", site.ad_provider === "script" ? site.ad_script_url : "") +
+    a("data-privacy-signal", privacySignal ? "true" : "false") +
     `></script>`
   );
 }

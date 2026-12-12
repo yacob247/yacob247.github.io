@@ -2,7 +2,8 @@ import { env, exports } from "cloudflare:workers";
 import { describe, it, expect, beforeAll } from "vitest";
 import { parseScope, matchesScope } from "../src/publishers/scope.js";
 import { normaliseHostname, originAllowedForSite } from "../src/security/hosts.js";
-import { safeReturnPath } from "../src/consent/consent.js";
+import { safeReturnPath, consentState, adsAllowed } from "../src/consent/consent.js";
+import { validateAdSettings } from "../src/advertising/providers.js";
 import { applyD1Migrations } from "cloudflare:test";
 
 const CONTROL = "https://envizion-ads.example.workers.dev";
@@ -24,6 +25,21 @@ describe("scope", () => {
     const exact = parseScope({ type: "exact_url", value: "/pricing" });
     expect(matchesScope(u("/pricing?utm=1"), exact)).toBe(true);
     expect(matchesScope(u("/pricing/x"), exact)).toBe(false);
+  });
+});
+
+describe("privacy and advertising", () => {
+  it("privacy opt-out overrides a previously granted consent cookie", () => {
+    const request = new Request("https://site.example/", { headers: { Cookie: "envizion_consent=granted", "Sec-GPC": "1" } });
+    expect(consentState(request)).toEqual({ choice: "granted", signal: true });
+    expect(adsAllowed(request)).toBe(false);
+  });
+  it("does not allow an ad script host outside the operator allowlist", () => {
+    expect(() => validateAdSettings({ ADS_SCRIPT_ALLOWLIST: "ads.example" }, { provider: "script", scriptUrl: "https://evil.example/ad.js" })).toThrow();
+  });
+  it("allows only HTTPS scripts on an explicitly approved host", () => {
+    expect(validateAdSettings({ ADS_SCRIPT_ALLOWLIST: "ads.example" }, { provider: "script", scriptUrl: "https://ads.example/ad.js" }).provider).toBe("script");
+    expect(() => validateAdSettings({ ADS_SCRIPT_ALLOWLIST: "ads.example" }, { provider: "script", scriptUrl: "http://ads.example/ad.js" })).toThrow();
   });
 });
 
@@ -54,6 +70,10 @@ describe("worker", () => {
   it("does not proxy unconnected hostnames", async () => {
     const r = await exports.default.fetch(new Request("https://unknown-site.com/"));
     expect(r.status).toBe(404);
+  });
+  it("does not allow registration with a password longer than the accepted limit", async () => {
+    const r = await get("/api/auth/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "long@b.com", password: "x".repeat(129) }) });
+    expect(r.status).toBe(400);
   });
   it("requires sign-in for the API", async () => {
     expect((await get("/api/sites")).status).toBe(401);

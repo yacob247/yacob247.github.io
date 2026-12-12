@@ -102,6 +102,9 @@
         ["restricted", "Restricted: content needs acceptance (check your local law)"]]
         .map(function (o) { return el("option", { value: o[0], text: o[1], selected: s.accessPolicy === o[0] ? "selected" : false }); }));
       var altUrl = el("input", { type: "url", value: s.notice.alternativeUrl, placeholder: "https://www.example.com/subscribe" });
+      var adProvider = el("select", {}, [["none", "No advertising provider"], ["script", "Approved external ad script"]]
+        .map(function (o) { return el("option", { value: o[0], text: o[1], selected: (s.ads && s.ads.provider) === o[0] ? "selected" : false }); }));
+      var adScriptUrl = el("input", { type: "url", value: s.ads ? s.ads.scriptUrl : "", placeholder: "https://approved-provider.example/ads.js" });
       var enabled = el("input", { type: "checkbox", checked: s.enabled ? "checked" : false });
 
       var verifyPanel = s.status === "verified"
@@ -128,6 +131,7 @@
           scope: scopeType.value === "hostname" ? { type: "hostname" } : { type: scopeType.value, value: scopeVal.value },
           accessPolicy: access.value,
           notice: { publisherName: policyName.value, policyUrl: policyUrl.value, alternativeUrl: altUrl.value },
+          ads: { provider: adProvider.value, scriptUrl: adScriptUrl.value },
           enabled: enabled.checked
         }).then(function () { box.replaceChildren(msg("Saved.", true)); detailMeta(id); })
           .catch(function (err) { box.replaceChildren(msg(err.message)); });
@@ -136,6 +140,9 @@
         el("div", { class: "grid2" }, [field("Where it applies", scopeType), field("Path", scopeVal, "Used for the path and exact URL options.")]),
         el("div", { class: "grid2" }, [field("Name shown to visitors", policyName), field("Privacy policy URL", policyUrl, "Required before you can switch on.")]),
         field("Access policy", access), field("Alternative URL", altUrl, "Needed for the alternative policy."),
+        el("h2", { text: "Advertising provider" }),
+        field("Provider", adProvider, "Envizion does not include an ad network. Choose none until you have a provider you are authorised to use."),
+        field("Provider script URL", adScriptUrl, "Must be HTTPS and its hostname must be approved by the Envizion operator in ADS_SCRIPT_ALLOWLIST. It loads only after visitor consent and is disabled by browser privacy signals."),
         el("label", { class: "check" }, [enabled, "Integration on"]),
         el("div", { class: "row" }, [el("button", { class: "primary", type: "submit", text: "Save settings" })])
       ]);

@@ -13,6 +13,12 @@ export function consentState(request) {
   return { choice, signal };
 }
 
+/** A stored acceptance never overrides a current browser privacy opt-out signal. */
+export function adsAllowed(request) {
+  const state = consentState(request);
+  return state.choice === "granted" && !state.signal;
+}
+
 export function assertSameOrigin(request, url) {
   const origin = request.headers.get("Origin");
   if (origin) {
@@ -46,6 +52,9 @@ export async function handleConsentPost(request, env, ctx, site, url) {
   if (choice !== "granted" && choice !== "denied") {
     throw new HttpError(400, "invalid_choice", "choice must be 'granted' or 'denied'.");
   }
+  if (choice === "granted" && consentState(request).signal) {
+    throw new HttpError(403, "privacy_signal_active", "Advertising stays off while your browser sends a privacy opt-out signal.");
+  }
   countMetric(env, ctx, site.id, choice === "granted" ? "consent_granted" : "consent_denied");
   const cookie = cookieString(CONSENT_COOKIE, choice, { maxAge: CONSENT_MAX_AGE, sameSite: "Lax" });
   if (isForm) {
@@ -62,7 +71,7 @@ export async function handleBeacon(request, env, ctx, site, url) {
   const body = await readJson(request, 512);
   const metric = BEACON_EVENTS[body.event];
   if (!metric) throw new HttpError(400, "invalid_event", "Unknown event.");
-  if (consentState(request).choice === "granted") countMetric(env, ctx, site.id, metric);
+  if (adsAllowed(request)) countMetric(env, ctx, site.id, metric);
   return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
 }
 
@@ -75,7 +84,7 @@ export function renderGatePage(site, { returnPath, choice, signal }) {
       ? `${name} is supported by advertising. You can accept advertising to read this content, or use the publisher's alternative.`
       : `${name} is supported by advertising. This content is available only if you accept advertising on this site.`;
   const declined = choice === "denied" ? `<p class="note">You declined advertising. This content stays unavailable unless you accept${policy === "alternative" ? " or use the alternative below" : ""}.</p>` : "";
-  const signalNote = signal ? `<p class="note">Your browser is sending a privacy opt-out signal. Ads will not load unless you press Accept.</p>` : "";
+  const signalNote = signal ? `<p class="note">Your browser is sending a privacy opt-out signal. Envizion will not request optional advertising scripts for this visit.</p>` : "";
   const alt = policy === "alternative" && site.alt_url ? `<p><a href="${escapeHtml(site.alt_url)}">Use the publisher's alternative</a></p>` : "";
   const priv = site.policy_url ? `<p><a href="${escapeHtml(site.policy_url)}" rel="noopener noreferrer">Privacy policy</a></p>` : "";
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
