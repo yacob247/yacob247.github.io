@@ -102,7 +102,7 @@ export const NOTICE_SCRIPT = `/* Envizion Ads visitor notice. Served from this s
     if (root && root.parentNode) { root.parentNode.removeChild(root); }
     root = null;
     if (!document.body) { return; }
-    var showBanner = forceBanner || (consent === "" && !signal);
+    var showBanner = forceBanner || consent === "";
 
     if (showBanner) {
       root = make("div", "", {
