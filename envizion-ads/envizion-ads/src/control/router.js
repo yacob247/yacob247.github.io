@@ -4,6 +4,7 @@ import { register, login, logout, me, requireSession, requireCsrf, checkOrigin }
 import { listSites, createSite, getOwnedSite, updateSite, deleteSite, verifySite, siteDto } from "../publishers/sites.js";
 import { getAnalytics } from "../analytics/metrics.js";
 import { audit, listAudit } from "../analytics/audit.js";
+import { publicEmbedConfig } from "../embedding/config.js";
 
 const DASHBOARD_HEADERS = {
   "Content-Security-Policy":
@@ -61,6 +62,12 @@ async function handleApi(request, env, url) {
   requireDb(env);
   const path = url.pathname;
   const method = request.method;
+
+  // Public read-only embed configuration. This endpoint does not require a publisher session.
+  if (path === "/api/embed/config") {
+    if (method !== "GET") throw methodNotAllowed(["GET"]);
+    return publicEmbedConfig(request, env, url);
+  }
 
   if (path.startsWith("/api/admin/")) return handleAdmin(request, env, url);
 
