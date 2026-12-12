@@ -6,7 +6,15 @@
   var app = document.getElementById("app");
   var who = document.getElementById("who");
   var state = { publisher: null, bridge: null };
-  var firebaseAuth = window.firebase && window.firebase.auth ? window.firebase.auth() : null;
+  var firebaseAuth = null;
+  try {
+    if (window.firebase && window.ENVIZION_FIREBASE_CONFIG) {
+      if (!window.firebase.apps.length) window.firebase.initializeApp(window.ENVIZION_FIREBASE_CONFIG);
+      firebaseAuth = window.firebase.auth();
+    }
+  } catch (firebaseInitError) {
+    console.error("Envizion Firebase initialisation failed:", firebaseInitError);
+  }
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
