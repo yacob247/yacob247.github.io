@@ -3,10 +3,10 @@
 
   var appScriptUrl = document.currentScript && document.currentScript.src ? document.currentScript.src : new URL("./app.js", document.baseURI).href;
   var widgetUrl = new URL("widget.js", appScriptUrl).href;
-  var apiBaseUrl = (document.documentElement && document.documentElement.dataset.envizionApiBase) || window.ENVIZION_API_BASE || window.location.origin;
   var app = document.getElementById("app");
   var who = document.getElementById("who");
-  var state = { csrf: "", publisher: null };
+  var state = { publisher: null, bridge: null };
+  var firebaseAuth = window.firebase && window.firebase.auth ? window.firebase.auth() : null;
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -25,21 +25,46 @@
 
   function show() { app.replaceChildren.apply(app, arguments); }
   function api(method, path, body) {
-    var headers = {};
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (method !== "GET" && method !== "HEAD") headers["X-CSRF-Token"] = state.csrf;
-    return fetch(new URL(path, apiBaseUrl).toString(), {
-      method: method, headers: headers, credentials: "same-origin",
-      body: body === undefined ? undefined : JSON.stringify(body)
-    }).then(function (response) {
-      return response.json().catch(function () { return {}; }).then(function (data) {
-        if (!response.ok) {
-          var error = new Error(data.message || "Request failed.");
-          error.status = response.status;
-          throw error;
-        }
-        return data;
-      });
+    var webAppUrl = window.ENVIZION_APPS_SCRIPT_URL || "";
+    if (!webAppUrl) {
+      return Promise.reject(new Error("Your Firebase account is connected. The Google Apps Script data connection still needs its deployed /exec URL in public/firebase-config.js."));
+    }
+    if (!firebaseAuth || !firebaseAuth.currentUser) {
+      return Promise.reject(new Error("Please sign in again."));
+    }
+    var parsed = new URL(path, window.location.origin);
+    var pathname = parsed.pathname;
+    var request = {};
+    if (pathname === "/api/me") request.action = "me";
+    else if (pathname === "/api/sites" && method === "GET") request.action = "listSites";
+    else if (pathname === "/api/sites" && method === "POST") {
+      request.action = "createSite";
+      request.payload = body || {};
+    } else {
+      var match = pathname.match(/^\\/api\\/sites\\/(site_[a-zA-Z0-9_-]+)(?:\\/(verify|analytics|audit))?$/);
+      if (!match) return Promise.reject(new Error("Unknown dashboard operation."));
+      request.siteId = match[1];
+      if (match[2] === "verify" && method === "POST") request.action = "verifySite";
+      else if (match[2] === "analytics" && method === "GET") {
+        request.action = "getAnalytics";
+        request.days = Number(parsed.searchParams.get("days") || 30);
+      } else if (match[2] === "audit" && method === "GET") request.action = "listAudit";
+      else if (!match[2] && method === "GET") request.action = "getSite";
+      else if (!match[2] && method === "PATCH") {
+        request.action = "updateSite";
+        request.payload = body || {};
+      } else if (!match[2] && method === "DELETE") request.action = "deleteSite";
+      else return Promise.reject(new Error("Unsupported dashboard operation."));
+    }
+    return firebaseAuth.currentUser.getIdToken().then(function (idToken) {
+      request.idToken = idToken;
+      if (!state.bridge) {
+        return window.EnvizionAppsBridge.connect(webAppUrl).then(function (bridge) {
+          state.bridge = bridge;
+          return bridge.call(request);
+        });
+      }
+      return state.bridge.call(request);
     });
   }
 
@@ -64,37 +89,93 @@
     } else window.prompt("Copy this text:", value);
   }
 
+  function authErrorText(error) {
+    var code = error && error.code ? error.code : "";
+    if (code === "auth/email-already-in-use") return "An account already exists for this email. Sign in instead.";
+    if (code === "auth/invalid-email") return "Enter a valid email address.";
+    if (code === "auth/weak-password") return "Choose a stronger password.";
+    if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found") {
+      return "The email or password is incorrect. You can reset the password using the link below.";
+    }
+    if (code === "auth/too-many-requests") return "Too many attempts. Please try again later.";
+    if (code === "auth/network-request-failed") return "Network error. Check your connection and try again.";
+    return error && error.message ? error.message : "Authentication could not be completed.";
+  }
+
   function authView(mode, error) {
     var registering = mode === "register";
+    var resetting = mode === "reset";
     var email = input("email", "", "you@example.com", { autocomplete: "email", required: "required" });
-    var password = input("password", "", "At least 12 characters", {
+    var password = resetting ? null : input("password", "", registering ? "At least 6 characters" : "Password", {
       autocomplete: registering ? "new-password" : "current-password",
-      required: "required", minlength: registering ? "12" : null
+      required: "required", minlength: registering ? "6" : null
     });
     var feedback = el("div");
     var form = el("form", { onsubmit: function (event) {
       event.preventDefault();
-      api("POST", registering ? "/api/auth/register" : "/api/auth/login", {
-        email: email.value, password: password.value
-      }).then(boot).catch(function (e) { feedback.replaceChildren(msg(e.message)); });
+      var submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      feedback.replaceChildren();
+      var task;
+      if (resetting) {
+        task = firebaseAuth.sendPasswordResetEmail(email.value.trim()).then(function () {
+          feedback.replaceChildren(msg("If an account uses that email address, Firebase has sent a password-reset link. Check your inbox and spam folder.", true));
+        });
+      } else if (registering) {
+        task = firebaseAuth.createUserWithEmailAndPassword(email.value.trim(), password.value);
+      } else {
+        task = firebaseAuth.signInWithEmailAndPassword(email.value.trim(), password.value);
+      }
+      task.catch(function (e) {
+        feedback.replaceChildren(msg(authErrorText(e)));
+      }).finally(function () {
+        submit.disabled = false;
+      });
     } }, [
       field("Email address", email),
-      field("Password", password, registering ? "Use 12 or more characters." : null),
+      resetting ? null : field("Password", password, registering ? "Firebase requires at least 6 characters by default." : null),
       feedback,
       el("div", { class: "actions" }, [
-        el("button", { class: "button primary", type: "submit", text: registering ? "Create publisher account" : "Sign in" }),
-        button(registering ? "I already have an account" : "Create an account", function () {
-          authView(registering ? "login" : "register");
-        }, "button text-button")
+        el("button", { class: "button primary", type: "submit", text: resetting ? "Send reset email" : registering ? "Create publisher account" : "Sign in" })
       ])
     ]);
-    if (error) feedback.appendChild(msg(error));
+
+    var actions = [];
+    if (!resetting) {
+      if (!registering) actions.push(button("Forgot password?", function () { authView("reset"); }, "button text-button"));
+      actions.push(button(registering ? "I already have an account" : "Create an account", function () {
+        authView(registering ? "login" : "register");
+      }, "button text-button"));
+    } else {
+      actions.push(button("Back to sign in", function () { authView("login"); }, "button text-button"));
+    }
+
     show(
       el("section", { class: "auth-shell" }, [
         el("div", { class: "eyebrow", text: "PUBLISHER CONSOLE" }),
-        el("h1", { text: registering ? "Create your publisher account" : "Welcome back" }),
-        el("p", { class: "lead", text: "Verify your website, choose your visitor policy and install Envizion Ads without moving your website behind a proxy." }),
-        el("div", { class: "panel" }, [form])
+        el("h1", { text: resetting ? "Reset your password" : registering ? "Create your publisher account" : "Welcome back" }),
+        el("p", { class: "lead", text: resetting
+          ? "Enter the email address used for Envizion. Firebase will send a secure link to choose a new password."
+          : "Sign in with your email and Envizion password. Firebase securely manages account passwords and password resets." }),
+        el("div", { class: "panel" }, [
+          form,
+          el("div", { class: "actions" }, actions)
+        ])
+      ])
+    );
+    if (error) feedback.appendChild(msg(error));
+  }
+
+  function setupView() {
+    show(
+      el("section", { class: "auth-shell" }, [
+        el("div", { class: "eyebrow", text: "ACCOUNT CONNECTED" }),
+        el("h1", { text: "Connect publisher data" }),
+        el("p", { class: "lead", text: "Firebase sign-in is ready for this account. The website list and publisher settings are stored through Google Apps Script, not a Cloudflare server." }),
+        el("div", { class: "panel" }, [
+          msg("The Apps Script web app has not been connected yet. Deploy the files in apps-script/ as a Google Apps Script Web App, then paste its /exec URL into public/firebase-config.js and refresh this page."),
+          el("p", { class: "hint", text: "Your password remains with Firebase. The Apps Script spreadsheet stores website settings only. Stripe handles checkout and bank details separately." })
+        ])
       ])
     );
   }
@@ -147,7 +228,7 @@
       var site = data.site;
       var feedback = el("div");
       var verification = site.verification || {};
-      var integrationCode = '<script async src="' + widgetUrl + '" data-envizion-host="' + site.hostname + '"></scr' + 'ipt>';
+      var integrationCode = '<script async src="' + widgetUrl + '" data-envizion-host="' + site.hostname + '" data-envizion-apps-script="' + (window.ENVIZION_APPS_SCRIPT_URL || "") + '"></scr' + 'ipt>';
       var verified = site.status === "verified";
 
       var verificationPanel;
@@ -318,29 +399,32 @@
   }
 
   function handleAuthError(error) {
-    if (error.status === 401) authView("login");
-    else show(msg(error.message));
+    if (error && error.code && error.code.indexOf("auth/") === 0) authView("login", authErrorText(error));
+    else show(msg(error.message || "The publisher data service could not be reached."));
   }
 
   function boot() {
-    api("GET", "/api/me").then(function (data) {
-      state.csrf = data.csrfToken;
-      state.publisher = data.publisher;
+    if (!firebaseAuth) {
+      show(msg("Firebase could not be loaded. Check that the Firebase scripts and configuration are present."));
+      return;
+    }
+    firebaseAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(function () {});
+    firebaseAuth.onAuthStateChanged(function (user) {
+      state.publisher = user || null;
+      if (!user) {
+        state.bridge = null;
+        who.replaceChildren();
+        authView("login");
+        return;
+      }
       who.replaceChildren(
-        el("span", { class: "account-email", text: data.publisher.email }),
+        el("span", { class: "account-email", text: user.email || "" }),
         button("Sign out", function () {
-          api("POST", "/api/auth/logout", {}).then(function () {
-            state.csrf = "";
-            state.publisher = null;
-            who.replaceChildren();
-            authView("login");
-          }).catch(function (error) { alert(error.message); });
+          firebaseAuth.signOut().catch(function (error) { alert(authErrorText(error)); });
         }, "button small")
       );
-      listView();
-    }).catch(function () {
-      who.replaceChildren();
-      authView("login");
+      if (!window.ENVIZION_APPS_SCRIPT_URL) setupView();
+      else listView();
     });
   }
 
