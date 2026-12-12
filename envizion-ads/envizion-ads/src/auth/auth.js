@@ -60,13 +60,16 @@ export async function login(request, env, url) {
   const body = await readJson(request);
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body.password === "string" ? body.password : "";
+  if (email.length > 254 || password.length > 128) {
+    throw new HttpError(400, "invalid_credentials", "Incorrect email or password.");
+  }
   await rateLimit(env, `login-ip:${clientIp(request)}`, 20, 600);
   await rateLimit(env, `login-email:${email}`, 8, 600);
 
   const row = await env.DB.prepare("SELECT id, email, password_hash FROM publishers WHERE email = ?1").bind(email).first();
   const ok = await verifyPassword(password, row ? row.password_hash : DUMMY_HASH);
   if (!row || !ok) {
-    await audit(env, { actorType: "system", action: "account.login_failed", detail: { ip: clientIp(request) } });
+    await audit(env, { actorType: "system", action: "account.login_failed" });
     throw new HttpError(401, "invalid_credentials", "Incorrect email or password.");
   }
   await env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?1").bind(Math.floor(Date.now() / 1000)).run();
