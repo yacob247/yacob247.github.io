@@ -152,21 +152,21 @@ function auditSheet_() {
 function normaliseHostname_(input) {
   var value = String(input || "").trim();
   if (!value) throw new Error("Enter your website address.");
-  if (!/^https?:\/\//i.test(value)) value = "https://" + value;
-  var url;
-  try { url = new URL(value); } catch (e) { throw new Error("Enter a valid website address."); }
-  if (url.protocol !== "https:" || url.username || url.password || url.port ||
-      !url.hostname || url.hostname.indexOf(".") < 0) {
+  if (!/^https:\/\//i.test(value)) value = "https://" + value;
+  var match = value.match(/^https:\/\/([^/?#]+)(?:[/?#][\s\S]*)?$/i);
+  if (!match || match[1].indexOf("@") >= 0 || match[1].indexOf(":") >= 0) {
     throw new Error("Use a public HTTPS website address without a port or login details.");
   }
-  var host = url.hostname.toLowerCase().replace(/^www\./, "www.");
+  var host = match[1].toLowerCase();
+  if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(host)) {
+    throw new Error("Enter a valid public website hostname.");
+  }
   if (host === "envizion.work" || host.endsWith(".envizion.work") ||
       host === "envizionwork.firebaseapp.com") {
     throw new Error("That hostname is reserved.");
   }
   return host;
 }
-
 function token_() {
   return Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
 }
@@ -308,14 +308,14 @@ function createSite_(user, body) {
 function httpsUrl_(value, field) {
   value = String(value || "").trim();
   if (!value) return "";
-  var url;
-  try { url = new URL(value); } catch (e) { throw new Error(field + " must be a valid HTTPS URL."); }
-  if (url.protocol !== "https:" || url.username || url.password) {
+  var match = value.match(/^https:\/\/([^/?#]+)(?:[/?#][\s\S]*)?$/i);
+  if (!match || match[1].indexOf("@") >= 0) throw new Error(field + " must be a valid HTTPS URL.");
+  var host = match[1].replace(/:443$/, "");
+  if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(host)) {
     throw new Error(field + " must be a valid HTTPS URL.");
   }
-  return url.href;
+  return value;
 }
-
 function updateSite_(user, id, body) {
   var found = findSite_(user.uid, id);
   var s = found.site;
