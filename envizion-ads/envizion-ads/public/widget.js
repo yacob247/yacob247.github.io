@@ -7,6 +7,7 @@
   var workerBase = new URL(script.src).origin;
   var host = (script.dataset.envizionHost || window.location.hostname).trim().toLowerCase();
   var visitKey = "envizion:visits:" + host;
+  var visitTimeKey = "envizion:last-visit:" + host;
   var consentKey = "envizion:ad-consent:" + host;
 
   function hasPrivacyOptOut() {
@@ -124,6 +125,7 @@
       detectAdBlocking().then(function (stillBlocked) {
         if (!stillBlocked) {
           remove(visitKey);
+          remove(visitTimeKey);
           close(shade);
           window.location.reload();
         } else {
@@ -197,13 +199,21 @@
     detectAdBlocking().then(function (blocked) {
       if (!blocked) {
         remove(visitKey);
+        remove(visitTimeKey);
         loadAds(config);
         showAdChoice(config);
         return;
       }
       var visits = Number(get(visitKey) || "0");
-      visits = Number.isSafeInteger(visits) && visits >= 0 ? visits + 1 : 1;
-      set(visitKey, String(visits));
+      var lastVisitAt = Number(get(visitTimeKey) || "0");
+      var now = Date.now();
+      visits = Number.isSafeInteger(visits) && visits >= 0 ? visits : 0;
+      // Count a new use after 30 minutes away, not every page view or refresh.
+      if (!lastVisitAt || now - lastVisitAt >= 30 * 60 * 1000) {
+        visits += 1;
+        set(visitKey, String(visits));
+        set(visitTimeKey, String(now));
+      }
       var grace = Number.isInteger(config.graceVisits) ? config.graceVisits : 3;
       var delay = Number.isInteger(config.overlayDelaySeconds) ? config.overlayDelaySeconds : 60;
       if (visits <= grace || config.accessPolicy === "open") {
