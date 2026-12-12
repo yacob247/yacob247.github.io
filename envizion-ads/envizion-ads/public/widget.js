@@ -1,35 +1,43 @@
 (function () {
   "use strict";
-
   var script = document.currentScript;
   if (!script || script.dataset.envizionLoaded === "true") return;
   script.dataset.envizionLoaded = "true";
 
   var workerBase = new URL(script.src).origin;
-  var explicitHost = (script.dataset.envizionHost || "").trim().toLowerCase();
-  var host = explicitHost || window.location.hostname.toLowerCase();
-  var localKey = "envizion:visits:" + host;
-  var privacyOptOut = false;
+  var host = (script.dataset.envizionHost || window.location.hostname).trim().toLowerCase();
+  var visitKey = "envizion:visits:" + host;
+  var consentKey = "envizion:ad-consent:" + host;
 
   function hasPrivacyOptOut() {
     try {
-      return navigator.globalPrivacyControl === true ||
-        window.doNotTrack === "1" ||
-        navigator.doNotTrack === "1" ||
-        navigator.msDoNotTrack === "1";
+      return navigator.globalPrivacyControl === true || window.doNotTrack === "1" ||
+        navigator.doNotTrack === "1" || navigator.msDoNotTrack === "1";
     } catch (_) { return false; }
   }
+  function get(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+  function set(key, value) { try { localStorage.setItem(key, value); } catch (_) {} }
+  function remove(key) { try { localStorage.removeItem(key); } catch (_) {} }
 
   function inScope(config) {
-    var path = window.location.pathname.replace(/\/+$/, "") || "/";
+    var current = new URL(window.location.href);
+    var path = current.pathname.replace(/\/+$/, "") || "/";
     var scope = config.scope || { type: "hostname" };
     if (scope.type === "hostname") return true;
-    var wanted = String(scope.value || "/").replace(/\/+$/, "") || "/";
+    var target = new URL(String(scope.value || "/"), current.origin);
+    var wanted = target.pathname.replace(/\/+$/, "") || "/";
     if (scope.type === "path_prefix") return path === wanted || path.indexOf(wanted + "/") === 0;
-    if (scope.type === "exact_url") return path === wanted.split("?")[0];
+    if (scope.type === "exact_url") {
+      if (path !== wanted) return false;
+      for (var pair of target.searchParams.entries()) {
+        if (!current.searchParams.getAll(pair[0]).includes(pair[1])) return false;
+      }
+      return true;
+    }
     return false;
   }
 
+  // A cosmetic-filter test only; this is heuristic and can produce false positives.
   function detectAdBlocking() {
     return new Promise(function (resolve) {
       var bait = document.createElement("div");
@@ -38,152 +46,151 @@
       bait.style.cssText = "position:absolute!important;left:-10000px!important;top:-10000px!important;width:10px!important;height:10px!important;overflow:hidden!important;";
       (document.body || document.documentElement).appendChild(bait);
       requestAnimationFrame(function () {
+        var style = getComputedStyle(bait);
         var blocked = !bait.isConnected || bait.offsetHeight === 0 || bait.offsetWidth === 0 ||
-          getComputedStyle(bait).display === "none" || getComputedStyle(bait).visibility === "hidden";
+          style.display === "none" || style.visibility === "hidden";
         bait.remove();
         resolve(blocked);
       });
     });
   }
 
-  function visitsRead() {
-    try {
-      var n = Number(localStorage.getItem(localKey) || "0");
-      return Number.isSafeInteger(n) && n >= 0 ? n : 0;
-    } catch (_) { return 0; }
+  function node(tag, text, className) {
+    var el = document.createElement(tag);
+    if (text) el.textContent = text;
+    if (className) el.className = className;
+    return el;
+  }
+  function close(element) {
+    if (element && element.parentNode) element.parentNode.removeChild(element);
+    document.documentElement.classList.remove("envizion-lock-scroll");
+    document.body.classList.remove("envizion-lock-scroll");
+  }
+  function action(label, callback, secondary) {
+    var button = node("button", label, secondary ? "envizion-secondary" : "envizion-primary");
+    button.type = "button";
+    button.addEventListener("click", callback);
+    return button;
   }
 
-  function visitsWrite(n) {
-    try { localStorage.setItem(localKey, String(n)); } catch (_) {}
-  }
-
-  function make(tag, text, className) {
-    var node = document.createElement(tag);
-    if (text) node.textContent = text;
-    if (className) node.className = className;
-    return node;
-  }
-
-  function actionButton(label, handler, secondary) {
-    var b = make("button", label, secondary ? "envizion-secondary" : "envizion-primary");
-    b.type = "button";
-    b.addEventListener("click", handler);
-    return b;
-  }
-
-  function showPanel(config, mode, blocked) {
+  function showPanel(config, mode) {
     var old = document.getElementById("envizion-ads-panel");
     if (old) old.remove();
-
-    var shade = make("div", "", "envizion-backdrop");
+    var shade = node("div", "", "envizion-backdrop");
     shade.id = "envizion-ads-panel";
-    var panel = make("section", "", "envizion-panel");
+    var panel = node("section", "", "envizion-panel");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-labelledby", "envizion-title");
-
-    var title = make("h2", config.publisherName || host);
+    var title = node("h2", config.publisherName || host);
     title.id = "envizion-title";
     panel.appendChild(title);
+    panel.appendChild(node("p", mode === "warning"
+      ? "It looks like an ad blocker may be preventing this website's advertising from loading. Ads help support the people who maintain this site. You can continue browsing for now."
+      : "Please forgive the interruption. This website relies on advertising to help cover the cost of staying online. Please allow advertising on this website, then select Check again."));
 
-    var p = make("p", "", "");
-    if (mode === "warning") {
-      p.textContent = "It looks like an ad blocker may be preventing this website's advertising from loading. Ads help support the people who maintain this site. You can continue browsing for now.";
-    } else if (mode === "grace-ended") {
-      p.textContent = "It looks like an ad blocker may still be active. Please consider allowing this site's advertising, or use the publisher's alternative access option below.";
-    } else {
-      p.textContent = "We are sorry for interrupting your visit. Advertising helps support this website. Please allow ads to continue, or choose the publisher's alternative access option.";
-    }
-    panel.appendChild(p);
-
-    var row = make("div", "", "envizion-actions");
-    row.appendChild(actionButton("Check again", function () {
-      shade.remove();
+    var row = node("div", "", "envizion-actions");
+    row.appendChild(action("Check again", function (event) {
+      event.currentTarget.disabled = true;
       detectAdBlocking().then(function (stillBlocked) {
         if (!stillBlocked) {
-          try { localStorage.removeItem(localKey); } catch (_) {}
+          remove(visitKey);
+          close(shade);
           window.location.reload();
         } else {
-          showPanel(config, "blocked", true);
+          event.currentTarget.disabled = false;
+          if (mode !== "warning") showPanel(config, "blocked");
         }
       });
     }));
 
-    if (config.paymentUrl) {
-      var pay = make("a", "Ad-free access / subscription", "envizion-secondary");
-      pay.href = config.paymentUrl;
-      pay.target = "_blank";
-      pay.rel = "noopener noreferrer";
-      row.appendChild(pay);
+    if (mode === "warning") {
+      row.appendChild(action("Continue to website", function () { close(shade); }, true));
+    } else if (config.paymentUrl) {
+      var payment = node("a", "Ad-free access / subscription", "envizion-secondary");
+      payment.href = config.paymentUrl;
+      payment.target = "_blank";
+      payment.rel = "noopener noreferrer";
+      row.appendChild(payment);
     }
-
-    var dismiss = actionButton(mode === "warning" ? "Continue to website" : "Close notice", function () {
-      shade.remove();
-    }, true);
-    if (mode === "blocked") {
-      dismiss.textContent = "Continue with limited access";
-      dismiss.addEventListener("click", function () {
-        var n = visitsRead();
-        if (n <= Number(config.graceVisits || 3)) shade.remove();
-      }, { once: true });
-    }
-    row.appendChild(dismiss);
     panel.appendChild(row);
-
-    var note = make("small", "Envizion Ads does not disable or bypass your browser's privacy tools. Detection can be mistaken; you can always recheck.");
-    panel.appendChild(note);
+    if (mode === "blocked" && config.paymentUrl) {
+      panel.appendChild(node("small", "Checkout opens separately. A payment is not treated as confirmed unless the publisher has connected a payment verification service."));
+    }
+    panel.appendChild(node("small", "Detection is a best-effort estimate and can be mistaken. Envizion does not disable, evade or alter your browser's privacy tools."));
     shade.appendChild(panel);
     document.body.appendChild(shade);
-    if (panel.querySelector("button")) panel.querySelector("button").focus();
+    if (mode === "blocked") {
+      document.documentElement.classList.add("envizion-lock-scroll");
+      document.body.classList.add("envizion-lock-scroll");
+    }
+    var first = panel.querySelector("button");
+    if (first) first.focus();
+  }
+
+  function loadAds(config) {
+    if (hasPrivacyOptOut() || get(consentKey) !== "granted") return;
+    if (!config.ads || config.ads.provider !== "script" || !config.ads.scriptUrl) return;
+    if (document.querySelector("script[data-envizion-provider]")) return;
+    var provider = document.createElement("script");
+    provider.src = config.ads.scriptUrl;
+    provider.async = true;
+    provider.dataset.envizionProvider = "true";
+    provider.referrerPolicy = "strict-origin-when-cross-origin";
+    document.head.appendChild(provider);
+  }
+
+  function showAdChoice(config) {
+    if (!config.ads || config.ads.provider !== "script" || !config.ads.scriptUrl) return;
+    var saved = get(consentKey);
+    if (saved === "granted") { loadAds(config); return; }
+    if (saved === "denied" || document.getElementById("envizion-ad-choice")) return;
+    var banner = node("div", "", "envizion-choice");
+    banner.id = "envizion-ad-choice";
+    banner.appendChild(node("p", "Advertising helps support " + (config.publisherName || host) + ". Allow the site's approved advertising provider to load?"));
+    var row = node("div", "", "envizion-actions");
+    row.appendChild(action("Allow advertising", function () {
+      set(consentKey, "granted"); close(banner); loadAds(config);
+    }));
+    row.appendChild(action("Not now", function () {
+      set(consentKey, "denied"); close(banner);
+    }, true));
+    banner.appendChild(row);
+    document.body.appendChild(banner);
   }
 
   function apply(config) {
-    if (!config || !config.enabled || !inScope(config)) return;
-    if (privacyOptOut || hasPrivacyOptOut()) return;
-
+    if (!config || !config.enabled || !inScope(config) || hasPrivacyOptOut()) return;
     detectAdBlocking().then(function (blocked) {
       if (!blocked) {
-        try { localStorage.removeItem(localKey); } catch (_) {}
+        remove(visitKey);
+        loadAds(config);
+        showAdChoice(config);
         return;
       }
-
-      var visits = visitsRead() + 1;
-      visitsWrite(visits);
+      var visits = Number(get(visitKey) || "0");
+      visits = Number.isSafeInteger(visits) && visits >= 0 ? visits + 1 : 1;
+      set(visitKey, String(visits));
       var grace = Number.isInteger(config.graceVisits) ? config.graceVisits : 3;
       var delay = Number.isInteger(config.overlayDelaySeconds) ? config.overlayDelaySeconds : 60;
-
-      if (visits <= grace) {
-        if (delay > 0) {
-          window.setTimeout(function () {
-            if (!document.hidden && !hasPrivacyOptOut()) showPanel(config, "warning", true);
-          }, delay * 1000);
-        } else {
-          showPanel(config, "warning", true);
-        }
-        return;
+      if (visits <= grace || config.accessPolicy === "open") {
+        window.setTimeout(function () {
+          if (!document.hidden && !hasPrivacyOptOut()) showPanel(config, "warning");
+        }, delay * 1000);
+      } else {
+        showPanel(config, "blocked");
       }
-
-      // Restricting content is a publisher decision. Envizion never rewrites the page
-      // or circumvents browser settings; it presents a transparent publisher notice.
-      showPanel(config, "blocked", true);
-    });
+    }).catch(function () {});
   }
 
   function boot() {
     if (!host || hasPrivacyOptOut()) return;
-    privacyOptOut = false;
-
     var url = new URL(workerBase + "/api/embed/config");
     url.searchParams.set("host", host);
     fetch(url.toString(), { method: "GET", mode: "cors", credentials: "omit", cache: "no-store" })
       .then(function (response) { return response.ok ? response.json() : null; })
-      .then(apply)
-      .catch(function () {});
+      .then(apply).catch(function () {});
   }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot, { once: true });
-  } else {
-    boot();
-  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
+  else boot();
 })();
