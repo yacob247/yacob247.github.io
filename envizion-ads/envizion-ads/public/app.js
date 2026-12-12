@@ -418,24 +418,28 @@
       show(msg("Firebase could not be loaded. Check that the Firebase scripts and configuration are present."));
       return;
     }
-    firebaseAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(function () {});
-    firebaseAuth.onAuthStateChanged(function (user) {
-      state.publisher = user || null;
-      if (!user) {
-        state.bridge = null;
-        who.replaceChildren();
-        authView("login");
-        return;
-      }
-      who.replaceChildren(
-        el("span", { class: "account-email", text: user.email || "" }),
-        button("Sign out", function () {
-          firebaseAuth.signOut().catch(function (error) { alert(authErrorText(error)); });
-        }, "button small")
-      );
-      if (!window.ENVIZION_APPS_SCRIPT_URL) setupView();
-      else listView();
-    });
+    function observeAuthState() {
+      firebaseAuth.onAuthStateChanged(function (user) {
+        state.publisher = user || null;
+        if (!user) {
+          state.bridge = null;
+          who.replaceChildren();
+          authView("login");
+          return;
+        }
+        who.replaceChildren(
+          el("span", { class: "account-email", text: user.email || "" }),
+          button("Sign out", function () {
+            firebaseAuth.signOut().catch(function (error) { alert(authErrorText(error)); });
+          }, "button small")
+        );
+        if (!window.ENVIZION_APPS_SCRIPT_URL) setupView();
+        else listView();
+      });
+    }
+    firebaseAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL)
+      .then(observeAuthState)
+      .catch(observeAuthState);
   }
 
   boot();
