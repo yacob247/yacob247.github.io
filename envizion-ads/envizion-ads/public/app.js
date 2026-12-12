@@ -41,7 +41,9 @@
       request.action = "createSite";
       request.payload = body || {};
     } else {
-      var match = pathname.match(/^\\/api\\/sites\\/(site_[a-zA-Z0-9_-]+)(?:\\/(verify|analytics|audit))?$/);
+      var routeParts = pathname.split("/");
+      var match = routeParts.length >= 4 && routeParts[1] === "api" && routeParts[2] === "sites" && /^site_[a-zA-Z0-9_-]+$/.test(routeParts[3]) && routeParts.length <= 5
+        ? [null, routeParts[3], routeParts[4] || ""] : null;
       if (!match) return Promise.reject(new Error("Unknown dashboard operation."));
       request.siteId = match[1];
       if (match[2] === "verify" && method === "POST") request.action = "verifySite";
