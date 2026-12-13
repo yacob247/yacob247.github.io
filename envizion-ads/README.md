@@ -18,7 +18,7 @@ In Firebase Console for project `envizionwork`:
 
 1. Open **Authentication → Sign-in method**.
 2. Enable **Email/Password**.
-3. Under **Authentication → Settings → Authorized domains**, add `yacob247.github.io`.
+3. Under **Authentication → Settings → Authorized domains**, add both `yacob247.github.io` and `envizion.work`.
 4. Save the changes.
 
 The Firebase web configuration is in `index.html`. Its API key and app identifiers are public client configuration, not passwords or service-account credentials. Never add a service-account JSON file, private key, or account password to this repository.
