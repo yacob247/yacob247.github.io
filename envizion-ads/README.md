@@ -79,7 +79,7 @@ The integration does not disable, evade, conceal itself from, or rewrite browser
 ## Scope and current limitations
 
 - Firebase owns authentication and password-reset emails; Apps Script owns the publisher site list and configuration.
-- Stripe is only linked through the publisher's external payment URL. Automatic payment verification and paid-access entitlements are not implemented.
+- Stripe is only linked through the publisher's external payment URL. Payments are confirmed on the success page and re-checked hourly (see Billing setup).
 - Central visitor analytics are not yet collected; the dashboard currently reports zero totals and clearly labels analytics as unavailable.
 - Automatic GitHub installation is not enabled. The available publisher setup is manual copy/paste of the single script tag.
 - No Cloudflare Worker, D1 database, proxy, DNS change, or origin change is required for this Firebase + Apps Script architecture.
@@ -90,3 +90,11 @@ The integration does not disable, evade, conceal itself from, or rewrite browser
 - Do not ask publishers for their Stripe login, bank details, card data, or secret API keys. Keep checkout on Stripe-hosted pages.
 - The Google Sheet is owned by the account that deploys the Apps Script. Restrict access to that spreadsheet in Google Drive.
 - The Apps Script URL is public by design; requests that modify publisher data must include a valid Firebase ID token. Public reads are limited to the enabled widget configuration for a hostname.
+
+## Billing and admin setup
+
+1. **Stripe keys:** in Stripe create a *restricted* key (Checkout Sessions: read, Subscriptions: write). In Apps Script open **Project Settings → Script properties** and add `STRIPE_SECRET_KEY` (the key). Optional: `PRICE_MAP` (JSON such as `{"price_123":"pro"}`) and `REQUIRE_PAYMENT` (`false` lets unpaid publishers use the widget).
+2. **Payment Links:** in `index.html` put one Stripe Payment Link per plan in `ENVIZION_PAYMENT_LINKS`. In each link choose **After payment → Don't show confirmation page → Redirect** to `https://YOUR-SITE/?session_id={CHECKOUT_SESSION_ID}#/payment-success`.
+3. **Background sync:** in the Apps Script editor run `installTriggers` once. It checks every Stripe subscription hourly (cancellations, failed renewals, renewals).
+4. **Redeploy** the Apps Script web app (**Deploy → Manage deployments → Edit → New version**) after pasting the new `Code.gs`.
+5. **Admin:** open `admin.html` and sign in with Google using `yacob13579@gmail.com` (the only admin, set as `ADMIN_EMAIL` at the top of `Code.gs`; password sign-in is not accepted).

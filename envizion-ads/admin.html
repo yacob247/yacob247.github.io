@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>Envizion Ads · Admin</title><style>[hidden]{display:none!important}*{box-sizing:border-box}body{margin:0;font:14px/1.5 Inter,system-ui,sans-serif;background:#f4f6f8;color:#122033}
+.top{display:flex;justify-content:space-between;align-items:center;padding:12px 24px;background:#0a1736;color:#fff}.top b{font-size:16px}.top a{color:#9fc0ff;margin-right:14px}
+nav.tabs{display:flex;gap:6px;padding:12px 24px;background:#fff;border-bottom:1px solid #dbe2ea;flex-wrap:wrap}
+button{font:inherit;cursor:pointer;border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:7px 12px;font-weight:600;color:#122033}button:hover{border-color:#165dca}button.on{background:#165dca;color:#fff;border-color:#165dca}button.bad{color:#a52a37;border-color:#efc3c8}
+main{padding:24px;max-width:1200px;margin:auto}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px}.stat{background:#fff;border:1px solid #dbe2ea;border-radius:12px;padding:16px}.stat b{display:block;font-size:26px}.stat span,.m{color:#64748b;font-size:12px}
+.card,.scroll{background:#fff;border:1px solid #dbe2ea;border-radius:12px;padding:18px}.scroll{padding:0;overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 14px;border-bottom:1px solid #eef2f6;vertical-align:top}th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#64748b}.act{white-space:nowrap}.act button{margin:0 4px 4px 0;font-size:12px;padding:5px 9px}
+.tag{padding:2px 9px;border-radius:99px;background:#eef2f6;font-size:11px;font-weight:700}.tag.active,.tag.verified,.tag.trialing{background:#eaf7f0;color:#16734c}.tag.canceled,.tag.suspended,.tag.past_due{background:#fff0f1;color:#a52a37}.tag.pending{background:#fff7e9;color:#a65a08}
+.note{padding:10px 14px;border-radius:8px;background:#eaf7f0;color:#16734c;margin-bottom:14px}.note.bad{background:#fff0f1;color:#a52a37}
+#login{max-width:380px;margin:80px auto;background:#fff;border:1px solid #dbe2ea;border-radius:14px;padding:28px}#login input{width:100%;padding:10px;margin:0 0 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit}#login button{width:100%;margin-top:6px}</style></head><body>
+<div id="login" hidden><h2 style="margin-top:0">Admin sign in</h2><p class="m">Admin access is by Google sign-in only.</p><button id="lgoogle" class="on" type="button">Sign in with Google</button><p id="lmsg" class="note bad" style="margin-top:12px;background:none;padding:0"></p></div>
+<div id="app" hidden><header class="top"><b>Envizion Ads · Admin</b><span><a href="./">Back to site</a><span id="who"></span> <button data-logout style="margin-left:10px">Log out</button></span></header>
+<nav class="tabs"><button data-tab="overview" class="on">Overview</button><button data-tab="users">Users &amp; subscriptions</button><button data-tab="sites">Websites</button><button data-tab="audit">Audit log</button></nav>
+<main><div id="note" class="note" hidden></div><div id="view"></div></main></div>
+<script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
+<script>
+/* Public Firebase web-app configuration. Firebase API keys identify the project;
+   they are not passwords or service-account secrets. */
+window.ENVIZION_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDLeM4MrsA1Q8zq7_QcQfTJKk049vOVOO4",
+  authDomain: "envizionwork.firebaseapp.com",
+  databaseURL: "https://envizionwork-default-rtdb.firebaseio.com",
+  projectId: "envizionwork",
+  storageBucket: "envizionwork.firebasestorage.app",
+  messagingSenderId: "706251024837",
+  appId: "1:706251024837:web:4c931733d3a9f430a703ac",
+  measurementId: "G-9CL929H67Z"
+};
+
+/* Correct deployed Google Apps Script Web App endpoint. */
+window.ENVIZION_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzd2BV2n8VAwkE43oHE0nqor-_HA0OZAt6zvjPEO9jzPkmjQfPrDhsP5yR8dzfMzndDkQ/exec";
+
+/* Public Stripe Payment Link. Do not put secret keys in this file. */
+window.ENVIZION_PAYMENT_LINK = "https://buy.stripe.com/fZu3cnfCY6hBbDBfwugUM06";
+/* One Stripe Payment Link per plan. Replace starter/pro/enterprise with your own links (currently all use the link above). */
+window.ENVIZION_PAYMENT_LINKS = { starter: window.ENVIZION_PAYMENT_LINK, pro: window.ENVIZION_PAYMENT_LINK, enterprise: window.ENVIZION_PAYMENT_LINK };
+  </script>
+<script>
+(function () {
+  "use strict";
+
+  var connections = Object.create(null);
+  var sequence = 0;
+
+  function connect(webAppUrl) {
+    var url = String(webAppUrl || "").trim();
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec(?:\?.*)?$/.test(url)) {
+      return Promise.reject(new Error("Add the deployed Google Apps Script /exec URL in index.html."));
+    }
+    if (connections[url]) return Promise.resolve(connections[url]);
+
+    var frame = document.createElement("iframe");
+    frame.title = "Envizion data connection";
+    frame.setAttribute("aria-hidden", "true");
+    frame.tabIndex = -1;
+    frame.style.cssText = "position:absolute;width:1px;height:1px;left:-10000px;top:-10000px;border:0;opacity:0";
+    var pending = Object.create(null);
+    var readyResolve;
+    var readyReject;
+    var ready = new Promise(function (resolve, reject) {
+      readyResolve = resolve;
+      readyReject = reject;
+    });
+
+    function onMessage(event) {
+      if (event.source !== frame.contentWindow || !event.data) return;
+      var message = event.data;
+      if (message.type === "envizion:bridge-ready") {
+        readyResolve();
+        return;
+      }
+      if (message.type !== "envizion:bridge-response" || !pending[message.id]) return;
+      var item = pending[message.id];
+      delete pending[message.id];
+      window.clearTimeout(item.timer);
+      if (message.ok) item.resolve(message.result);
+      else item.reject(new Error(message.error || "The Google Apps Script request failed."));
+    }
+
+    window.addEventListener("message", onMessage);
+    frame.onerror = function () {
+      readyReject(new Error("The Google Apps Script bridge could not be loaded."));
+    };
+    frame.src = url;
+    document.body.appendChild(frame);
+
+    var connection = {
+      call: function (request) {
+        return ready.then(function () {
+          return new Promise(function (resolve, reject) {
+            var id = "envizion-" + Date.now() + "-" + (++sequence);
+            var timer = window.setTimeout(function () {
+              delete pending[id];
+              reject(new Error("The Google Apps Script request timed out. Check that the web app is deployed for access by anyone."));
+            }, 30000);
+            pending[id] = { resolve: resolve, reject: reject, timer: timer };
+            frame.contentWindow.postMessage({
+              type: "envizion:bridge-request",
+              id: id,
+              request: request
+            }, "*");
+          });
+        });
+      },
+      destroy: function () {
+        window.removeEventListener("message", onMessage);
+        Object.keys(pending).forEach(function (id) {
+          window.clearTimeout(pending[id].timer);
+          pending[id].reject(new Error("The connection was closed."));
+          delete pending[id];
+        });
+        frame.remove();
+        delete connections[url];
+      }
+    };
+    connections[url] = connection;
+    return ready.then(function () { return connection; });
+  }
+
+  window.EnvizionAppsBridge = { connect: connect };
+})();
+  </script>
+<script>
+(function () {
+  firebase.initializeApp(window.ENVIZION_FIREBASE_CONFIG);
+  var auth = firebase.auth(), $ = function (q) { return document.querySelector(q); }, view = $("#view"), tab = "overview";
+  var esc = function (v) { return String(v == null ? "" : v).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+  function call(op, extra) {
+    return auth.currentUser.getIdToken().then(function (t) {
+      return window.EnvizionAppsBridge.connect(window.ENVIZION_APPS_SCRIPT_URL).then(function (b) {
+        return b.call({ action: "admin", op: op, idToken: t, ...(extra || {}) });
+      });
+    });
+  }
+  function note(t, bad) { var n = $("#note"); n.textContent = t; n.className = "note" + (bad ? " bad" : ""); n.hidden = !t; }
+  function table(head, rows) { return '<div class="scroll"><table><tr>' + head.map(function (h) { return "<th>" + h + "</th>"; }).join("") + "</tr>" + (rows.join("") || '<tr><td colspan="' + head.length + '" class="m">Nothing here yet.</td></tr>') + "</table></div>"; }
+  function tag(t) { return '<span class="tag ' + esc(t) + '">' + esc(t || "—") + "</span>"; }
+  var V = {
+    overview: function () {
+      return call("overview").then(function (o) {
+        view.innerHTML = '<div class="stats">' + [["Users", o.users], ["Websites", o.sites], ["Verified", o.verified], ["Live (enabled)", o.enabled], ["Suspended", o.suspended], ["Active subscriptions", o.activeSubs]].map(function (x) { return "<div class=stat><b>" + x[1] + "</b><span>" + x[0] + "</span></div>"; }).join("") + "</div>" +
+          '<div class="card"><h3>System</h3><p>Stripe key: ' + (o.stripeConnected ? "✅ connected" : "❌ missing (add STRIPE_SECRET_KEY in Script properties)") + '</p><p>Payment required for widget: <b>' + (o.requirePayment ? "yes" : "no") + '</b></p><p><button data-sync>Sync Stripe subscriptions now</button> <span class="m">Also runs hourly after you run installTriggers() once.</span></p></div>';
+      });
+    },
+    users: function () {
+      return call("users").then(function (r) {
+        view.innerHTML = table(["Email", "Sites", "Plan", "Status", "Source", "Ends", "Actions"], r.users.map(function (u) {
+          var s = u.sub || {};
+          return "<tr><td>" + esc(u.email) + '<div class="m">' + esc(u.uid) + "</div></td><td>" + u.sites + "</td><td>" + esc(s.plan || "—") + "</td><td>" + tag(s.status) + "</td><td>" + esc(s.source || "") + "</td><td>" + (s.currentPeriodEnd ? new Date(s.currentPeriodEnd).toLocaleDateString() : "") + '</td><td class="act"><button data-grant="' + esc(u.uid) + '" data-email="' + esc(u.email) + '">Grant plan</button>' + (s.status ? '<button data-cancel="' + esc(u.uid) + '" data-stripe="' + (s.stripeSubscriptionId ? 1 : 0) + '" class="bad">Cancel</button>' : "") + "</td></tr>";
+        }));
+      });
+    },
+    sites: function () {
+      return call("sites").then(function (r) {
+        view.innerHTML = table(["Website", "Owner", "Status", "Live", "Policy", "Actions"], r.sites.map(function (s) {
+          var id = esc(s.id);
+          return "<tr><td>" + esc(s.hostname) + "</td><td>" + esc(s.ownerEmail) + "</td><td>" + tag(s.status) + "</td><td>" + (s.enabled ? "✅" : "—") + "</td><td>" + esc(s.accessPolicy) + '</td><td class="act">' +
+            (s.status === "suspended" ? '<button data-site="' + id + '" data-op="unsuspend">Unsuspend</button>' : '<button data-site="' + id + '" data-op="suspend" class="bad">Suspend</button>') +
+            (s.status === "verified" ? '<button data-site="' + id + '" data-op="' + (s.enabled ? "disable" : "enable") + '">' + (s.enabled ? "Disable" : "Enable") + "</button>" : "") +
+            '<button data-site="' + id + '" data-op="delete" class="bad">Delete</button></td></tr>';
+        }));
+      });
+    },
+    audit: function () {
+      return call("audit").then(function (r) {
+        view.innerHTML = table(["Time", "Action", "User", "Site", "Detail"], r.events.map(function (e) { return "<tr><td>" + esc(new Date(e.time).toLocaleString()) + "</td><td>" + esc(e.action) + '</td><td class="m">' + esc(e.uid) + '</td><td class="m">' + esc(e.siteId) + '</td><td class="m">' + esc(e.detail) + "</td></tr>"; }));
+      });
+    }
+  };
+  function load(t) {
+    tab = t || tab; note("");
+    document.querySelectorAll("[data-tab]").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === tab); });
+    view.innerHTML = '<p class="m">Loading…</p>';
+    V[tab]().catch(function (e) {
+      if (/Not authorised/.test(e.message)) { $("#app").hidden = true; $("#login").hidden = false; note("", 0); $("#lmsg").textContent = "This account is not authorised. Sign in with Google using the admin account."; auth.signOut(); }
+      else view.innerHTML = '<p class="note bad">' + esc(e.message) + "</p>";
+    });
+  }
+  function act(p, msg) { return p.then(function () { load(); note(msg || "Done."); }).catch(function (e) { note(e.message, 1); }); }
+  document.addEventListener("click", function (ev) {
+    var t = ev.target.closest("button,[data-google]"); if (!t) return; var d = t.dataset;
+    if (d.tab) load(d.tab);
+    else if (d.logout !== undefined) auth.signOut();
+    else if (d.sync !== undefined) act(call("sync").then(function (r) { note("Checked " + r.checked + ", changed " + r.changed + "."); }));
+    else if (d.grant) { var plan = prompt("Plan: starter, pro, enterprise (or none to revoke)", "pro"); if (!plan) return; var days = prompt("Days of access (0 = no end date)", "30"); act(call("setPlan", { uid: d.grant, email: d.email, plan: plan.trim(), days: Number(days || 0) }), "Plan updated."); }
+    else if (d.cancel) { if (confirm("Cancel this subscription?" + (d.stripe === "1" ? " This also cancels it in Stripe." : ""))) act(call("cancelSub", { uid: d.cancel, stripe: d.stripe === "1" }), "Subscription cancelled."); }
+    else if (d.site) { if (d.op === "delete" && !confirm("Permanently delete this website?")) return; act(call("siteOp", { siteId: d.site, siteOp: d.op }), "Website updated."); }
+  });
+  $("#lgoogle").addEventListener("click", function () { auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(function (e) { $("#lmsg").textContent = e.message; }); });
+  auth.onAuthStateChanged(function (u) {
+    if (u && (u.email || "").toLowerCase() !== "yacob13579@gmail.com") { $("#lmsg").textContent = "This account is not authorised."; auth.signOut(); return; }
+    $("#app").hidden = !u; $("#login").hidden = !!u;
+    if (u) { $("#who").textContent = u.email; load("overview"); }
+  });
+})();
+</script></body></html>

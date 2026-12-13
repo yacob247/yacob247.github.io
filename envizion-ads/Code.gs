@@ -13,6 +13,7 @@
 
 const FIREBASE_API_KEY = "AIzaSyDLeM4MrsA1Q8zq7_QcQfTJKk049vOVOO4";
 const DASHBOARD_ORIGIN = "https://yacob247.github.io";
+const ADMIN_EMAIL = "yacob13579@gmail.com"; // the only admin; must sign in with Google
 const DATA_PROPERTY = "ENVIZION_SPREADSHEET_ID";
 const SITE_HEADERS = [
   "id", "ownerUid", "email", "hostname", "status", "verificationToken",
@@ -21,6 +22,8 @@ const SITE_HEADERS = [
   "overlayDelaySeconds", "enabled", "createdAt", "updatedAt",
   "verifiedAt", "verificationMethod"
 ];
+const SUB_HEADERS = ["uid", "email", "plan", "status", "stripeCustomerId", "stripeSubscriptionId", "sessionId", "amount", "currency", "currentPeriodEnd", "source", "createdAt", "updatedAt"];
+const PLANS = { starter: { limit: 1, amount: 999 }, pro: { limit: 5, amount: 1999 }, enterprise: { limit: 1000, amount: 4999 } };
 const AUDIT_HEADERS = ["time", "ownerUid", "siteId", "action", "detail"];
 
 function doGet() {
@@ -48,7 +51,13 @@ function envizionApi(request) {
 
   switch (action) {
     case "me":
-      return { publisher: { id: user.uid, email: user.email } };
+      return { publisher: { id: user.uid, email: user.email, isAdmin: isAdmin_(user) } };
+    case "getBilling":
+      return getBilling_(user);
+    case "confirmPayment":
+      return confirmPayment_(user, String(request.sessionId || ""));
+    case "admin":
+      return admin_(user, request);
     case "listSites":
       return { sites: listSites_(user.uid) };
     case "createSite":
@@ -97,7 +106,11 @@ function verifyFirebaseToken_(idToken) {
     throw new Error("Your sign-in has expired. Please sign in again.");
   }
   var account = data.users[0];
-  return { uid: String(account.localId), email: String(account.email || "") };
+  return {
+    uid: String(account.localId), email: String(account.email || ""),
+    google: (account.providerUserInfo || []).some(function (p) { return p.providerId === "google.com"; }),
+    verified: account.emailVerified === true
+  };
 }
 
 function ensureDatabase_() {
@@ -131,6 +144,12 @@ function ensureDatabase_() {
     audit.setFrozenRows(1);
   } else {
     ensureHeaders_(audit, AUDIT_HEADERS);
+  }
+  var subs = book.getSheetByName("Subscriptions");
+  if (!subs) subs = book.insertSheet("Subscriptions");
+  if (subs.getLastRow() === 0) {
+    subs.getRange(1, 1, 1, SUB_HEADERS.length).setValues([SUB_HEADERS]);
+    subs.setFrozenRows(1);
   }
   return book;
 }
@@ -263,6 +282,7 @@ function createSite_(user, body) {
   if (rows.some(function (s) { return s.hostname === hostname; })) {
     throw new Error("That hostname is already registered.");
   }
+  assertSiteLimit_(user, rows.filter(function (s) { return s.ownerUid === user.uid; }).length);
   if (rows.filter(function (s) { return s.ownerUid === user.uid; }).length >= 50) {
     throw new Error("This account has reached its 50 website limit.");
   }
@@ -446,6 +466,7 @@ function publicConfig_(hostname) {
     return s.hostname === hostname && s.status === "verified" && s.enabled;
   })[0];
   if (!site) return null;
+  if (requirePayment_() && !isAdminEmail_(site.email) && !isActive_(getSub_(site.ownerUid))) return null;
   return {
     enabled: true,
     scope: { type: site.scopeType, value: site.scopeValue || null },
@@ -457,4 +478,200 @@ function publicConfig_(hostname) {
     graceVisits: site.graceVisits,
     overlayDelaySeconds: site.overlayDelaySeconds
   };
+}
+
+
+/* ================= Billing (Stripe) and admin =================
+ * Script Properties to set (Project Settings -> Script properties):
+ *   STRIPE_SECRET_KEY  restricted key (rk_...) with Checkout Sessions: read, Subscriptions: write
+ *   PRICE_MAP          optional JSON {"price_123":"starter","price_456":"pro"}
+ *   REQUIRE_PAYMENT    "false" to let unpaid publishers use the widget (default: payment required)
+ * Then run installTriggers() once to start the hourly background sync.
+ */
+function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k) || ""; }
+function isAdminEmail_(email) { return String(email || "").toLowerCase() === ADMIN_EMAIL; }
+function isAdmin_(user) { return String(user.email).toLowerCase() === ADMIN_EMAIL && user.google === true && user.verified === true; }
+function requireAdmin_(user) { if (!isAdmin_(user)) throw new Error("Not authorised."); }
+function requirePayment_() { return prop_("REQUIRE_PAYMENT") !== "false"; }
+function cell_(v) { return v instanceof Date ? v.toISOString() : String(v === undefined || v === null ? "" : v); }
+
+function stripe_(method, path) {
+  var key = prop_("STRIPE_SECRET_KEY");
+  if (!key) throw new Error("Stripe is not connected yet. Add STRIPE_SECRET_KEY in Script properties.");
+  var r = UrlFetchApp.fetch("https://api.stripe.com/v1" + path, { method: method, headers: { Authorization: "Bearer " + key }, muteHttpExceptions: true });
+  var d = {}; try { d = JSON.parse(r.getContentText()); } catch (e) {}
+  if (r.getResponseCode() >= 300) throw new Error((d.error && d.error.message) || "Stripe request failed.");
+  return d;
+}
+
+function allSubs_() {
+  var sh = ensureDatabase_().getSheetByName("Subscriptions");
+  if (sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, SUB_HEADERS.length).getValues().map(function (r, i) {
+    var o = { row: i + 2 };
+    SUB_HEADERS.forEach(function (h, n) { o[h] = cell_(r[n]); });
+    return o;
+  });
+}
+function getSub_(uid) { return allSubs_().filter(function (s) { return s.uid === uid; })[0] || null; }
+function saveSub_(s) {
+  s.updatedAt = new Date().toISOString();
+  var lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    var sh = ensureDatabase_().getSheetByName("Subscriptions");
+    var cur = getSub_(s.uid);
+    if (cur) s.createdAt = cur.createdAt || s.createdAt;
+    else s.createdAt = s.createdAt || s.updatedAt;
+    var arr = SUB_HEADERS.map(function (h) { return s[h] === undefined ? "" : s[h]; });
+    if (cur) sh.getRange(cur.row, 1, 1, SUB_HEADERS.length).setValues([arr]); else sh.appendRow(arr);
+  } finally { lock.releaseLock(); }
+}
+function isActive_(sub) {
+  if (!sub || ["active", "trialing"].indexOf(sub.status) < 0) return false;
+  if (sub.source === "manual" && sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) return false;
+  return true;
+}
+function subDto_(sub) {
+  if (!sub) return null;
+  return { plan: sub.plan, status: sub.status, active: isActive_(sub), source: sub.source, currentPeriodEnd: sub.currentPeriodEnd };
+}
+function planLimit_(user) {
+  if (isAdmin_(user)) return 1000;
+  var sub = getSub_(user.uid);
+  return isActive_(sub) && PLANS[sub.plan] ? PLANS[sub.plan].limit : 1;
+}
+function assertSiteLimit_(user, count) {
+  var limit = planLimit_(user);
+  if (count >= limit) throw new Error("Your plan allows " + limit + " website" + (limit === 1 ? "" : "s") + ". Upgrade under Billing to add more.");
+}
+function getBilling_(user) {
+  var count = allSiteRows_().map(rowObject_).filter(function (s) { return s.ownerUid === user.uid; }).length;
+  return { subscription: subDto_(getSub_(user.uid)), siteCount: count, siteLimit: planLimit_(user), requirePayment: requirePayment_(), isAdmin: isAdmin_(user) };
+}
+
+function periodEnd_(sub) {
+  var t = sub.current_period_end || (sub.items && sub.items.data && sub.items.data[0] && sub.items.data[0].current_period_end);
+  return t ? new Date(t * 1000).toISOString() : "";
+}
+function planFromSession_(session) {
+  var item = session.line_items && session.line_items.data && session.line_items.data[0];
+  var price = item && item.price;
+  var map = {}; try { map = JSON.parse(prop_("PRICE_MAP") || "{}"); } catch (e) {}
+  if (price && map[price.id]) return map[price.id];
+  var amt = price && price.unit_amount;
+  for (var k in PLANS) if (PLANS[k].amount === amt) return k;
+  return "starter";
+}
+
+/** Called from the success page after Stripe redirects the publisher back. */
+function confirmPayment_(user, sessionId) {
+  if (!/^cs_(test|live)_[A-Za-z0-9]{10,200}$/.test(sessionId)) throw new Error("Invalid payment session.");
+  var ses = stripe_("get", "/checkout/sessions/" + sessionId + "?expand%5B%5D=subscription&expand%5B%5D=line_items");
+  if (ses.client_reference_id !== user.uid) throw new Error("This payment belongs to a different account.");
+  if (ses.status !== "complete" || ses.payment_status !== "paid") throw new Error("Stripe has not confirmed this payment yet. Wait a moment and refresh.");
+  var sub = ses.subscription && typeof ses.subscription === "object" ? ses.subscription : null;
+  var rec = {
+    uid: user.uid, email: user.email, plan: planFromSession_(ses), status: sub ? sub.status : "active",
+    stripeCustomerId: String(ses.customer || ""), stripeSubscriptionId: sub ? sub.id : "", sessionId: ses.id,
+    amount: ses.amount_total, currency: ses.currency, currentPeriodEnd: sub ? periodEnd_(sub) : "", source: "stripe"
+  };
+  saveSub_(rec);
+  audit_(user.uid, "", "billing.confirmed", { plan: rec.plan, session: ses.id });
+  return { subscription: subDto_(rec) };
+}
+
+/** Background job: refresh every Stripe subscription (cancellations, failed renewals, renewals). */
+function syncSubscriptions_() {
+  var checked = 0, changed = 0;
+  allSubs_().forEach(function (s) {
+    if (s.source !== "stripe" || !s.stripeSubscriptionId) return;
+    checked++;
+    try {
+      var sub = stripe_("get", "/subscriptions/" + s.stripeSubscriptionId);
+      var end = periodEnd_(sub);
+      if (sub.status !== s.status || end !== s.currentPeriodEnd) {
+        audit_(s.uid, "", "billing.sync", { from: s.status, to: sub.status });
+        s.status = sub.status; s.currentPeriodEnd = end; saveSub_(s); changed++;
+      }
+    } catch (e) { audit_(s.uid, "", "billing.sync_error", { error: String(e.message).slice(0, 200) }); }
+  });
+  return { checked: checked, changed: changed };
+}
+function syncSubscriptions() { return syncSubscriptions_(); }
+function installTriggers() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === "syncSubscriptions") ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger("syncSubscriptions").timeBased().everyHours(1).create();
+}
+
+function writeSite_(row, s) {
+  sitesSheet_().getRange(row, 1, 1, SITE_HEADERS.length).setValues([[
+    s.id, s.ownerUid, s.email, s.hostname, s.status, s.verificationToken, s.scopeType, s.scopeValue, s.accessPolicy,
+    s.publisherName, s.policyUrl, s.paymentUrl, s.adProvider, s.adScriptUrl, s.graceVisits, s.overlayDelaySeconds,
+    s.enabled, s.createdAt, s.updatedAt, s.verifiedAt, s.verificationMethod]]);
+}
+
+function admin_(user, req) {
+  requireAdmin_(user);
+  var op = String(req.op || ""), sites = allSiteRows_().map(rowObject_), subs = allSubs_();
+  switch (op) {
+    case "overview":
+      var uids = {}; sites.forEach(function (s) { uids[s.ownerUid] = 1; }); subs.forEach(function (s) { uids[s.uid] = 1; });
+      return {
+        users: Object.keys(uids).length, sites: sites.length,
+        verified: sites.filter(function (s) { return s.status === "verified"; }).length,
+        enabled: sites.filter(function (s) { return s.enabled; }).length,
+        suspended: sites.filter(function (s) { return s.status === "suspended"; }).length,
+        activeSubs: subs.filter(isActive_).length, stripeConnected: !!prop_("STRIPE_SECRET_KEY"), requirePayment: requirePayment_()
+      };
+    case "users":
+      var map = {};
+      sites.forEach(function (s) { var u = map[s.ownerUid] = map[s.ownerUid] || { uid: s.ownerUid, email: s.email, sites: 0 }; u.sites++; });
+      subs.forEach(function (s) { var u = map[s.uid] = map[s.uid] || { uid: s.uid, email: s.email, sites: 0 }; u.sub = Object.assign(subDto_(s), { stripeSubscriptionId: s.stripeSubscriptionId }); });
+      return { users: Object.keys(map).map(function (k) { return map[k]; }) };
+    case "sites":
+      return { sites: sites.map(function (s) { var d = siteDto_(s); d.ownerEmail = s.email; d.ownerUid = s.ownerUid; return d; }) };
+    case "siteOp":
+      for (var i = 0; i < sites.length; i++) {
+        var s = sites[i]; if (s.id !== String(req.siteId)) continue;
+        var o = String(req.siteOp);
+        if (o === "delete") { sitesSheet_().deleteRow(i + 2); }
+        else {
+          if (o === "suspend") { s.status = "suspended"; s.enabled = false; }
+          else if (o === "unsuspend") s.status = s.verifiedAt ? "verified" : "pending";
+          else if (o === "enable") { if (s.status !== "verified") throw new Error("Site is not verified."); s.enabled = true; }
+          else if (o === "disable") s.enabled = false;
+          else throw new Error("Unknown site operation.");
+          s.updatedAt = new Date().toISOString(); writeSite_(i + 2, s);
+        }
+        audit_(s.ownerUid, s.id, "admin." + o, { by: user.email });
+        return { ok: true };
+      }
+      throw new Error("Website not found.");
+    case "setPlan":
+      var plan = String(req.plan || ""), uid = String(req.uid || "");
+      if (!uid) throw new Error("Missing user.");
+      var cur = getSub_(uid) || { uid: uid, email: String(req.email || "") };
+      if (plan === "none") cur.status = "canceled";
+      else {
+        if (!PLANS[plan]) throw new Error("Unknown plan.");
+        var days = Number(req.days || 0);
+        cur.plan = plan; cur.status = "active"; cur.source = "manual";
+        cur.currentPeriodEnd = days > 0 ? new Date(Date.now() + days * 864e5).toISOString() : "";
+      }
+      saveSub_(cur); audit_(uid, "", "admin.setPlan", { plan: plan, by: user.email });
+      return { ok: true };
+    case "cancelSub":
+      var sub = getSub_(String(req.uid)); if (!sub) throw new Error("No subscription found.");
+      if (req.stripe && sub.stripeSubscriptionId) stripe_("delete", "/subscriptions/" + sub.stripeSubscriptionId);
+      sub.status = "canceled"; saveSub_(sub); audit_(sub.uid, "", "admin.cancelSub", { stripe: !!req.stripe, by: user.email });
+      return { ok: true };
+    case "sync":
+      return syncSubscriptions_();
+    case "audit":
+      var sh = auditSheet_(); if (sh.getLastRow() < 2) return { events: [] };
+      var n = Math.min(200, sh.getLastRow() - 1);
+      return { events: sh.getRange(sh.getLastRow() - n + 1, 1, n, AUDIT_HEADERS.length).getValues().reverse().map(function (r) { return { time: cell_(r[0]), uid: String(r[1]), siteId: String(r[2]), action: String(r[3]), detail: String(r[4]) }; }) };
+    default:
+      throw new Error("Unknown admin operation.");
+  }
 }
