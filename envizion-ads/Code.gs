@@ -550,7 +550,7 @@ function isActive_(sub) {
 }
 function subDto_(sub) {
   if (!sub) return null;
-  return { plan: sub.plan, status: sub.status, active: isActive_(sub), source: sub.source, currentPeriodEnd: sub.currentPeriodEnd };
+  return { plan: sub.plan, status: sub.status, active: isActive_(sub), source: sub.source, amount: Number(sub.amount || 0), currency: String(sub.currency || ""), createdAt: sub.createdAt || "", currentPeriodEnd: sub.currentPeriodEnd || "" };
 }
 function planLimit_(user) {
   if (isAdmin_(user)) return 1000;
@@ -558,7 +558,7 @@ function planLimit_(user) {
 }
 function assertSiteLimit_(user, count) {
   var limit = planLimit_(user);
-  if (count >= limit) throw new Error("Your plan allows " + limit + " website" + (limit === 1 ? "" : "s") + ". Upgrade under Billing to add more.");
+  if (count >= limit) throw new Error("Before payment, you can register one website for the ownership test. Complete the test and make the one-time AUD $0.50 payment to unlock additional websites.");
 }
 function getBilling_(user) {
   var owned = allSiteRows_().map(rowObject_).filter(function (s) { return s.ownerUid === user.uid; });
