@@ -232,21 +232,10 @@
     var appsScriptUrl = script.dataset.envizionAppsScript || "";
     if (!appsScriptUrl) return;
 
-    var bridgeUrl = new URL("apps-script-bridge.js", widgetBaseUrl).href;
-    var bridgeScript = document.createElement("script");
-    bridgeScript.src = bridgeUrl;
-    bridgeScript.async = true;
-    bridgeScript.onload = function () {
-      if (!window.EnvizionAppsBridge) return;
-      window.EnvizionAppsBridge.connect(appsScriptUrl)
-        .then(function (bridge) {
-          return bridge.call({ action: "publicConfig", hostname: host });
-        })
-        .then(apply)
-        .catch(function () {});
-    };
-    bridgeScript.onerror = function () {};
-    document.head.appendChild(bridgeScript);
+    fetch(appsScriptUrl, { method: "POST", body: JSON.stringify({ action: "publicConfig", hostname: host }) })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d && d.ok) apply(d.result); })
+      .catch(function () {});
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });

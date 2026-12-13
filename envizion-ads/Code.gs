@@ -27,13 +27,22 @@ const PLANS = { starter: { limit: 1, amount: 999 }, pro: { limit: 5, amount: 199
 const AUDIT_HEADERS = ["time", "ownerUid", "siteId", "action", "detail"];
 
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile("Bridge")
-    .setTitle("Envizion Ads data bridge")
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  return ContentService.createTextOutput("Envizion Ads API is running.");
+}
+
+/** The dashboard, admin page and widget call this with a JSON body (sent as text/plain). */
+function doPost(e) {
+  var out;
+  try {
+    out = { ok: true, result: envizionApi(JSON.parse(e.postData.contents)) };
+  } catch (err) {
+    out = { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
 /**
- * Called only by the hidden HtmlService bridge through google.script.run.
+ * Called by doPost. Admin and billing actions require a verified Firebase ID token.
  * Public config reads are deliberately limited to non-sensitive display settings.
  */
 function envizionApi(request) {
@@ -482,11 +491,12 @@ function publicConfig_(hostname) {
 
 
 /* ================= Billing (Stripe) and admin =================
- * Script Properties to set (Project Settings -> Script properties):
+ * All Script Properties are OPTIONAL. With only a Stripe Payment Link, paid users show as "pending"
+ * in admin.html and you approve them with "Grant plan". Optional properties:
  *   STRIPE_SECRET_KEY  restricted key (rk_...) with Checkout Sessions: read, Subscriptions: write
  *   PRICE_MAP          optional JSON {"price_123":"starter","price_456":"pro"}
  *   REQUIRE_PAYMENT    "false" to let unpaid publishers use the widget (default: payment required)
- * Then run installTriggers() once to start the hourly background sync.
+ * If you add STRIPE_SECRET_KEY, run installTriggers() once to start the hourly background sync.
  */
 function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k) || ""; }
 function isAdminEmail_(email) { return String(email || "").toLowerCase() === ADMIN_EMAIL; }
@@ -566,6 +576,15 @@ function planFromSession_(session) {
 /** Called from the success page after Stripe redirects the publisher back. */
 function confirmPayment_(user, sessionId) {
   if (!/^cs_(test|live)_[A-Za-z0-9]{10,200}$/.test(sessionId)) throw new Error("Invalid payment session.");
+  if (!prop_("STRIPE_SECRET_KEY")) {
+    // Payment Link only (no secret key): payment cannot be verified here, so record it as pending for admin approval.
+    var existing = getSub_(user.uid);
+    if (existing && isActive_(existing)) return { subscription: subDto_(existing) };
+    var pend = { uid: user.uid, email: user.email, plan: existing ? existing.plan : "", status: "pending", sessionId: sessionId, source: "payment-link" };
+    saveSub_(pend);
+    audit_(user.uid, "", "billing.pending", { session: sessionId });
+    return { subscription: subDto_(pend), pending: true };
+  }
   var ses = stripe_("get", "/checkout/sessions/" + sessionId + "?expand%5B%5D=subscription&expand%5B%5D=line_items");
   if (ses.client_reference_id !== user.uid) throw new Error("This payment belongs to a different account.");
   if (ses.status !== "complete" || ses.payment_status !== "paid") throw new Error("Stripe has not confirmed this payment yet. Wait a moment and refresh.");

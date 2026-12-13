@@ -8,7 +8,7 @@ Envizion Ads is a publisher-installed advertising support and access-notice inte
 - **Google Apps Script** is the hosted data service for publisher website records, verification, settings, and public widget configuration. It automatically creates a Google Sheet owned by the Apps Script account on first use. No server or database needs to be administered.
 - **Stripe** remains external. Publishers can enter their own Stripe Payment Link. Envizion does not collect Stripe passwords, bank information, card numbers, or secret Stripe keys.
 
-This is a single flat folder: `index.html` (dashboard, styles, Firebase config, bridge and app code), `widget.js` (publisher script), `Code.gs` and `Bridge.html` (pasted into Google Apps Script).
+This is a single flat folder: `index.html` (dashboard, styles, Firebase config, Apps Script client and app code), `widget.js` (publisher script), `Code.gs` (pasted into Google Apps Script).
 
 ## One-time setup
 
@@ -27,7 +27,7 @@ The Firebase web configuration is in `index.html`. Its API key and app identifie
 
 1. Open Google Apps Script and create a new standalone project.
 2. Replace the contents of `Code.gs` with `Code.gs` from this repository.
-3. Add a new HTML file named **Bridge** and paste the contents of `Bridge.html`.
+3. (No other files are needed; `Bridge.html` is no longer used.)
 4. Select **Deploy → New deployment → Web app**.
 5. Set **Execute as** to your Google account and **Who has access** to **Anyone**.
 6. Deploy and copy the Web App URL ending in `/exec`.
@@ -93,8 +93,8 @@ The integration does not disable, evade, conceal itself from, or rewrite browser
 
 ## Billing and admin setup
 
-1. **Stripe keys:** in Stripe create a *restricted* key (Checkout Sessions: read, Subscriptions: write). In Apps Script open **Project Settings → Script properties** and add `STRIPE_SECRET_KEY` (the key). Optional: `PRICE_MAP` (JSON such as `{"price_123":"pro"}`) and `REQUIRE_PAYMENT` (`false` lets unpaid publishers use the widget).
+1. **No Stripe key needed.** With only Payment Links, a completed payment is recorded as *pending*. Open `admin.html` → Users & subscriptions, check the payment in your Stripe dashboard (the email matches), and click **Grant plan**. (Optional later: add `STRIPE_SECRET_KEY` in Script properties for automatic confirmation.)
 2. **Payment Links:** in `index.html` put one Stripe Payment Link per plan in `ENVIZION_PAYMENT_LINKS`. In each link choose **After payment → Don't show confirmation page → Redirect** to `https://YOUR-SITE/?session_id={CHECKOUT_SESSION_ID}#/payment-success`.
-3. **Background sync:** in the Apps Script editor run `installTriggers` once. It checks every Stripe subscription hourly (cancellations, failed renewals, renewals).
+3. **Background sync:** only needed if you add a Stripe key (then run `installTriggers` once). Skip it otherwise.
 4. **Redeploy** the Apps Script web app (**Deploy → Manage deployments → Edit → New version**) after pasting the new `Code.gs`.
 5. **Admin:** open `admin.html` and sign in with Google using `yacob13579@gmail.com` (the only admin, set as `ADMIN_EMAIL` at the top of `Code.gs`; password sign-in is not accepted).
