@@ -38,6 +38,11 @@
       ".envizion-primary:disabled{opacity:.55;cursor:wait}" +
       ".envizion-choice{position:fixed;z-index:2147483000;left:16px;right:16px;bottom:16px;max-width:620px;margin:auto;padding:17px 19px;border:1px solid #dbe2ea;border-radius:13px;background:#fff;box-shadow:0 10px 34px rgba(0,0,0,.2);font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;color:#152238}" +
       ".envizion-choice p{margin:0 0 10px}" +
+      ".envizion-strict-gate{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;padding:24px;background:#fff;color:#111;font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;text-align:center}" +
+      ".envizion-strict-gate__content{width:min(100%,560px)}" +
+      ".envizion-strict-gate h1{margin:0 0 12px;font-size:clamp(24px,4vw,34px);line-height:1.15}" +
+      ".envizion-strict-gate p{margin:0 0 12px}" +
+      ".envizion-strict-gate button{margin-top:12px;min-height:42px;padding:9px 16px;border:1px solid #222;border-radius:8px;background:#222;color:#fff;font:700 14px system-ui,sans-serif;cursor:pointer}" +
       "@media(max-width:480px){.envizion-actions>*{flex:1 1 100%}.envizion-panel{padding:22px}}";
     document.head.appendChild(style);
   }
@@ -160,6 +165,47 @@
     if (first) first.focus();
   }
 
+  var strictGatePoll = null;
+  function showStrictGate() {
+    if (document.getElementById("envizion-strict-gate")) return;
+
+    var gate = node("main", "", "envizion-strict-gate");
+    gate.id = "envizion-strict-gate";
+    var content = node("div", "", "envizion-strict-gate__content");
+    content.appendChild(node("h1", "Ad blocker is on and it has corrupted the page."));
+    content.appendChild(node("p", "Turn off your ad blocker to continue. This page will reload automatically when the blocker is no longer detected."));
+    var checkButton = action("Check again", checkNow);
+    content.appendChild(checkButton);
+    gate.appendChild(content);
+    document.body.appendChild(gate);
+    document.documentElement.classList.add("envizion-lock-scroll");
+    document.body.classList.add("envizion-lock-scroll");
+
+    function releaseGate() {
+      if (strictGatePoll !== null) {
+        window.clearInterval(strictGatePoll);
+        strictGatePoll = null;
+      }
+      close(gate);
+      window.location.reload();
+    }
+
+    function checkNow() {
+      checkButton.disabled = true;
+      detectAdBlocking().then(function (stillBlocked) {
+        if (!stillBlocked) releaseGate();
+        else checkButton.disabled = false;
+      }).catch(function () { checkButton.disabled = false; });
+    }
+
+    strictGatePoll = window.setInterval(function () {
+      if (document.hidden) return;
+      detectAdBlocking().then(function (stillBlocked) {
+        if (!stillBlocked) releaseGate();
+      }).catch(function () {});
+    }, 3000);
+  }
+
   function loadAds(config) {
     if (hasPrivacyOptOut() || get(consentKey) !== "granted") return;
     if (!config.ads || config.ads.provider !== "script" || !config.ads.scriptUrl) return;
@@ -203,6 +249,10 @@
         remove(visitTimeKey);
         loadAds(config);
         showAdChoice(config);
+        return;
+      }
+      if (config.accessPolicy === "strict") {
+        showStrictGate();
         return;
       }
       var visits = Number(get(visitKey) || "0");
