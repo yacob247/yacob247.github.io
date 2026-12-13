@@ -34,7 +34,7 @@ The Firebase web configuration is in `index.html`. Its API key and app identifie
 
 The script validates Firebase ID tokens by asking Firebase Authentication to look up the signed-in user. Only the account owner can list, change, verify, or remove that account's sites. It stores one-time account access after Stripe confirms the AUD $0.50 payment. The public widget request returns only non-sensitive settings for a verified and enabled hostname.
 
-The first authenticated request creates an `Envizion Ads Publisher Data` spreadsheet in the Google account that owns the Apps Script deployment. The spreadsheet stores website settings and a basic audit log, not user passwords or payment credentials.
+The first authenticated request creates an `Envizion Ads Publisher Data` spreadsheet in the Google account that owns the Apps Script deployment. The spreadsheet stores website settings, one-time access records and a basic audit log, not user passwords or card details.
 
 ### 3. Connect the dashboard
 
@@ -98,6 +98,6 @@ The integration does not disable, evade, conceal itself from, or rewrite browser
 1. In Google Apps Script, open **Project Settings → Script Properties** and add `STRIPE_SECRET_KEY`. The key must have permission to create and read **Checkout Sessions**. Keep it in Script Properties; never put it in `index.html` or `admin.html`.
 2. Optionally add `PUBLIC_APP_URL` with the published app URL, for example `https://envizion.work/envizion-ads/`. If omitted, that URL is used by default.
 3. The publisher flow is enforced by Apps Script: sign in, register a website, complete the ownership test, then start checkout. The server creates a Stripe Checkout Session for exactly 50 cents AUD (`amount=50`, `currency=aud`, `mode=payment`) and confirms those values before granting one-time access.
-4. No Payment Link, monthly price, yearly price, subscription product, or hourly subscription sync is used. Access is stored against the Firebase account after Stripe confirms the successful payment.
+4. No Payment Link, monthly price, yearly price, subscription product, or hourly subscription sync is used. Access is stored against the Firebase account after Stripe confirms the successful payment. Any recurring subscriptions created before this change are separate Stripe subscriptions and are not automatically canceled by this code.
 5. **Redeploy** the Apps Script web app (**Deploy → Manage deployments → Edit → New version**) after pasting the updated `Code.gs`.
 6. **Admin:** open `admin.html` and sign in with Google using the account set as `ADMIN_EMAIL` at the top of `Code.gs`. The admin page can grant or revoke one-time access manually.
