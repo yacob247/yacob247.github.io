@@ -108,13 +108,22 @@
             if(name.startsWith("on")||name==="style"||name==="srcdoc"||name==="srcset"||name==="value"||name.startsWith("data-"))node.removeAttribute(attr.name);
           }
           if(node.hasAttribute("src"))node.removeAttribute("src");
+          if(["IMAGE","USE","VIDEO","AUDIO","SOURCE","IMG"].includes(node.tagName))node.removeAttribute("href");
           if(node.hasAttribute("href")) {
             const value=node.getAttribute("href")||"";
             if(/^\s*(javascript|data|vbscript):/i.test(value))node.removeAttribute("href");
-            else if(value&&!value.startsWith("#"))try{node.setAttribute("href",new URL(value,location.href).href)}catch{node.removeAttribute("href")}
+            else if(value&&!value.startsWith("#"))try{
+              const safe=new URL(value,location.href);
+              if(!["http:","https:"].includes(safe.protocol))throw new Error("unsafe link");
+              safe.username="";safe.password="";safe.search="";safe.hash="";
+              node.setAttribute("href",safe.href);
+            }catch{node.removeAttribute("href")}
           }
         });
-        const links=[...document.querySelectorAll("a[href]")].map(a=>a.href).filter(url=>/^https?:/.test(url)).slice(0,400);
+        const links=[...document.querySelectorAll("a[href]")].map(a=>{
+          try{const u=new URL(a.href);if(!["http:","https:"].includes(u.protocol))return "";
+            u.username="";u.password="";u.search="";u.hash="";return u.href;}catch{return "";}
+        }).filter(Boolean).slice(0,400);
         sendResponse({title:document.title,url:location.href,html:("<!doctype html>\n"+clone.outerHTML).slice(0,360000),links});
       } catch(error) { sendResponse({error:error?.message||"Could not prepare the page snapshot."}); }
       return true;
