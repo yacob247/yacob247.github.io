@@ -11,6 +11,8 @@ window.ENVIZION_FIREBASE_CONFIG = {
   measurementId: "G-9CL929H67Z"
 };
 
-/* Paste the deployed Google Apps Script Web App URL here after deployment.
-   It must end in /exec. Do not put Stripe keys or passwords in this file. */
-window.ENVIZION_APPS_SCRIPT_URL = "";
+/* Deployed Google Apps Script Web App endpoint. */
+window.ENVIZION_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbz2QEpfejVOHN0klR9XIg-XIZwVlUDR4tdfvxeXJwKnYAgaIkNlSQC7obxoLnKvRPVqOQ/exec";
+
+/* Public Stripe Payment Link. Do not put secret keys in this file. */
+window.ENVIZION_PAYMENT_LINK = "https://buy.stripe.com/fZu3cnfCY6hBbDBfwugUM06";
