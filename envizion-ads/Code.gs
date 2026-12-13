@@ -23,7 +23,9 @@ const SITE_HEADERS = [
   "verifiedAt", "verificationMethod"
 ];
 const SUB_HEADERS = ["uid", "email", "plan", "status", "stripeCustomerId", "stripeSubscriptionId", "sessionId", "amount", "currency", "currentPeriodEnd", "source", "createdAt", "updatedAt"];
-const PLANS = { starter: { limit: 1, amount: 999 }, pro: { limit: 5, amount: 1999 }, enterprise: { limit: 1000, amount: 4999 } };
+const PLANS = { one_time: { limit: 1000, amount: 50, currency: "aud" } };
+const ONE_TIME_ACCESS_AMOUNT = 50;
+const ONE_TIME_ACCESS_CURRENCY = "aud";
 const AUDIT_HEADERS = ["time", "ownerUid", "siteId", "action", "detail"];
 
 function doGet() {
@@ -63,6 +65,8 @@ function envizionApi(request) {
       return { publisher: { id: user.uid, email: user.email, isAdmin: isAdmin_(user) } };
     case "getBilling":
       return getBilling_(user);
+    case "createCheckout":
+      return createCheckout_(user);
     case "confirmPayment":
       return confirmPayment_(user, String(request.sessionId || ""));
     case "admin":
@@ -491,24 +495,28 @@ function publicConfig_(hostname) {
 
 
 /* ================= Billing (Stripe) and admin =================
- * All Script Properties are OPTIONAL. With only a Stripe Payment Link, paid users show as "pending"
- * in admin.html and you approve them with "Grant plan". Optional properties:
- *   STRIPE_SECRET_KEY  restricted key (rk_...) with Checkout Sessions: read, Subscriptions: write
- *   PRICE_MAP          optional JSON {"price_123":"starter","price_456":"pro"}
- *   REQUIRE_PAYMENT    "false" to let unpaid publishers use the widget (default: payment required)
- * If you add STRIPE_SECRET_KEY, run installTriggers() once to start the hourly background sync.
+ * Required Script Property:
+ *   STRIPE_SECRET_KEY  Stripe secret/restricted key with Checkout Sessions read + write permissions.
+ * Optional Script Property:
+ *   PUBLIC_APP_URL     Published Envizion Ads page URL (defaults to https://envizion.work/envizion-ads/).
+ * Payments are one-time AUD 0.50 Checkout Sessions. No recurring subscription is created.
  */
 function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k) || ""; }
 function isAdminEmail_(email) { return String(email || "").toLowerCase() === ADMIN_EMAIL; }
 function isAdmin_(user) { return String(user.email).toLowerCase() === ADMIN_EMAIL && user.google === true && user.verified === true; }
 function requireAdmin_(user) { if (!isAdmin_(user)) throw new Error("Not authorised."); }
-function requirePayment_() { return prop_("REQUIRE_PAYMENT") !== "false"; }
+function requirePayment_() { return true; }
 function cell_(v) { return v instanceof Date ? v.toISOString() : String(v === undefined || v === null ? "" : v); }
 
-function stripe_(method, path) {
+function stripe_(method, path, formData) {
   var key = prop_("STRIPE_SECRET_KEY");
-  if (!key) throw new Error("Stripe is not connected yet. Add STRIPE_SECRET_KEY in Script properties.");
-  var r = UrlFetchApp.fetch("https://api.stripe.com/v1" + path, { method: method, headers: { Authorization: "Bearer " + key }, muteHttpExceptions: true });
+  if (!key) throw new Error("Stripe is not connected yet. Add STRIPE_SECRET_KEY in Apps Script → Project Settings → Script Properties.");
+  var options = { method: String(method || "get").toLowerCase(), headers: { Authorization: "Bearer " + key }, muteHttpExceptions: true };
+  if (formData) {
+    options.contentType = "application/x-www-form-urlencoded";
+    options.payload = formData;
+  }
+  var r = UrlFetchApp.fetch("https://api.stripe.com/v1" + path, options);
   var d = {}; try { d = JSON.parse(r.getContentText()); } catch (e) {}
   if (r.getResponseCode() >= 300) throw new Error((d.error && d.error.message) || "Stripe request failed.");
   return d;
@@ -537,9 +545,8 @@ function saveSub_(s) {
   } finally { lock.releaseLock(); }
 }
 function isActive_(sub) {
-  if (!sub || ["active", "trialing"].indexOf(sub.status) < 0) return false;
-  if (sub.source === "manual" && sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) return false;
-  return true;
+  // Legacy monthly plan records do not count as access under one-time pricing.
+  return !!sub && sub.plan === "one_time" && sub.status === "active";
 }
 function subDto_(sub) {
   if (!sub) return null;
@@ -547,56 +554,111 @@ function subDto_(sub) {
 }
 function planLimit_(user) {
   if (isAdmin_(user)) return 1000;
-  var sub = getSub_(user.uid);
-  return isActive_(sub) && PLANS[sub.plan] ? PLANS[sub.plan].limit : 1;
+  return isActive_(getSub_(user.uid)) ? PLANS.one_time.limit : 1;
 }
 function assertSiteLimit_(user, count) {
   var limit = planLimit_(user);
   if (count >= limit) throw new Error("Your plan allows " + limit + " website" + (limit === 1 ? "" : "s") + ". Upgrade under Billing to add more.");
 }
 function getBilling_(user) {
-  var count = allSiteRows_().map(rowObject_).filter(function (s) { return s.ownerUid === user.uid; }).length;
-  return { subscription: subDto_(getSub_(user.uid)), siteCount: count, siteLimit: planLimit_(user), requirePayment: requirePayment_(), isAdmin: isAdmin_(user) };
+  var owned = allSiteRows_().map(rowObject_).filter(function (s) { return s.ownerUid === user.uid; });
+  return {
+    access: subDto_(getSub_(user.uid)),
+    siteCount: owned.length,
+    siteLimit: planLimit_(user),
+    hasVerifiedSite: owned.some(function (s) { return s.status === "verified"; }),
+    paymentRequired: requirePayment_(),
+    isAdmin: isAdmin_(user)
+  };
 }
 
 function periodEnd_(sub) {
   var t = sub.current_period_end || (sub.items && sub.items.data && sub.items.data[0] && sub.items.data[0].current_period_end);
   return t ? new Date(t * 1000).toISOString() : "";
 }
-function planFromSession_(session) {
-  var item = session.line_items && session.line_items.data && session.line_items.data[0];
-  var price = item && item.price;
-  var map = {}; try { map = JSON.parse(prop_("PRICE_MAP") || "{}"); } catch (e) {}
-  if (price && map[price.id]) return map[price.id];
-  var amt = price && price.unit_amount;
-  for (var k in PLANS) if (PLANS[k].amount === amt) return k;
-  return "starter";
+/**
+ * Create or reuse a Stripe Checkout Session for one AUD 0.50 payment.
+ * A publisher must be signed in and have passed the website ownership test first.
+ */
+function createCheckout_(user) {
+  var existing = getSub_(user.uid);
+  if (isActive_(existing)) return { alreadyPaid: true, access: subDto_(existing) };
+
+  var verified = allSiteRows_().map(rowObject_).some(function (s) {
+    return s.ownerUid === user.uid && s.status === "verified";
+  });
+  if (!verified) throw new Error("Add your website and complete the ownership test before paying.");
+
+  // Reuse an open Checkout Session to prevent repeated clicks creating multiple checkouts.
+  if (existing && existing.status === "pending" && existing.source === "stripe" && existing.sessionId) {
+    try {
+      var prior = stripe_("get", "/checkout/sessions/" + encodeURIComponent(existing.sessionId));
+      if (prior.status === "open" && prior.url) {
+        return { url: prior.url, sessionId: prior.id, amount: ONE_TIME_ACCESS_AMOUNT, currency: ONE_TIME_ACCESS_CURRENCY };
+      }
+    } catch (ignored) {}
+  }
+
+  var appUrl = prop_("PUBLIC_APP_URL") || "https://envizion.work/envizion-ads/";
+  if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?\//i.test(appUrl)) {
+    throw new Error("PUBLIC_APP_URL must be a valid HTTPS URL ending with a slash.");
+  }
+  appUrl = appUrl.replace(/\/?$/, "/");
+  var session = stripe_("post", "/checkout/sessions", {
+    mode: "payment",
+    success_url: appUrl + "?session_id={CHECKOUT_SESSION_ID}#/payment-success",
+    cancel_url: appUrl + "#/dashboard",
+    client_reference_id: user.uid,
+    customer_email: user.email,
+    "line_items[0][price_data][currency]": ONE_TIME_ACCESS_CURRENCY,
+    "line_items[0][price_data][unit_amount]": String(ONE_TIME_ACCESS_AMOUNT),
+    "line_items[0][price_data][product_data][name]": "Envizion Ads — One-time access",
+    "line_items[0][price_data][product_data][description]": "One-time AUD 0.50 payment to activate Envizion Ads publisher access.",
+    "line_items[0][quantity]": "1",
+    "metadata[envizion_access]": "one_time",
+    "metadata[publisher_uid]": user.uid
+  });
+  if (!session.id || !session.url) throw new Error("Stripe did not return a Checkout URL.");
+
+  saveSub_({
+    uid: user.uid, email: user.email, plan: "one_time", status: "pending",
+    sessionId: session.id, amount: ONE_TIME_ACCESS_AMOUNT,
+    currency: ONE_TIME_ACCESS_CURRENCY, source: "stripe"
+  });
+  audit_(user.uid, "", "payment.checkout_created", {
+    session: session.id, amount: ONE_TIME_ACCESS_AMOUNT, currency: ONE_TIME_ACCESS_CURRENCY
+  });
+  return { url: session.url, sessionId: session.id, amount: ONE_TIME_ACCESS_AMOUNT, currency: ONE_TIME_ACCESS_CURRENCY };
 }
 
 /** Called from the success page after Stripe redirects the publisher back. */
 function confirmPayment_(user, sessionId) {
   if (!/^cs_(test|live)_[A-Za-z0-9]{10,200}$/.test(sessionId)) throw new Error("Invalid payment session.");
-  if (!prop_("STRIPE_SECRET_KEY")) {
-    // Payment Link only (no secret key): payment cannot be verified here, so record it as pending for admin approval.
-    var existing = getSub_(user.uid);
-    if (existing && isActive_(existing)) return { subscription: subDto_(existing) };
-    var pend = { uid: user.uid, email: user.email, plan: existing ? existing.plan : "", status: "pending", sessionId: sessionId, source: "payment-link" };
-    saveSub_(pend);
-    audit_(user.uid, "", "billing.pending", { session: sessionId });
-    return { subscription: subDto_(pend), pending: true };
+  var ses = stripe_("get", "/checkout/sessions/" + encodeURIComponent(sessionId));
+  if (ses.client_reference_id !== user.uid || !ses.metadata || ses.metadata.publisher_uid !== user.uid) {
+    throw new Error("This payment belongs to a different account.");
   }
-  var ses = stripe_("get", "/checkout/sessions/" + sessionId + "?expand%5B%5D=subscription&expand%5B%5D=line_items");
-  if (ses.client_reference_id !== user.uid) throw new Error("This payment belongs to a different account.");
-  if (ses.status !== "complete" || ses.payment_status !== "paid") throw new Error("Stripe has not confirmed this payment yet. Wait a moment and refresh.");
-  var sub = ses.subscription && typeof ses.subscription === "object" ? ses.subscription : null;
+  if (ses.metadata.envizion_access !== "one_time" || ses.mode !== "payment" ||
+      Number(ses.amount_total) !== ONE_TIME_ACCESS_AMOUNT ||
+      String(ses.currency || "").toLowerCase() !== ONE_TIME_ACCESS_CURRENCY) {
+    throw new Error("This Checkout Session is not the Envizion Ads AUD 0.50 one-time payment.");
+  }
+  if (ses.status !== "complete" || ses.payment_status !== "paid") {
+    throw new Error("Stripe has not confirmed the AUD 0.50 payment yet. Refresh this page after checkout completes.");
+  }
+
+  var prior = getSub_(user.uid);
+  if (isActive_(prior)) return { access: subDto_(prior), alreadyActive: true };
   var rec = {
-    uid: user.uid, email: user.email, plan: planFromSession_(ses), status: sub ? sub.status : "active",
-    stripeCustomerId: String(ses.customer || ""), stripeSubscriptionId: sub ? sub.id : "", sessionId: ses.id,
-    amount: ses.amount_total, currency: ses.currency, currentPeriodEnd: sub ? periodEnd_(sub) : "", source: "stripe"
+    uid: user.uid, email: user.email, plan: "one_time", status: "active",
+    stripeCustomerId: String(ses.customer || ""), stripeSubscriptionId: "",
+    sessionId: ses.id, amount: ses.amount_total,
+    currency: String(ses.currency || "").toLowerCase(),
+    currentPeriodEnd: "", source: "stripe"
   };
   saveSub_(rec);
-  audit_(user.uid, "", "billing.confirmed", { plan: rec.plan, session: ses.id });
-  return { subscription: subDto_(rec) };
+  audit_(user.uid, "", "payment.confirmed", { amount: rec.amount, currency: rec.currency, session: ses.id });
+  return { access: subDto_(rec) };
 }
 
 /** Background job: refresh every Stripe subscription (cancellations, failed renewals, renewals). */
@@ -640,7 +702,7 @@ function admin_(user, req) {
         verified: sites.filter(function (s) { return s.status === "verified"; }).length,
         enabled: sites.filter(function (s) { return s.enabled; }).length,
         suspended: sites.filter(function (s) { return s.status === "suspended"; }).length,
-        activeSubs: subs.filter(isActive_).length, stripeConnected: !!prop_("STRIPE_SECRET_KEY"), requirePayment: requirePayment_()
+        paidAccounts: subs.filter(isActive_).length, stripeConnected: !!prop_("STRIPE_SECRET_KEY"), requirePayment: requirePayment_()
       };
     case "users":
       var map = {};
@@ -670,19 +732,18 @@ function admin_(user, req) {
       var plan = String(req.plan || ""), uid = String(req.uid || "");
       if (!uid) throw new Error("Missing user.");
       var cur = getSub_(uid) || { uid: uid, email: String(req.email || "") };
-      if (plan === "none") cur.status = "canceled";
-      else {
-        if (!PLANS[plan]) throw new Error("Unknown plan.");
-        var days = Number(req.days || 0);
-        cur.plan = plan; cur.status = "active"; cur.source = "manual";
-        cur.currentPeriodEnd = days > 0 ? new Date(Date.now() + days * 864e5).toISOString() : "";
+      if (plan === "none") {
+        cur.status = "canceled";
+      } else {
+        if (plan !== "one_time") throw new Error("The only access option is one_time.");
+        cur.plan = "one_time"; cur.status = "active"; cur.source = "manual";
+        cur.amount = ONE_TIME_ACCESS_AMOUNT; cur.currency = ONE_TIME_ACCESS_CURRENCY; cur.currentPeriodEnd = "";
       }
-      saveSub_(cur); audit_(uid, "", "admin.setPlan", { plan: plan, by: user.email });
+      saveSub_(cur); audit_(uid, "", "admin.setAccess", { access: plan, by: user.email });
       return { ok: true };
     case "cancelSub":
-      var sub = getSub_(String(req.uid)); if (!sub) throw new Error("No subscription found.");
-      if (req.stripe && sub.stripeSubscriptionId) stripe_("delete", "/subscriptions/" + sub.stripeSubscriptionId);
-      sub.status = "canceled"; saveSub_(sub); audit_(sub.uid, "", "admin.cancelSub", { stripe: !!req.stripe, by: user.email });
+      var sub = getSub_(String(req.uid)); if (!sub) throw new Error("No access record found.");
+      sub.status = "canceled"; saveSub_(sub); audit_(sub.uid, "", "admin.revokeAccess", { by: user.email });
       return { ok: true };
     case "sync":
       return syncSubscriptions_();
