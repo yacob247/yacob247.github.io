@@ -68,6 +68,7 @@ The generated installation tag includes the published widget URL and the Apps Sc
 
 - Ad-block detection is a browser-side heuristic, not proof. Cosmetic filters, privacy extensions, network rules, browser settings, and script blockers can produce false positives or false negatives.
 - The default policy allows three detected visits and displays a dismissible warning after the configured delay (60 seconds by default).
+- The `strict` policy immediately covers the publisher page with a plain white screen when the widget detects an ad blocker. It displays “Ad blocker is on and it has corrupted the page,” offers a recheck button, and periodically checks again; when the blocker is no longer detected, the page reloads.
 - After the grace visits, `alternative` and `restricted` policies show a publisher notice with a recheck action. `open` is warning-only and never restricts access.
 - Global Privacy Control and Do Not Track signals bypass advertising and Envizion's enforcement flow.
 - The grace counter is stored locally in each visitor's browser. It is not cross-device or fraud-proof.
