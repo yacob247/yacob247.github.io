@@ -82,8 +82,7 @@ function envizionApi(request) {
     case "updateSite":
       return { site: updateSite_(user, siteId, payload) };
     case "deleteSite":
-      deleteSite_(user, siteId);
-      return { ok: true };
+      return deleteSite_(user.uid, siteId);
     case "getAnalytics":
       getOwnedSite_(user.uid, siteId);
       return {
@@ -455,9 +454,18 @@ function verifySite_(user, id) {
 }
 
 function deleteSite_(uid, id) {
-  var found = findSite_(uid, id);
-  audit_(uid, id, "site.delete", { hostname: found.site.hostname });
-  sitesSheet_().deleteRow(found.rowNumber);
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    // Re-check ownership while holding the lock, then hard-delete the registration.
+    var found = findSite_(uid, id);
+    var hostname = found.site.hostname;
+    audit_(uid, id, "site.delete", { hostname: hostname, removed: true });
+    sitesSheet_().deleteRow(found.rowNumber);
+    return { id: id, hostname: hostname, removed: true };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function listAudit_(uid, siteId) {
