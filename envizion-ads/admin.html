@@ -11,7 +11,7 @@ main{padding:24px;max-width:1200px;margin:auto}.stats{display:grid;grid-template
 #login{max-width:380px;margin:80px auto;background:#fff;border:1px solid #dbe2ea;border-radius:14px;padding:28px}#login input{width:100%;padding:10px;margin:0 0 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit}#login button{width:100%;margin-top:6px}</style></head><body>
 <div id="login" hidden><h2 style="margin-top:0">Admin sign in</h2><p class="m">Admin access is by Google sign-in only.</p><button id="lgoogle" class="on" type="button">Sign in with Google</button><p id="lmsg" class="note bad" style="margin-top:12px;background:none;padding:0"></p></div>
 <div id="app" hidden><header class="top"><b>Envizion Ads · Admin</b><span><a href="./">Back to site</a><span id="who"></span> <button data-logout style="margin-left:10px">Log out</button></span></header>
-<nav class="tabs"><button data-tab="overview" class="on">Overview</button><button data-tab="users">Users &amp; subscriptions</button><button data-tab="sites">Websites</button><button data-tab="audit">Audit log</button></nav>
+<nav class="tabs"><button data-tab="overview" class="on">Overview</button><button data-tab="users">Users &amp; access</button><button data-tab="sites">Websites</button><button data-tab="audit">Audit log</button></nav>
 <main><div id="note" class="note" hidden></div><div id="view"></div></main></div>
 <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
@@ -32,10 +32,7 @@ window.ENVIZION_FIREBASE_CONFIG = {
 /* Correct deployed Google Apps Script Web App endpoint. */
 window.ENVIZION_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbx8UFl4dbkHWAbZ9jRTRM17_uR3uXbZ6RUyuMSXG33-9q4UKmnrXa-3kq3Rg5YGG_DrVg/exec";
 
-/* Public Stripe Payment Link. Do not put secret keys in this file. */
-window.ENVIZION_PAYMENT_LINK = "https://buy.stripe.com/fZu3cnfCY6hBbDBfwugUM06";
-/* One Stripe Payment Link per plan. Replace starter/pro/enterprise with your own links (currently all use the link above). */
-window.ENVIZION_PAYMENT_LINKS = { starter: window.ENVIZION_PAYMENT_LINK, pro: window.ENVIZION_PAYMENT_LINK, enterprise: window.ENVIZION_PAYMENT_LINK };
+/* Stripe API secret keys are stored in Apps Script Script Properties, never in this page. */
   </script>
 <script>
 (function () {
@@ -75,15 +72,15 @@ window.ENVIZION_PAYMENT_LINKS = { starter: window.ENVIZION_PAYMENT_LINK, pro: wi
   var V = {
     overview: function () {
       return call("overview").then(function (o) {
-        view.innerHTML = '<div class="stats">' + [["Users", o.users], ["Websites", o.sites], ["Verified", o.verified], ["Live (enabled)", o.enabled], ["Suspended", o.suspended], ["Active subscriptions", o.activeSubs]].map(function (x) { return "<div class=stat><b>" + x[1] + "</b><span>" + x[0] + "</span></div>"; }).join("") + "</div>" +
-          '<div class="card"><h3>System</h3><p>Stripe key: ' + (o.stripeConnected ? "✅ connected" : "❌ missing (add STRIPE_SECRET_KEY in Script properties)") + '</p><p>Payment required for widget: <b>' + (o.requirePayment ? "yes" : "no") + '</b></p><p><button data-sync>Sync Stripe subscriptions now</button> <span class="m">Also runs hourly after you run installTriggers() once.</span></p></div>';
+        view.innerHTML = '<div class="stats">' + [["Users", o.users], ["Websites", o.sites], ["Verified", o.verified], ["Live (enabled)", o.enabled], ["Suspended", o.suspended], ["Paid accounts", o.paidAccounts]].map(function (x) { return "<div class=stat><b>" + x[1] + "</b><span>" + x[0] + "</span></div>"; }).join("") + "</div>" +
+          '<div class="card"><h3>System</h3><p>Stripe API key: ' + (o.stripeConnected ? "✅ connected" : "❌ missing (add STRIPE_SECRET_KEY in Apps Script Script Properties)") + '</p><p>Required one-time payment: <b>AUD $0.50</b></p><p>Recurring billing: <b>disabled</b></p><p class="m">The key needs permission to create and read Checkout Sessions.</p></div>';
       });
     },
     users: function () {
       return call("users").then(function (r) {
-        view.innerHTML = table(["Email", "Sites", "Plan", "Status", "Source", "Ends", "Actions"], r.users.map(function (u) {
+        view.innerHTML = table(["Email", "Sites", "Access", "Status", "Payment source", "Paid / updated", "Actions"], r.users.map(function (u) {
           var s = u.sub || {};
-          return "<tr><td>" + esc(u.email) + '<div class="m">' + esc(u.uid) + "</div></td><td>" + u.sites + "</td><td>" + esc(s.plan || "—") + "</td><td>" + tag(s.status) + "</td><td>" + esc(s.source || "") + "</td><td>" + (s.currentPeriodEnd ? new Date(s.currentPeriodEnd).toLocaleDateString() : "") + '</td><td class="act"><button data-grant="' + esc(u.uid) + '" data-email="' + esc(u.email) + '">Grant plan</button>' + (s.status ? '<button data-cancel="' + esc(u.uid) + '" data-stripe="' + (s.stripeSubscriptionId ? 1 : 0) + '" class="bad">Cancel</button>' : "") + "</td></tr>";
+          return "<tr><td>" + esc(u.email) + '<div class="m">' + esc(u.uid) + "</div></td><td>" + u.sites + "</td><td>" + esc(s.plan || "—") + "</td><td>" + tag(s.status) + "</td><td>" + esc(s.source || "") + "</td><td>" + (s.createdAt ? new Date(s.createdAt).toLocaleDateString() : "") + '</td><td class="act"><button data-grant="' + esc(u.uid) + '" data-email="' + esc(u.email) + '">Grant access</button>' + (s.status === "active" ? '<button data-cancel="' + esc(u.uid) + '" class="bad">Revoke access</button>' : "") + "</td></tr>";
         }));
       });
     },
@@ -118,9 +115,8 @@ window.ENVIZION_PAYMENT_LINKS = { starter: window.ENVIZION_PAYMENT_LINK, pro: wi
     var t = ev.target.closest("button,[data-google]"); if (!t) return; var d = t.dataset;
     if (d.tab) load(d.tab);
     else if (d.logout !== undefined) auth.signOut();
-    else if (d.sync !== undefined) act(call("sync").then(function (r) { note("Checked " + r.checked + ", changed " + r.changed + "."); }));
-    else if (d.grant) { var plan = prompt("Plan: starter, pro, enterprise (or none to revoke)", "pro"); if (!plan) return; var days = prompt("Days of access (0 = no end date)", "30"); act(call("setPlan", { uid: d.grant, email: d.email, plan: plan.trim(), days: Number(days || 0) }), "Plan updated."); }
-    else if (d.cancel) { if (confirm("Cancel this subscription?" + (d.stripe === "1" ? " This also cancels it in Stripe." : ""))) act(call("cancelSub", { uid: d.cancel, stripe: d.stripe === "1" }), "Subscription cancelled."); }
+    else if (d.grant) { if (!confirm("Grant permanent one-time access manually to this account?")) return; act(call("setPlan", { uid: d.grant, email: d.email, plan: "one_time" }), "One-time access granted."); }
+    else if (d.cancel) { if (confirm("Revoke Envizion Ads access for this account?")) act(call("cancelSub", { uid: d.cancel }), "Access revoked."); }
     else if (d.site) { if (d.op === "delete" && !confirm("Permanently delete this website?")) return; act(call("siteOp", { siteId: d.site, siteOp: d.op }), "Website updated."); }
   });
   $("#lgoogle").addEventListener("click", function () { auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(function (e) { $("#lmsg").textContent = e.message; }); });
