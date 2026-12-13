@@ -23,7 +23,7 @@ const SITE_HEADERS = [
   "verifiedAt", "verificationMethod"
 ];
 const SUB_HEADERS = ["uid", "email", "plan", "status", "stripeCustomerId", "stripeSubscriptionId", "sessionId", "amount", "currency", "currentPeriodEnd", "source", "createdAt", "updatedAt"];
-const PLANS = { one_time: { limit: 1000, amount: 50, currency: "aud" } };
+const PLANS = { one_time: { limit: 50, amount: 50, currency: "aud" } };
 const ONE_TIME_ACCESS_AMOUNT = 50;
 const ONE_TIME_ACCESS_CURRENCY = "aud";
 const AUDIT_HEADERS = ["time", "ownerUid", "siteId", "action", "detail"];
