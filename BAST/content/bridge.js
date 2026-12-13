@@ -10,7 +10,7 @@
       const script=document.createElement("script");
       script.src=chrome.runtime.getURL("content/page-bridge.js");script.async=false;
       const parent=document.documentElement||document.head;
-      if(parent){parent.appendChild(script);script.remove();}
+      if(parent){script.onload=()=>script.remove();script.onerror=()=>script.remove();parent.appendChild(script);}
     } catch { /* Page CSP or browser policy may reject the optional observer. */ }
   }
   function applySettings(next) {
@@ -20,7 +20,10 @@
     if(settings.firewall?.normalizeScroll) {
       const style=document.createElement("style");
       style.id="__bast_protection_style__";
-      style.textContent="html{scroll-behavior:auto!important;overscroll-behavior-y:auto!important}";
+      const rules=[];
+      if(settings.firewall?.normalizeScroll)rules.push("html,body{scroll-behavior:auto!important;overscroll-behavior-y:auto!important}");
+      if(settings.firewall?.restoreSelection)rules.push("body,body *:not(input):not(textarea):not(select):not(button){user-select:text!important;-webkit-user-select:text!important}");
+      style.textContent=rules.join("\\n");
       (document.documentElement||document.head)?.appendChild(style);
     }
   }
@@ -35,6 +38,7 @@
   for(const name of ["contextmenu","copy","cut","selectstart"])document.addEventListener(name,restorePageControl,true);
 
   document.addEventListener("click",event=>{
+    if(pricePickerActive)return;
     const link=event.target?.closest?.("a[href]");
     if(link?.href&&/^https?:/.test(link.href))send("BAST_NAVIGATION_INTENT",{url:link.href});
   },true);

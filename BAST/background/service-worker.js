@@ -153,9 +153,15 @@ async function handleMessage(message,sender) {
     case "BAST_SAVE_PRICE": return await savePrice(message.payload||{});
     case "BAST_DISCARD_ACTIVE_TAB": {
       const tab=await activeTab(); if(!tab?.id)throw new Error("No active tab.");
-      const discarded=await chrome.tabs.discard(tab.id);
-      if(!discarded)throw new Error("The browser could not discard the active tab. Use the browser's task manager or select another tab first.");
-      return {discarded:true};
+      const replacement=await chrome.tabs.create({url:"about:blank",active:true});
+      try {
+        const discarded=await chrome.tabs.discard(tab.id);
+        if(!discarded)throw new Error("The browser declined the discard request.");
+      } catch(error) {
+        await chrome.tabs.remove(replacement.id).catch(()=>{});
+        throw new Error(error?.message||"The browser could not discard this tab.");
+      }
+      return {discarded:true,replacementTabId:replacement.id};
     }
     default: return {ok:false,reason:"Unknown BAST message."};
   }

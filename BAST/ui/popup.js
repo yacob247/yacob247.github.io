@@ -26,6 +26,6 @@ $("save-firewall").addEventListener("click",async()=>{try{await call("BAST_SET_F
 $("capture").addEventListener("click",async()=>{try{const r=await call("BAST_CAPTURE_ACTIVE");$("site-state").textContent=r.title+" saved locally ("+bytes(r.bytes)+").";await refresh()}catch(e){error(e)}});
 $("pick-price").addEventListener("click",async()=>{try{await call("BAST_PICK_PRICE");$("candidate").textContent="Picker active. Return to the page and click a visible price or item label.";$("status").textContent="Select a page element"}catch(e){error(e)}});
 $("price-form").addEventListener("submit",async e=>{e.preventDefault();try{await call("BAST_SAVE_PRICE",{payload:{label:$("item-label").value,amount:$("amount").value,currency:$("currency").value}});$("amount").value="";await refresh()}catch(err){error(err)}});
-$("discard-tab").addEventListener("click",async()=>{try{await call("BAST_DISCARD_ACTIVE_TAB");$("site-state").textContent="Browser accepted the tab discard request."}catch(e){error(e)}});
+$("discard-tab").addEventListener("click",async()=>{try{await call("BAST_DISCARD_ACTIVE_TAB");$("site-state").textContent="This page was discarded. Reopening its tab reloads the website."}catch(e){error(e)}});
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-open]");if(!b)return;try{await call("BAST_OPEN_SNAPSHOT",{id:b.dataset.open})}catch(err){error(err)}});
 refresh();

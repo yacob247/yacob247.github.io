@@ -1,4 +1,4 @@
-export const MAX_SNAPSHOT_BYTES = 360_000;
+export const MAX_SNAPSHOT_BYTES = 300_000;
 export const MAX_SNAPSHOTS = 20;
 export function safePageUrl(value) {
   try {
