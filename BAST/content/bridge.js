@@ -17,13 +17,13 @@
     settings=next||{enabled:false,firewall:{}};
     document.getElementById("__bast_protection_style__")?.remove();
     if(!settings.enabled)return;
-    if(settings.firewall?.normalizeScroll) {
+    if(settings.firewall?.normalizeScroll || settings.firewall?.restoreSelection) {
       const style=document.createElement("style");
       style.id="__bast_protection_style__";
       const rules=[];
       if(settings.firewall?.normalizeScroll)rules.push("html,body{scroll-behavior:auto!important;overscroll-behavior-y:auto!important}");
       if(settings.firewall?.restoreSelection)rules.push("body,body *:not(input):not(textarea):not(select):not(button){user-select:text!important;-webkit-user-select:text!important}");
-      style.textContent=rules.join("\\n");
+      style.textContent=rules.join(" ");
       (document.documentElement||document.head)?.appendChild(style);
     }
   }

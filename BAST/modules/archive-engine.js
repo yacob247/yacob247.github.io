@@ -13,7 +13,8 @@ export function validateSnapshot(snapshot) {
   const url = safePageUrl(snapshot.url);
   if (!url) return { ok: false, reason: "Only HTTP and HTTPS pages can be archived." };
   if (typeof snapshot.html !== "string" || snapshot.html.length < 20) return { ok: false, reason: "Snapshot content is empty." };
-  if (snapshot.html.length > MAX_SNAPSHOT_BYTES) return { ok: false, reason: "Snapshot exceeds the local size limit." };
+  const size = new TextEncoder().encode(snapshot.html).byteLength;
+  if (size > MAX_SNAPSHOT_BYTES) return { ok: false, reason: "Snapshot exceeds the local size limit." };
   return { ok: true, url };
 }
 export function linkMatchesPage(savedUrl, failedUrl) {
