@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>Envizion Ads · Admin</title><style>[hidden]{display:none!important}*{box-sizing:border-box}body{margin:0;font:14px/1.5 Inter,system-ui,sans-serif;background:#f4f6f8;color:#122033}
+.top{display:flex;justify-content:space-between;align-items:center;padding:12px 24px;background:#0a1736;color:#fff}.top b{font-size:16px}.top a{color:#9fc0ff;margin-right:14px}
+nav.tabs{display:flex;gap:6px;padding:12px 24px;background:#fff;border-bottom:1px solid #dbe2ea;flex-wrap:wrap}
+button{font:inherit;cursor:pointer;border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:7px 12px;font-weight:600;color:#122033}button:hover{border-color:#165dca}button.on{background:#165dca;color:#fff;border-color:#165dca}button.bad{color:#a52a37;border-color:#efc3c8}
+main{padding:24px;max-width:1200px;margin:auto}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px}.stat{background:#fff;border:1px solid #dbe2ea;border-radius:12px;padding:16px}.stat b{display:block;font-size:26px}.stat span,.m{color:#64748b;font-size:12px}
+.card,.scroll{background:#fff;border:1px solid #dbe2ea;border-radius:12px;padding:18px}.scroll{padding:0;overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 14px;border-bottom:1px solid #eef2f6;vertical-align:top}th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#64748b}.act{white-space:nowrap}.act button{margin:0 4px 4px 0;font-size:12px;padding:5px 9px}
+.tag{padding:2px 9px;border-radius:99px;background:#eef2f6;font-size:11px;font-weight:700}.tag.active,.tag.verified,.tag.trialing{background:#eaf7f0;color:#16734c}.tag.canceled,.tag.suspended,.tag.past_due{background:#fff0f1;color:#a52a37}.tag.pending{background:#fff7e9;color:#a65a08}
+.note{padding:10px 14px;border-radius:8px;background:#eaf7f0;color:#16734c;margin-bottom:14px}.note.bad{background:#fff0f1;color:#a52a37}
+#login{max-width:380px;margin:80px auto;background:#fff;border:1px solid #dbe2ea;border-radius:14px;padding:28px}#login input{width:100%;padding:10px;margin:0 0 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit}#login button{width:100%;margin-top:6px}</style></head><body>
+<div id="login" hidden><h2 style="margin-top:0">Admin sign in</h2><p class="m">Admin access is by Google sign-in only.</p><button id="lgoogle" class="on" type="button">Sign in with Google</button><p id="lmsg" class="note bad" style="margin-top:12px;background:none;padding:0"></p></div>
+<div id="app" hidden><header class="top"><b>Envizion Ads · Admin</b><span><a href="./">Back to site</a><span id="who"></span> <button data-logout style="margin-left:10px">Log out</button></span></header>
+<nav class="tabs"><button data-tab="overview" class="on">Overview</button><button data-tab="users">Users &amp; access</button><button data-tab="sites">Websites</button><button data-tab="audit">Audit log</button></nav>
+<main><div id="note" class="note" hidden></div><div id="view"></div></main></div>
+<script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
+<script>
+/* Public Firebase web-app configuration. Firebase API keys identify the project;
+   they are not passwords or service-account secrets. */
+window.ENVIZION_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDLeM4MrsA1Q8zq7_QcQfTJKk049vOVOO4",
+  authDomain: "envizionwork.firebaseapp.com",
+  databaseURL: "https://envizionwork-default-rtdb.firebaseio.com",
+  projectId: "envizionwork",
+  storageBucket: "envizionwork.firebasestorage.app",
+  messagingSenderId: "706251024837",
+  appId: "1:706251024837:web:4c931733d3a9f430a703ac",
+  measurementId: "G-9CL929H67Z"
+};
+
+/* Correct deployed Google Apps Script Web App endpoint. */
+window.ENVIZION_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbx8UFl4dbkHWAbZ9jRTRM17_uR3uXbZ6RUyuMSXG33-9q4UKmnrXa-3kq3Rg5YGG_DrVg/exec";
+
+/* Stripe API secret keys are stored in Apps Script Script Properties, never in this page. */
+  </script>
+<script>
+(function () {
+  "use strict";
+  /* Talks to the Apps Script web app with a plain POST (no iframe). The body is sent as text/plain so the browser needs no CORS preflight. */
+  window.EnvizionAppsBridge = {
+    connect: function (url) {
+      url = String(url || "").trim();
+      if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(url)) return Promise.reject(new Error("Add the deployed Google Apps Script /exec URL in index.html."));
+      return Promise.resolve({
+        call: function (request) {
+          return fetch(url, { method: "POST", body: JSON.stringify(request) })
+            .then(function (r) { return r.json(); })
+            .then(function (d) { if (!d || !d.ok) throw new Error((d && d.error) || "The Google Apps Script request failed."); return d.result; })
+            .catch(function (e) { throw new Error(e && e.message === "Failed to fetch" ? "Could not reach Google Apps Script. Check the /exec URL and that the web app is deployed for Anyone." : e.message); });
+        }
+      });
+    }
+  };
+})();
+</script>
+<script>
+(function () {
+  firebase.initializeApp(window.ENVIZION_FIREBASE_CONFIG);
+  var auth = firebase.auth(), $ = function (q) { return document.querySelector(q); }, view = $("#view"), tab = "overview";
+  var esc = function (v) { return String(v == null ? "" : v).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+  function call(op, extra) {
+    return auth.currentUser.getIdToken().then(function (t) {
+      return window.EnvizionAppsBridge.connect(window.ENVIZION_APPS_SCRIPT_URL).then(function (b) {
+        return b.call({ action: "admin", op: op, idToken: t, ...(extra || {}) });
+      });
+    });
+  }
+  function note(t, bad) { var n = $("#note"); n.textContent = t; n.className = "note" + (bad ? " bad" : ""); n.hidden = !t; }
+  function table(head, rows) { return '<div class="scroll"><table><tr>' + head.map(function (h) { return "<th>" + h + "</th>"; }).join("") + "</tr>" + (rows.join("") || '<tr><td colspan="' + head.length + '" class="m">Nothing here yet.</td></tr>') + "</table></div>"; }
+  function tag(t) { return '<span class="tag ' + esc(t) + '">' + esc(t || "—") + "</span>"; }
+  var V = {
+    overview: function () {
+      return call("overview").then(function (o) {
+        view.innerHTML = '<div class="stats">' + [["Users", o.users], ["Websites", o.sites], ["Verified", o.verified], ["Live (enabled)", o.enabled], ["Suspended", o.suspended], ["Paid accounts", o.paidAccounts]].map(function (x) { return "<div class=stat><b>" + x[1] + "</b><span>" + x[0] + "</span></div>"; }).join("") + "</div>" +
+          '<div class="card"><h3>System</h3><p>Stripe API key: ' + (o.stripeConnected ? "✅ connected" : "❌ missing (add STRIPE_SECRET_KEY in Apps Script Script Properties)") + '</p><p>Required one-time payment: <b>AUD $0.50</b></p><p>Recurring billing: <b>disabled</b></p><p class="m">The key needs permission to create and read Checkout Sessions.</p></div>';
+      });
+    },
+    users: function () {
+      return call("users").then(function (r) {
+        view.innerHTML = table(["Email", "Sites", "Access", "Status", "Payment source", "Paid / updated", "Actions"], r.users.map(function (u) {
+          var s = u.sub || {};
+          return "<tr><td>" + esc(u.email) + '<div class="m">' + esc(u.uid) + "</div></td><td>" + u.sites + "</td><td>" + (s.plan === "one_time" ? "One-time" : esc(s.plan || "—")) + "</td><td>" + tag(s.status) + "</td><td>" + esc(s.source || "") + "</td><td>" + (s.createdAt ? new Date(s.createdAt).toLocaleDateString() : "") + '</td><td class="act"><button data-grant="' + esc(u.uid) + '" data-email="' + esc(u.email) + '">Grant access</button>' + (s.status === "active" ? '<button data-cancel="' + esc(u.uid) + '" class="bad">Revoke access</button>' : "") + "</td></tr>";
+        }));
+      });
+    },
+    sites: function () {
+      return call("sites").then(function (r) {
+        view.innerHTML = table(["Website", "Owner", "Status", "Live", "Policy", "Actions"], r.sites.map(function (s) {
+          var id = esc(s.id);
+          return "<tr><td>" + esc(s.hostname) + "</td><td>" + esc(s.ownerEmail) + "</td><td>" + tag(s.status) + "</td><td>" + (s.enabled ? "✅" : "—") + "</td><td>" + esc(s.accessPolicy) + '</td><td class="act">' +
+            (s.status === "suspended" ? '<button data-site="' + id + '" data-op="unsuspend">Unsuspend</button>' : '<button data-site="' + id + '" data-op="suspend" class="bad">Suspend</button>') +
+            (s.status === "verified" ? '<button data-site="' + id + '" data-op="' + (s.enabled ? "disable" : "enable") + '">' + (s.enabled ? "Disable" : "Enable") + "</button>" : "") +
+            '<button data-site="' + id + '" data-op="delete" class="bad">Delete</button></td></tr>';
+        }));
+      });
+    },
+    audit: function () {
+      return call("audit").then(function (r) {
+        view.innerHTML = table(["Time", "Action", "User", "Site", "Detail"], r.events.map(function (e) { return "<tr><td>" + esc(new Date(e.time).toLocaleString()) + "</td><td>" + esc(e.action) + '</td><td class="m">' + esc(e.uid) + '</td><td class="m">' + esc(e.siteId) + '</td><td class="m">' + esc(e.detail) + "</td></tr>"; }));
+      });
+    }
+  };
+  function load(t) {
+    tab = t || tab; note("");
+    document.querySelectorAll("[data-tab]").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === tab); });
+    view.innerHTML = '<p class="m">Loading…</p>';
+    V[tab]().catch(function (e) {
+      if (/Not authorised/.test(e.message)) { $("#app").hidden = true; $("#login").hidden = false; note("", 0); $("#lmsg").textContent = "This account is not authorised. Sign in with Google using the admin account."; auth.signOut(); }
+      else view.innerHTML = '<p class="note bad">' + esc(e.message) + "</p>";
+    });
+  }
+  function act(p, msg) { return p.then(function () { load(); note(msg || "Done."); }).catch(function (e) { note(e.message, 1); }); }
+  document.addEventListener("click", function (ev) {
+    var t = ev.target.closest("button,[data-google]"); if (!t) return; var d = t.dataset;
+    if (d.tab) load(d.tab);
+    else if (d.logout !== undefined) auth.signOut();
+    else if (d.grant) { if (!confirm("Grant permanent one-time access manually to this account?")) return; act(call("setPlan", { uid: d.grant, email: d.email, plan: "one_time" }), "One-time access granted."); }
+    else if (d.cancel) { if (confirm("Revoke Envizion Ads access for this account?")) act(call("cancelSub", { uid: d.cancel }), "Access revoked."); }
+    else if (d.site) { if (d.op === "delete" && !confirm("Permanently delete this website?")) return; act(call("siteOp", { siteId: d.site, siteOp: d.op }), "Website updated."); }
+  });
+  $("#lgoogle").addEventListener("click", function () { auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(function (e) { $("#lmsg").textContent = e.message; }); });
+  auth.onAuthStateChanged(function (u) {
+    if (u && (u.email || "").toLowerCase() !== "yacob13579@gmail.com") { $("#lmsg").textContent = "This account is not authorised."; auth.signOut(); return; }
+    $("#app").hidden = !u; $("#login").hidden = !!u;
+    if (u) { $("#who").textContent = u.email; load("overview"); }
+  });
+})();
+</script></body></html>
