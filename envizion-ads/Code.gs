@@ -593,6 +593,10 @@ function createCheckout_(user) {
   if (existing && existing.status === "pending" && existing.source === "stripe" && existing.sessionId) {
     try {
       var prior = stripe_("get", "/checkout/sessions/" + encodeURIComponent(existing.sessionId));
+      if (prior.status === "complete" && prior.payment_status === "paid") {
+        var confirmed = confirmPayment_(user, existing.sessionId);
+        return { alreadyPaid: true, access: confirmed.access };
+      }
       if (prior.status === "open" && prior.url) {
         return { url: prior.url, sessionId: prior.id, amount: ONE_TIME_ACCESS_AMOUNT, currency: ONE_TIME_ACCESS_CURRENCY };
       }
