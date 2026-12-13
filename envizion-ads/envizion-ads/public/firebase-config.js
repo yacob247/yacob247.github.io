@@ -11,8 +11,8 @@ window.ENVIZION_FIREBASE_CONFIG = {
   measurementId: "G-9CL929H67Z"
 };
 
-/* Deployed Google Apps Script Web App endpoint. */
-window.ENVIZION_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbz2QEpfejVOHN0klR9XIg-XIZwVlUDR4tdfvxeXJwKnYAgaIkNlSQC7obxoLnKvRPVqOQ/exec";
+/* Correct deployed Google Apps Script Web App endpoint. */
+window.ENVIZION_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxf_V1cA2VIlEt2TQLTf8y88dr4R933hoN6_eGpnS6FY1CAGZc1ZSNSEvr7vEAws4dIxA/exec";
 
 /* Public Stripe Payment Link. Do not put secret keys in this file. */
 window.ENVIZION_PAYMENT_LINK = "https://buy.stripe.com/fZu3cnfCY6hBbDBfwugUM06";
