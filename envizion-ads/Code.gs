@@ -356,7 +356,7 @@ function updateSite_(user, id, body) {
     throw new Error("Choose a valid website scope.");
   }
   var accessPolicy = String(body.accessPolicy || s.accessPolicy);
-  if (["open", "alternative", "restricted"].indexOf(accessPolicy) < 0) {
+  if (["open", "alternative", "restricted", "strict"].indexOf(accessPolicy) < 0) {
     throw new Error("Choose a valid visitor access policy.");
   }
   var notice = body.notice || {};
