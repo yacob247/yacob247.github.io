@@ -8,7 +8,7 @@ Envizion Ads is a publisher-installed advertising support and access-notice inte
 - **Google Apps Script** is the hosted data service for publisher website records, verification, settings, and public widget configuration. It automatically creates a Google Sheet owned by the Apps Script account on first use. No server or database needs to be administered.
 - **Stripe** remains external. Publishers can enter their own Stripe Payment Link. Envizion does not collect Stripe passwords, bank information, card numbers, or secret Stripe keys.
 
-The old Cloudflare Worker and D1 files in this repository are legacy code and are not used by the Firebase + Apps Script dashboard.
+This is a single flat folder: `index.html` (dashboard, styles, Firebase config, bridge and app code), `widget.js` (publisher script), `Code.gs` and `Bridge.html` (pasted into Google Apps Script).
 
 ## One-time setup
 
@@ -21,13 +21,13 @@ In Firebase Console for project `envizionwork`:
 3. Under **Authentication → Settings → Authorized domains**, add `yacob247.github.io`.
 4. Save the changes.
 
-The Firebase web configuration is in `public/firebase-config.js`. Its API key and app identifiers are public client configuration, not passwords or service-account credentials. Never add a service-account JSON file, private key, or account password to this repository.
+The Firebase web configuration is in `index.html`. Its API key and app identifiers are public client configuration, not passwords or service-account credentials. Never add a service-account JSON file, private key, or account password to this repository.
 
 ### 2. Create the Apps Script data service
 
 1. Open Google Apps Script and create a new standalone project.
-2. Replace the contents of `Code.gs` with `apps-script/Code.gs` from this repository.
-3. Add a new HTML file named **Bridge** and paste the contents of `apps-script/Bridge.html`.
+2. Replace the contents of `Code.gs` with `Code.gs` from this repository.
+3. Add a new HTML file named **Bridge** and paste the contents of `Bridge.html`.
 4. Select **Deploy → New deployment → Web app**.
 5. Set **Execute as** to your Google account and **Who has access** to **Anyone**.
 6. Deploy and copy the Web App URL ending in `/exec`.
@@ -38,7 +38,7 @@ The first authenticated request creates an `Envizion Ads Publisher Data` spreads
 
 ### 3. Connect the dashboard
 
-Open `public/firebase-config.js` and set:
+Open `index.html`, find `ENVIZION_APPS_SCRIPT_URL` and set:
 
 ```js
 window.ENVIZION_APPS_SCRIPT_URL = "https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec";
