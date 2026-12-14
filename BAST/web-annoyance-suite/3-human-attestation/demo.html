@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Human attestation demo</title>
+<style>:root{color-scheme:light dark}body{font:15px/1.5 system-ui;max-width:680px;margin:6vh auto;padding:0 16px}
+input{width:100%;padding:8px;font:inherit;box-sizing:border-box}button{padding:8px 14px;font:inherit;margin:8px 8px 0 0}
+pre{white-space:pre-wrap;word-break:break-all;background:#8881;padding:10px;border-radius:6px;font-size:12px}</style>
+<h1>Human attestation demo</h1>
+<p>Paste your deployed Apps Script <code>/exec</code> URL. "Get token" solves a small proof-of-work, gets <em>blind-signed</em> tokens, and returns one. "Verify" asks the issuer whether it is valid, without learning who asked.</p>
+<input id="iss" placeholder="https://script.google.com/macros/s/…/exec">
+<button id="get">Get token</button><button id="ver" disabled>Verify token</button>
+<pre id="log">idle</pre>
+<script src="client.js"></script>
+<script>
+const $=id=>document.getElementById(id);let tok;
+$('iss').value=localStorage.getItem('iss')||'';
+const log=s=>$('log').textContent=s;
+$('get').onclick=async()=>{try{
+  localStorage.setItem('iss',$('iss').value.trim());HumanAttest.configure({issuer:$('iss').value.trim()});
+  log('solving proof-of-work + blind issuance…');const t0=performance.now();
+  tok=await HumanAttest.getToken();$('ver').disabled=false;
+  log('token ('+Math.round(performance.now()-t0)+' ms, '+HumanAttest.count()+' left in pool):\n'+tok);
+}catch(e){log('error: '+e.message)}};
+$('ver').onclick=async()=>{try{
+  const r=await fetch($('iss').value.trim(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({a:'verify',token:tok})});
+  log('issuer says: '+JSON.stringify(await r.json())+'\n\n(Real sites call action "redeem" with their REDEEM_KEY, server-side, to spend the token once.)');
+}catch(e){log('error: '+e.message)}};
+</script></html>
