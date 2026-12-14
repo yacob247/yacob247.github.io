@@ -14,11 +14,28 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 python -m playwright install chromium
 python bast.py --help
+python bast.py demo
 ```
 
 On macOS/Linux activate with `source .venv/bin/activate`.
 
 BAST launches its own visible Playwright-managed Chromium window for interactive website tools. It does not attach to, read or modify your normal browser profile. Set `BAST_HOME` to choose where databases, archive blobs and attestation replay records are stored; otherwise BAST uses `~/.bast`.
+
+## Test website
+
+Start the local sample website:
+
+```powershell
+python bast.py demo
+```
+
+Open `http://127.0.0.1:8765` in a second terminal-launched BAST browser:
+
+```powershell
+python bast.py browse http://127.0.0.1:8765 --firewall --governor
+```
+
+The demo provides a test price with structured Product/Offer data, buttons to change price and availability, a 30-entry History API test, an external popup request, custom-protocol link, copy/context-menu/selection interference, and archive navigation pages. Try price monitoring in another terminal with `python bast.py price watch http://127.0.0.1:8765 --interval 5`, then change the price in the browser.
 
 ## 1. Resource & tab-tax governor
 

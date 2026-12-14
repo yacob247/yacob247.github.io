@@ -32,6 +32,10 @@ def build_parser():
     parser=argparse.ArgumentParser(prog="bast",description="BAST independent website tools — no browser extension required.")
     sub=parser.add_subparsers(dest="command",required=True)
 
+    demo=sub.add_parser("demo",help="Start the local BAST demonstration website on 127.0.0.1.")
+    demo.add_argument("--port",type=int,default=8765)
+    demo.set_defaults(func=lambda a:_demo(a))
+
     browse=sub.add_parser("browse",help="Open an interactive managed Chromium window.")
     browse.add_argument("url");browse.add_argument("--firewall",action="store_true")
     browse.add_argument("--governor",action="store_true");browse.add_argument("--allow-popup-origin",action="append",default=[])
@@ -93,6 +97,10 @@ def build_parser():
     attest=sub.add_parser("attest",help="Experimental blind-signed one-use attestation protocol.")
     attest.add_argument("attest_args",nargs=argparse.REMAINDER);attest.set_defaults(func=lambda a:_attest(a))
     return parser
+
+def _demo(args):
+    from tools.demo_server.server import main as demo_main
+    demo_main(args.port)
 
 def _resource_watch(args):
     from tools.resource_governor.engine import watch

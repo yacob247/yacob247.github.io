@@ -18,6 +18,8 @@ Every tool is implemented under `tools/`, with shared browser infrastructure und
 
 ## Quick start
 
+For a visual test environment, run `BAST-SETUP.bat` on Windows, then `BAST-MENU.bat`. Choose **1** to start the local demo site, then choose **2** in a second launcher window to open the demo with the firewall and governor enabled. The demo includes a sample product whose price and stock can be changed, history-push and popup tests, ordinary copy/selection tests, and archive test pages.
+
 Install Python 3.11+, dependencies and the managed Chromium runtime:
 
 ```powershell
@@ -37,6 +39,10 @@ Usage and full commands are in [docs/USAGE.md](docs/USAGE.md). The full one-file
 BAST/
 ├── envizion-ads/                  # Original Envizion Ads project, unchanged
 ├── bast.py                        # Unified CLI
+├── BAST-SETUP.bat                 # Windows dependency installer
+├── BAST-MENU.bat                  # Windows tool menu
+├── BAST-TEST.bat                  # Windows automated test launcher
+├── demo-site/                     # Local browser/price/archive test site
 ├── bast_core/                     # Shared browser runner and local paths
 ├── tools/
 │   ├── resource_governor/

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BAST Local Test Site</title>
+  <script type="application/ld+json" id="product-json">
+  {
+    "@context":"https://schema.org",
+    "@type":"Product",
+    "name":"BAST Demo Headphones",
+    "sku":"BAST-DEMO-001",
+    "offers":{"@type":"Offer","price":"79.95","priceCurrency":"AUD","availability":"https://schema.org/InStock"}
+  }
+  </script>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,Segoe UI,sans-serif;background:#101722;color:#ecf3ff}
+    body{margin:0;line-height:1.6}header{padding:32px 7vw;background:#172538;border-bottom:1px solid #31455e}
+    main{max-width:920px;margin:32px auto;padding:0 22px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
+    section{background:#182536;border:1px solid #344a64;border-radius:14px;padding:20px;margin-bottom:18px}
+    h1,h2{line-height:1.2}h1{font-size:clamp(2rem,5vw,3.2rem);margin:.3em 0}h2{font-size:1.15rem}
+    button,a{font:inherit}button{background:#9ac5ff;color:#102033;border:0;border-radius:8px;padding:10px 14px;margin:4px;cursor:pointer;font-weight:650}
+    a{color:#9ac5ff}code,pre{background:#0b111a;border-radius:6px;padding:3px 6px}output{display:block;padding:10px;background:#0b111a;border-radius:8px;min-height:26px;overflow-wrap:anywhere}
+    .price{font-size:2rem;font-weight:750}.muted{color:#a9bbd0}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  </style>
+</head>
+<body>
+<header>
+  <p class="muted">LOCAL ONLY · BAST DEMONSTRATION</p>
+  <h1>Test the BAST tools</h1>
+  <p>This page is served only from your own computer. It lets you check the browser firewall, price tracker, archive and resource monitor without testing against a real website.</p>
+</header>
+<main>
+  <div class="grid">
+    <section>
+      <h2>1. Price history</h2>
+      <p>BAST Demo Headphones</p>
+      <div class="price" id="visible-price">$79.95 AUD</div>
+      <p id="stock-state" class="muted">In stock</p>
+      <div class="row">
+        <button id="price-down">Set $69.95</button>
+        <button id="price-up">Set $89.95</button>
+        <button id="stock-toggle">Toggle stock</button>
+      </div>
+      <output id="price-log">Structured price: 79.95 AUD</output>
+    </section>
+    <section>
+      <h2>2. Browser controls</h2>
+      <p class="muted">Try these only in a BAST-managed browser window.</p>
+      <button id="history-spam">Push 30 history entries</button>
+      <button id="popup">Request an unapproved popup</button>
+      <button id="copy-test">Copy test text</button>
+      <output id="firewall-log">No test run yet.</output>
+      <p><a href="mailto:test@example.invalid">Try a custom-protocol link</a></p>
+    </section>
+  </div>
+  <section>
+    <h2>3. Ordinary page interaction</h2>
+    <p>Right-click this paragraph and try selecting or copying it. The page deliberately attempts to cancel those browser events, just like a hostile page might.</p>
+    <p id="selectable">BAST lets the user retain control of ordinary browsing actions. This sentence should remain selectable and copyable when the browser firewall is enabled.</p>
+    <p><a href="/article.html">Open the archive test article</a> · <a href="/second.html">Open another test page</a></p>
+  </section>
+  <section>
+    <h2>4. Runtime monitor</h2>
+    <p>The counter updates at a modest rate so the governor has a changing page to observe without deliberately creating a runaway CPU loop.</p>
+    <p>Update count: <strong id="counter">0</strong></p>
+    <output id="runtime-log">The page is active.</output>
+  </section>
+  <section>
+    <h2>5. Quick test commands</h2>
+    <pre>python bast.py browse http://127.0.0.1:8765 --firewall --governor
+python bast.py archive browse http://127.0.0.1:8765
+python bast.py price watch http://127.0.0.1:8765 --interval 5</pre>
+  </section>
+</main>
+<script>
+(() => {
+  const priceNode=document.getElementById("visible-price");
+  const stockNode=document.getElementById("stock-state");
+  const log=document.getElementById("price-log");
+  const firewallLog=document.getElementById("firewall-log");
+  const dataNode=document.getElementById("product-json");
+  let price=79.95, inStock=true, count=0;
+  function publish(){
+    priceNode.textContent="$"+price.toFixed(2)+" AUD";
+    stockNode.textContent=inStock?"In stock":"Out of stock";
+    const product={
+      "@context":"https://schema.org","@type":"Product","name":"BAST Demo Headphones","sku":"BAST-DEMO-001",
+      "offers":{"@type":"Offer","price":price.toFixed(2),"priceCurrency":"AUD","availability":inStock?"https://schema.org/InStock":"https://schema.org/OutOfStock"}
+    };
+    dataNode.textContent=JSON.stringify(product);
+    log.textContent="Structured price: "+price.toFixed(2)+" AUD · "+(inStock?"InStock":"OutOfStock");
+  }
+  document.getElementById("price-down").addEventListener("click",()=>{price=69.95;publish()});
+  document.getElementById("price-up").addEventListener("click",()=>{price=89.95;publish()});
+  document.getElementById("stock-toggle").addEventListener("click",()=>{inStock=!inStock;publish()});
+  document.getElementById("history-spam").addEventListener("click",()=>{
+    let passed=0;
+    for(let i=0;i<30;i++){
+      try{history.pushState({demo:i},"","#demo-"+i);passed++}
+      catch(e){break}
+    }
+    firewallLog.textContent="Page requested 30 history entries. Browser accepted: "+passed+". If BAST firewall is active, calls above its configured limit should be blocked.";
+  });
+  document.getElementById("popup").addEventListener("click",()=>{
+    const result=window.open("https://example.org","_blank");
+    firewallLog.textContent=result===null?"Popup request was blocked.":"Popup request was allowed by this browser session.";
+  });
+  document.getElementById("copy-test").addEventListener("click",async()=>{
+    try{await navigator.clipboard.writeText("BAST clipboard test");firewallLog.textContent="Clipboard write requested. Check clipboard permissions."}
+    catch(e){firewallLog.textContent="Clipboard API unavailable here; select the paragraph above and press Ctrl+C instead."}
+  });
+  for(const type of ["contextmenu","copy","cut","selectstart","wheel"]){
+    document.addEventListener(type,event=>{event.preventDefault()}, {capture:true,passive:false});
+  }
+  setInterval(()=>{count++;document.getElementById("counter").textContent=count},100);
+  publish();
+})();
+</script>
+</body>
+</html>
