@@ -1,55 +1,76 @@
-# BAST — Browser Autonomy & Stability Technologies
+# BAST — Browser Autonomy & Stability Tools
 
-BAST is one integrated Chromium Manifest V3 extension for safer, more predictable browsing. Its shared content bridge runs on ordinary HTTP(S) pages (after the user grants site access), its service worker coordinates every module, and its popup is the single control centre.
+**BAST** is a collection of independent, runnable desktop and command-line tools for systemic website problems. It is **not a browser extension**.
 
-## Repository layout
+Every tool is implemented under `tools/`, with shared browser infrastructure under `bast_core/`. The single command-line entry point is `bast.py`. Tools that need to interact with websites use a separate, visible Playwright-managed Chromium session rather than modifying your normal browser profile.
+
+## Tools
+
+| Tool | Folder | What it does |
+|---|---|---|
+| Resource & Tab-Tax Governor | `tools/resource_governor/` | Samples renderer task time, JS heap and DOM counts; applies a user-set CPU throttle and optional tab-close policy. |
+| Browser-Behaviour Firewall | `tools/browser_firewall/` | Protects scroll, copy, context menu and selection; limits History API spam; blocks unapproved popups and custom protocols in the managed browser. |
+| CDN & Bot-Defence Diagnostics | `tools/cdn_diagnostics/` | Tests HTTP responses, redirects, edge headers, TLS certificates and common challenge indicators. |
+| Archive & Link Resilience | `tools/archive_engine/` | Captures sanitised static HTML, stores SHA-256 content-addressed blobs, verifies links and restores saved copies. |
+| Platform Portability Auditor | `tools/portability_auditor/` | Inventories local formats, hashes files and creates export bundles from accessible non-DRM files. |
+| Price & Offer Integrity Auditor | `tools/price_auditor/` | Extracts structured prices, captures terms/shipping you supply, keeps history and compares changes. |
+| Blind-Signed Attestation Prototype | `tools/attestation/` | Demonstrates one-use RSA blind-signed tokens with audience, nonce, expiry and replay checking. |
+
+## Quick start
+
+Install Python 3.11+, dependencies and the managed Chromium runtime:
+
+```powershell
+cd BAST
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python -m playwright install chromium
+python bast.py --help
+```
+
+Usage and full commands are in [docs/USAGE.md](docs/USAGE.md). The full one-file collection specification is [BAST-SYSTEM-COLLECTION.md](BAST-SYSTEM-COLLECTION.md).
+
+## Repository structure
 
 ```
 BAST/
-├── envizion-ads/                 # Unchanged copy of the existing Envizion Ads project
-├── background/service-worker.js  # Shared coordinator and local data store
-├── content/                      # One page bridge + isolated content bridge
-├── integrations/                 # Optional page-event adapter for Envizion Ads
-├── modules/                      # Resource, behaviour, archive, price and attestation logic
-├── ui/                           # One dashboard and safe archive viewer
-├── docs/                         # Design, privacy, limits and installation
-└── tests/                        # Dependency-free module tests
+├── envizion-ads/                  # Original Envizion Ads project, unchanged
+├── bast.py                        # Unified CLI
+├── bast_core/                     # Shared browser runner and local paths
+├── tools/
+│   ├── resource_governor/
+│   ├── browser_firewall/
+│   ├── cdn_diagnostics/
+│   ├── archive_engine/
+│   ├── portability_auditor/
+│   ├── price_auditor/
+│   └── attestation/
+├── tests/
+├── docs/
+├── requirements.txt
+├── pyproject.toml
+└── BAST-SYSTEM-COLLECTION.md
 ```
 
-The original repository path `/envizion-ads/` is intentionally retained so the existing GitHub Pages URL continues working. The copy at `BAST/envizion-ads/` reuses the exact existing Git blobs; no Envizion Ads file is edited by this project.
+The repository's original root-level `envizion-ads/` folder remains in place for the existing published URL. The `BAST/envizion-ads/` folder is an exact copy using the original six Git blobs. No Envizion Ads source is modified.
 
-## Integrated operating model
+## Important capability boundaries
 
-1. Install BAST once as an unpacked extension in Chrome or Edge.
-2. Grant the requested HTTP/HTTPS site access in the browser's extension-permission screen.
-3. BAST injects one content bridge into each permitted page. It reports local performance summaries, watches for repeated History API pushes, and provides user-invoked page actions.
-4. The service worker coordinates the modules, stores snapshots and price observations locally, and returns per-origin settings.
-5. The popup is the single dashboard. Protections are opt-in per origin; resource monitoring is passive. The extension does not silently rewrite page content, upload browsing data, or run remote services.
+- Chromium exposes renderer task-time and JavaScript heap measurements, not reliable hard per-origin GPU or RAM quotas. The governor throttles the managed tab and can optionally close it; it cannot safely terminate arbitrary individual scripts in ordinary Chrome tabs.
+- The firewall applies only inside the visible BAST-managed Chromium window. It does not alter your normal Chrome/Edge browsing session.
+- CDN diagnostics are transparent diagnostics, not anti-bot evasion.
+- Archives are static sanitized snapshots, not complete mirrors of authenticated or DRM-controlled applications.
+- Portability export skips potential DRM licence containers; use authorised provider export.
+- Price differences are observations, not proof of discrimination.
+- Blind-signed tokens hide token details from the issuer but do not prove humanity. The attestation prototype is not independently audited.
 
-## Current implemented capabilities
+## Local data
 
-- **Resource & tab governor (advisory):** observes Long Tasks, approximate Chromium JS heap usage, DOM size and third-party resource origins. It assigns a pressure level and provides a user-triggered tab discard action. Chromium does not expose a general per-origin CPU/GPU/memory quota API to extensions, so BAST does not claim to hard-cap a site's processes or terminate its scripts.
-- **Behaviour firewall (best effort):** per-origin opt-in protection against page-level handlers that suppress context menus, copying or text selection, plus scroll-style normalisation and History API pressure alerts. It does not take over Ctrl+F, browser navigation keys, or the browser's own history controls.
-- **CDN/privacy diagnostics:** reports third-party resource origins and runtime observations. It does not spoof TLS/JA4, canvas/WebGL fingerprints, user gestures, CAPTCHA outcomes, or anti-abuse signals; it does not evade a site's bot defence or access controls.
-- **Local archive:** a user explicitly captures the current page. The capture removes executable scripts, forms, frames, event-handler attributes and external resource references before storing a bounded HTML snapshot locally. Navigation failures are recorded and the dashboard can show matching saved snapshots as a manual recovery route.
-- **Price integrity ledger:** the user selects a visible page element and confirms an item label and numeric price. BAST stores dated observations locally and compares later entries; it does not infer personalised pricing or claim a price change is proof of discrimination.
-- **Attestation readiness:** documents a consent-based relying-party integration point. A real privacy-preserving human/reputation credential requires a participating website, published protocol, verifier and threat model. BAST does not forge human proofs or make unsupported claims about being a verified human.
-- **Envizion Ads adapter:** an optional event bridge allows a website component to request BAST status and receive status events. The existing Envizion Ads source files remain unchanged; a page must explicitly consume the documented event contract to display BAST data.
+Set `BAST_HOME` to choose the local data directory. Otherwise BAST uses `~/.bast`. No analytics or telemetry endpoint is configured.
 
-## Install
+Run tests:
 
-See [docs/INSTALLATION.md](docs/INSTALLATION.md). This initial release targets Chrome/Edge desktop with Manifest V3. Browser-internal pages, extension stores, PDF viewers and other browser-restricted pages are outside the extension API's reach.
-
-## Privacy and safety
-
-See [docs/PRIVACY.md](docs/PRIVACY.md) and [docs/TECHNICAL_LIMITS.md](docs/TECHNICAL_LIMITS.md). All archive and price data stays in browser extension storage unless the user manually exports it through browser developer tools or a future explicit export feature. No analytics endpoint or third-party service is configured.
-
-## Verification
-
-Run the module tests from this folder with Node.js:
-
-```bash
-node --test tests/core.test.js
+```powershell
+python -m unittest discover -s tests -v
 ```
-
-BAST is an initial working platform, not a claim that browser vendors expose capabilities they do not provide. See the technical limits before relying on a module for critical work.

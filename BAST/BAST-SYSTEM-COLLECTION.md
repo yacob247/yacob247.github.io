@@ -1,140 +1,320 @@
-# BAST — Complete System Collection and Integrated Engineering Specification
+# BAST — Browser Autonomy & Stability Technologies
+## Complete system collection, problem catalogue and implementation specification
 
+**Acronym:** BAST  
 **Full name:** Browser Autonomy & Stability Technologies  
-**Short name:** BAST  
-**Release target:** Chromium Manifest V3 integrated extension  
-**Operating principle:** one installed extension, one shared website bridge, one coordinator and one control centre.
-
-This is the compiled master document for the entire collection. The individual source files under `background/`, `content/`, `modules/`, `integrations/` and `ui/` implement the initial platform. This document preserves the original problem catalogue and defines how the systems work together, what is live in release 0.1, and what requires browser-vendor or website cooperation.
-
----
-
-## Part I — Deep systemic annoyances beyond simple DOM blockers
-
-### 1. Silent background CPU/GPU and memory drain
-Heavy single-page applications, unthrottled WebGL/Canvas loops, bloated telemetry scripts and runaway background tabs can consume resources and increase heat even when a tab is not visible. The key problem is not merely a slow page; it is an absence of transparent per-origin resource accountability.
-
-### 2. Hijacked browser mechanics: scrolljacking and history pollution
-Some sites replace ordinary scrolling with custom motion, repeatedly manipulate History API state, or intercept context menus, copying and text selection. This can make normal browser controls unreliable and reduce the user's ability to leave, inspect or use content.
-
-### 3. Hostile CDN and bot-defence fingerprinting
-Edge firewalls and anti-abuse systems may challenge or reject legitimate privacy tools, VPN users or automated accessibility/testing tools. Fingerprint-based systems may consider canvas, WebGL, TLS characteristics and behavioural signals. BAST's role is diagnosis and legitimate integration—not deception or bypass.
-
-### 4. Link rot and ephemeral knowledge
-References can become unavailable because a domain expires, a page is removed, a social post disappears or a site changes its route. A useful resilience layer needs user-controlled preservation, integrity metadata and a clear distinction between a live page and a saved historical copy.
-
-### 5. Platform lock-in and walled-garden format traps
-Some content is tied to proprietary applications, export-restricted formats or DRM-controlled media. BAST can document ownership and portability problems and preserve ordinary web pages the user is permitted to save. It must not defeat DRM or access controls.
-
-### 6. Dynamic pricing and inventory theatre
-Prices, offers and availability can vary between sessions or change after a promotion expires. A trustworthy audit needs dated observations, comparable item identity, currency, terms and clear evidence—not a guess based on one screen.
+**Project type:** Independent local software tools, not a browser extension.  
+**Common interface:** One Python command-line entry point (`bast.py`) with independent programs under `tools/`.  
+**Website access:** Visible Playwright-managed Chromium sessions for tools that need to interact with pages. Other tools work directly with explicit URLs or user-selected local files.  
+**Local state:** SQLite databases and content-addressed files under `BAST_HOME` or `~/.bast`.
 
 ---
 
-## Part II — Required systems and their shared integration
+# Part I — Deep systemic annoyances beyond simple DOM blockers
 
-### A. Integrated browser core
-All modules share the same extension identity and configuration store. The service worker coordinates messages, the content bridge interacts with the currently loaded website, and the popup is the common control surface. Site controls are keyed by origin and are explicitly enabled by the user.
+## 1. Silent background CPU/GPU and memory drain
 
-**Live in 0.1:** Manifest V3 extension scaffold, content bridge on ordinary HTTP/HTTPS pages, shared service worker, per-origin settings and dashboard.
+Heavy single-page applications, unthrottled WebGL/Canvas loops, bloated telemetry scripts and runaway background tabs can consume resources and increase thermal load even when a tab is not visible. The systemic problem is the lack of meaningful per-origin resource accountability.
 
-**Not in scope:** browser-internal pages, extension stores, built-in PDF viewers, pages where the browser refuses extension access, or sites for which the user has not granted host access.
+## 2. Hijacked browser mechanics: scrolljacking and history pollution
 
-### B. True resource and tab-tax governor
-**Problem coverage:** background CPU use, long main-thread tasks, memory pressure, excessive DOM growth and third-party resource proliferation.
+Websites can replace ordinary scrolling with custom motion, repeatedly manipulate History API state, suppress context menus, interfere with copy/cut or disable text selection. The result is reduced control over navigation and ordinary browser functionality.
 
-**0.1 implementation:** sample Long Tasks and resource timing in the page; collect Chromium's approximate `performance.memory` value when available; count DOM nodes and unique third-party origins; score the resulting page-level signals; expose a user-triggered tab discard action.
+## 3. Hostile CDN and bot-defence fingerprinting
 
-**Designed extension points:** trend history, tab comparisons, per-origin warning thresholds and a user-selected policy for when a tab should be suggested for discard.
+Edge firewalls and anti-abuse systems can challenge legitimate privacy tools, VPN users and automated accessibility/testing clients. Signals can include TLS characteristics, browser APIs, canvas/WebGL and behavioural telemetry. The intended solution is transparent compatibility diagnosis and legitimate site-owner integration—not fingerprint spoofing or bypass.
 
-**Hard boundary:** a normal extension cannot impose a strict per-origin CPU scheduler budget, GPU command budget or memory quota on an arbitrary renderer. It cannot reliably kill a rogue site's individual JavaScript loop. Browser-managed tab discard or closing a tab is not the same as a true process governor. The interface must call this advisory until browser APIs provide enforceable quotas.
+## 4. Link rot and ephemeral knowledge
 
-### C. Browser-behaviour firewall
-**Problem coverage:** scroll hijacking, right-click suppression, copy/cut suppression, text-selection suppression and repeated History API pushes.
+Citations, tutorials, documentation and social posts can disappear because a domain expires, a page is removed or a route changes. Resilience requires user-controlled preservation, integrity checks, link verification and clear identification of a historical snapshot.
 
-**0.1 implementation:** per-origin opt-in CSS normalisation; capture-phase event handling to stop site handlers from suppressing context menu, copy/cut and selection events; a main-world observer that detects unusually frequent `history.pushState` calls and reports pressure.
+## 5. Platform lock-in and walled-garden format traps
 
-**Designed extension points:** configurable rules by origin, exceptions for web applications that rely on custom interactions, a reviewable event log and compatibility tests.
+Content may be tied to proprietary applications, non-exportable formats or DRM-controlled media. The solution is to identify portability risks, inventory files, package formats the user can lawfully access and point to authorised export methods. The system does not break DRM or access controls.
 
-**Hard boundary:** this is best effort, not a browser-level firewall. Sites can use alternative mechanisms, the browser may restrict injection, and BAST does not take over Ctrl+F or Back/Forward shortcuts. A page that traps navigation should be reported, not silently rewritten by BAST.
+## 6. Dynamic pricing and inventory theatre
 
-### D. CDN, privacy and bot-defence diagnostics
-**Problem coverage:** third-party dependencies, legitimate privacy-tool compatibility and opaque security challenges.
-
-**0.1 implementation:** identify third-party resource origins from page Performance APIs and display them as local diagnostic signals.
-
-**Designed extension points:** explain which resources failed, distinguish a browser permission problem from a site challenge, and provide an opt-in integration endpoint for site operators.
-
-**Hard boundary:** no TLS/JA4 spoofing, canvas/WebGL fingerprint spoofing, forged gestures, CAPTCHA solving, stealth scraping or circumvention of access control. A site owner must provide a legitimate authentication or anti-abuse verification mechanism for an automated client.
-
-### E. Automatic archive and link-resilience engine
-**Problem coverage:** expired links, removed references and changed pages.
-
-**0.1 implementation:** capture a page only when the user asks. Remove scripts, forms, frames, embedded objects, inline event handlers, style attributes and external resource references. Store a bounded snapshot locally. When a navigation error is observed, compare the failed destination with links in saved snapshots and show a manual recovery entry.
-
-**Designed extension points:** preview-before-save, content hashes, visible capture timestamps, retention and delete controls, explicit export, and archive indexes.
-
-**Hard boundary:** the initial system does not create a complete offline mirror. It will not preserve authenticated application state, hidden page data, cross-origin frames, external assets, DRM streams or script-driven interactions. A static snapshot is labelled as a historical copy, not a live authoritative page.
-
-### F. Price and offer integrity auditor
-**Problem coverage:** changed prices and terms, expired discounts and inconsistent offer presentation.
-
-**0.1 implementation:** the user selects visible text, confirms an item name and numeric amount, and saves a dated local observation. Later captures for the same site/item/currency are compared to show the observed delta.
-
-**Designed extension points:** structured product data from cooperating merchants, tax/shipping/term fields, stock status and comparison across sessions or explicitly selected locations.
-
-**Hard boundary:** generic pages do not expose a trustworthy universal schema. The extension must not infer discriminatory intent or call a price difference proof of personalised pricing. No automated checkout or purchase actions are included.
-
-### G. Privacy-preserving human/reputation attestation
-**Problem coverage:** legitimate users being forced into repetitive anti-abuse challenges and privacy-hostile fingerprinting.
-
-**0.1 implementation:** a documented integration-readiness module and safeguards. It does not claim to authenticate a human.
-
-**Required future protocol:** a participating relying party, published challenge format, verifier, key lifecycle, origin binding, expiration, revocation plan, privacy analysis and independent security review. Any proof must be voluntary, purpose-limited and user-approved.
-
-**Hard boundary:** no fake human proofs, CAPTCHA bypass or impersonation. A credential should prove only the property that its issuer and verifier actually establish.
-
-### H. Envizion Ads integration
-Envizion Ads is included as a directory inside BAST using the exact same Git blobs as the existing root `envizion-ads/` project. A page adapter exposes a small event contract so a participating Envizion component can request BAST status or consume runtime status events. The existing Envizion Ads source is not modified in this release.
-
-The original `/envizion-ads/` location remains in the repository to preserve the currently published site route. The copy inside `/BAST/envizion-ads/` is byte-for-byte the same Git blob content, not a second modified implementation.
+Prices, promotional terms, availability and shipping may vary across visits or sessions. Auditing requires dated observations, comparable product identity, currency, terms and stock data, with explicit evidence rather than assumptions about intent.
 
 ---
 
-## Part III — Shared operating flow
+# Part II — The serious tools
 
-1. The browser loads an HTTP/HTTPS page for which the user has granted BAST site access.
-2. The content bridge starts in the isolated extension world; an optional minimal page-world observer reports History API pressure.
-3. The bridge sends small local metric summaries to the service worker. It does not transmit browsing telemetry to a server.
-4. The service worker resolves the origin's settings and returns them to the content bridge.
-5. The user can enable or disable the behaviour protections for that origin.
-6. A user can explicitly request an archive capture or start a price-element picker.
-7. The service worker validates the request, applies local size and URL restrictions, and writes the record to extension storage.
-8. The popup reads the shared state and shows performance, protection settings, snapshots, failures, price history and attestation readiness.
+## Tool 1 — True Resource & Tab-Tax Governor
+**Directory:** `tools/resource_governor/`
 
-No module operates as an unrelated application. They share the same origin identity, message channel, storage area and user-facing control centre.
+### Objective
+Provide visibility and enforceable user-selected limits within a BAST-managed browser session so one page cannot silently consume an unlimited share of the managed browser's resources.
+
+### Implemented features
+- Connects to Chromium's DevTools Protocol for each managed page.
+- Samples renderer `TaskDuration` and estimates CPU percentage against one renderer core.
+- Samples JavaScript heap size and DOM node count.
+- Applies configurable thresholds for renderer CPU and JS heap.
+- Applies 2.5× renderer CPU throttling when a configured threshold is exceeded.
+- Restores normal CPU rate when the measured pressure falls below thresholds.
+- Offers an explicit `--auto-close` policy to close a managed tab whose JavaScript heap exceeds the selected limit.
+- Prints timestamped runtime samples and the action taken.
+
+### Example
+```powershell
+python bast.py resource watch https://example.com --cpu-budget 70 --heap-budget-mb 500
+```
+
+### Engineering boundary
+The browser does not provide a reliable hard per-origin GPU-memory quota or a safe API to kill arbitrary JavaScript in a user's normal browser. The tool therefore throttles the managed renderer and can close its tab by explicit policy. GPU usage, background wakeups and whole-system process memory are not claimed as per-site measurements.
+
+## Tool 2 — Browser-Behaviour Firewall
+**Directory:** `tools/browser_firewall/`
+
+### Objective
+Give users predictable browser behaviour within a browser session they launch and control through BAST.
+
+### Implemented features
+- Ignores page-script cancellation attempts for trusted context-menu, copy, cut and selection events.
+- Can normalise native scroll behaviour and ignore page-script cancellation of wheel/touch scroll events.
+- Counts calls to `history.pushState` in a rolling 60-second window and stops pushes above the selected threshold.
+- Blocks `window.open` requests to origins not explicitly trusted, apart from same-origin popups.
+- Blocks unapproved newly opened tabs and windows at the Playwright context boundary.
+- Blocks custom-protocol links such as application-specific URI schemes by default.
+- Emits local page events for diagnostic visibility.
+- Supports origin allowlists for popups and an explicit history-push threshold.
+
+### Example
+```powershell
+python bast.py firewall browse https://example.com --history-limit 12 --allow-popup-origin https://login.example.com
+```
+
+### Engineering boundary
+The firewall operates only in the separate BAST-managed Chromium window. It is not an extension and does not reach into the user's normal browser profile. Blocking abusive History API pushes can affect single-page applications; users can close the managed session to return to ordinary site behaviour. Ctrl+F and native browser Back/Forward shortcuts are not intercepted.
+
+## Tool 3 — CDN & Bot-Defence Diagnostics
+**Directory:** `tools/cdn_diagnostics/`
+
+### Objective
+Explain what an ordinary client receives from a website/CDN and identify likely compatibility failures.
+
+### Implemented features
+- Performs a transparent HTTP GET and follows redirects.
+- Reports status code, final URL and redirect chain.
+- Records common CDN/edge response headers.
+- Inspects the TLS certificate subject, issuer, expiry and negotiated protocol.
+- Searches returned HTML for common Cloudflare, CAPTCHA and generic access-denied challenge markers.
+- Emits a JSON report suitable for later comparison.
+
+### Example
+```powershell
+python bast.py cdn check https://example.com --output report.json
+```
+
+### Engineering boundary
+A remote server does not reveal all of its private risk-scoring inputs. This tool does not calculate or spoof JA4, canvas/WebGL fingerprints, browser identity, behavioural signals or CAPTCHA responses. It does not evade a firewall or access control.
+
+## Tool 4 — Automatic Archive & Link-Resilience Engine
+**Directory:** `tools/archive_engine/`
+
+### Objective
+Preserve user-selected public web pages as verifiable local snapshots and identify links that later decay.
+
+### Implemented features
+- Captures an HTML document through HTTP or a rendered Chromium page.
+- Removes executable scripts, stylesheets, forms, input controls, frames, embedded objects, external media references and inline event handlers.
+- Removes common tracking and sensitive URL parameters from saved links.
+- Computes SHA-256 for the sanitised document.
+- Stores content-addressed HTML blobs and metadata in local SQLite.
+- Records outbound links found in the saved page.
+- Checks recorded links using HEAD with a range-GET fallback when HEAD is unsupported.
+- Records the last status and check time for each link.
+- Finds saved snapshots for a requested URL and opens or exports a static local copy.
+- Verifies the blob hash before export.
+
+### Examples
+```powershell
+python bast.py archive capture https://example.com/article
+python bast.py archive capture https://example.com/app --rendered
+python bast.py archive verify-links --limit 100
+python bast.py archive recover https://example.com/article
+python bast.py archive open 1
+```
+
+### Engineering boundary
+An HTML snapshot is not a complete archive of a dynamic application. External images/media, authenticated state, scripts, API calls, cross-origin frames and DRM-protected streams are not mirrored. Visible personal information can remain in page text; sensitive pages should not be archived.
+
+## Tool 5 — Platform Portability Auditor
+**Directory:** `tools/portability_auditor/`
+
+### Objective
+Inventory local files, identify formats that may be hard to migrate and produce a portable package of ordinary readable files.
+
+### Implemented features
+- Recursively inventories a user-selected directory without following symlinks.
+- Records format, MIME type, size and SHA-256.
+- Identifies common document/media/archive formats.
+- Flags likely DRM or licence containers such as ACSM, LCPL and potentially protected Kindle formats.
+- Builds a ZIP bundle containing copyable files with their relative paths preserved.
+- Includes a JSON manifest with hashes and explicit reasons for excluded files.
+- Never decrypts or modifies the originals.
+
+### Examples
+```powershell
+python bast.py portability scan "C:\Users\You\Documents" --output inventory.json
+python bast.py portability export "C:\Users\You\Documents" --output portable-bundle.zip
+```
+
+### Engineering boundary
+File extensions are indicators, not definitive DRM detection. The tool does not remove DRM, circumvent restrictions or make legal judgements about ownership. Potentially protected files are listed for authorised export through the publisher or provider.
+
+## Tool 6 — Price & Offer Integrity Auditor
+**Directory:** `tools/price_auditor/`
+
+### Objective
+Build an evidence-based history of visible product price and offer changes across visits.
+
+### Implemented features
+- Reads Schema.org Product/Offer JSON-LD.
+- Reads product price metadata such as OpenGraph/product price tags.
+- Supports a CSS selector for a visible price when structured data is absent.
+- Supports rendered capture for JavaScript-heavy pages.
+- Records URL, product label, numeric amount, currency, availability, observation time and user-supplied terms/shipping.
+- Compares new observations against the previous observation for the same canonical URL, label and currency.
+- Reports price direction, absolute and percentage change, and changes to terms, shipping or availability.
+
+### Examples
+```powershell
+python bast.py price capture https://store.example/product
+python bast.py price capture https://store.example/product --rendered --selector ".current-price" --terms "Offer ends 31 December" --shipping "Standard shipping $8"
+python bast.py price compare https://store.example/product
+```
+
+### Engineering boundary
+Structured data may be absent or stale, and pages can vary by session, currency or location. Price differences are evidence of changed observations, not proof of personalised discrimination, bait-and-switch intent or unlawful conduct. Automated purchasing is not part of this tool.
+
+## Tool 7 — Cryptographic Human & Reputation Attestation Prototype
+**Directory:** `tools/attestation/`
+
+### Objective
+Demonstrate a privacy-preserving one-use token flow in which an issuer can sign a token without seeing its final serial or claims.
+
+### Implemented features
+- Generates per-audience, per-scope RSA signing keypairs.
+- Encrypts issuer private keys at rest with a user-provided password.
+- Generates relying-party challenges with random nonces and expiry.
+- Creates client-side token payloads containing audience, scope, nonce, random serial and expiry.
+- Blinds the token representative before sending the signing request.
+- Lets the issuer sign the blinded representative without seeing the final token contents.
+- Unblinds the signature on the client and verifies it locally.
+- Verifies audience, scope-bound key identifier, challenge nonce, expiry and signature.
+- Stores redeemed serials in SQLite to reject replay.
+
+### Example workflow
+```powershell
+$env:BAST_ATTEST_KEY_PASSWORD = "use-a-long-random-local-secret"
+python bast.py attest keygen --audience https://relying-party.example --scope access
+python bast.py attest challenge --audience https://relying-party.example --out challenge.json
+python bast.py attest prepare --challenge challenge.json --scope access --state client-state.json --request-out blind-request.json
+python bast.py attest blind-sign --audience https://relying-party.example --scope access --request blind-request.json --out issuer-response.json
+python bast.py attest unblind --state client-state.json --response issuer-response.json --out token.json
+python bast.py attest verify --token token.json --challenge challenge.json
+```
+
+### Engineering boundary
+This is an experimental RSA full-domain-hash blind-signature protocol implementation, not a standards-certified Privacy Pass deployment and not independently audited. Blind issuance hides token contents from the signer; it does not prove that a holder is human. A scope like `human-verified` is meaningful only when a trusted issuer separately performs and documents the required eligibility checks. A distributed verifier needs shared replay storage and key management.
 
 ---
 
-## Part IV — Repository map
+# Part III — Shared website interaction model
 
-- `manifest.json`: extension permissions, page matching, background and popup registration.
-- `background/service-worker.js`: shared command router, local storage and browser navigation events.
-- `content/bridge.js`: page telemetry, per-origin protections, user-driven page capture and price selection.
-- `content/page-bridge.js`: minimal main-world History API pressure observer.
-- `modules/resource-governor.js`: runtime pressure scoring.
-- `modules/behavior-firewall.js`: safe policy defaults and validation.
-- `modules/archive-engine.js`: URL and snapshot validation.
-- `modules/price-integrity.js`: amount normalisation and observation comparison.
-- `modules/attestation.js`: honest readiness state and integration safeguards.
-- `integrations/envizion-ads-bridge.js`: optional page-event adapter.
-- `ui/popup.*`: single integrated control centre.
-- `ui/archive-viewer.*`: isolated, script-disabled local snapshot viewer.
-- `docs/`: installation, privacy, roadmap and technical limits.
-- `tests/core.test.js`: pure module tests.
+The tools that need a live page use Playwright and Chromium DevTools Protocol. BAST launches a separate visible browser instance. The user can browse, click, scroll and interact normally inside that instance. Resource monitoring and behaviour protection attach to its managed tabs. No extension is installed, and the user's existing Chrome/Edge profile is not modified or read.
 
-## Part V — Release gates
+Other tools do not need to run inside the browser:
+- CDN diagnostics make an explicit HTTP/TLS request.
+- Archive capture can use direct HTTP or a rendered headless page.
+- Portability auditing works on user-selected local files.
+- Price capture uses direct HTTP or rendered page data.
+- Attestation runs locally and exchanges blind request/response files.
 
-A capability is not marked complete merely because a folder exists. Each future subsystem must include working code, permission rationale, failure handling, privacy documentation, automated tests and manual browser compatibility tests. Features that require browser-vendor APIs or website-owner cooperation remain clearly labelled as integration-required until those dependencies exist.
+All persistent data is local beneath `BAST_HOME` or `~/.bast`. There is no remote telemetry endpoint.
 
-**Current status:** integrated 0.1 foundation committed on the BAST working branch. The platform is installable in principle after repository checkout, but it must still be validated in a real Chrome/Edge profile and hardened through the 0.2 test plan.
+---
+
+# Part IV — Directory structure
+
+```
+BAST/
+├── envizion-ads/                  # Exact copy of original Envizion Ads files
+├── bast.py                        # Unified command-line entry point
+├── bast_core/
+│   ├── __init__.py
+│   ├── paths.py
+│   └── browser.py
+├── tools/
+│   ├── resource_governor/
+│   │   ├── __init__.py
+│   │   └── engine.py
+│   ├── browser_firewall/
+│   │   ├── __init__.py
+│   │   ├── policy.py
+│   │   └── runner.py
+│   ├── cdn_diagnostics/
+│   │   ├── __init__.py
+│   │   └── check.py
+│   ├── archive_engine/
+│   │   ├── __init__.py
+│   │   ├── store.py
+│   │   └── rendered.py
+│   ├── portability_auditor/
+│   │   ├── __init__.py
+│   │   └── audit.py
+│   ├── price_auditor/
+│   │   ├── __init__.py
+│   │   ├── engine.py
+│   │   └── rendered.py
+│   └── attestation/
+│       ├── __init__.py
+│       └── issuer.py
+├── tests/
+│   └── test_tools.py
+├── docs/
+│   ├── USAGE.md
+│   ├── ARCHITECTURE.md
+│   └── SECURITY.md
+├── requirements.txt
+├── pyproject.toml
+├── README.md
+└── BAST-SYSTEM-COLLECTION.md
+```
+
+The root-level repository `envizion-ads/` remains unchanged for its existing site route. `BAST/envizion-ads/` contains the same six source files with matching original Git blob IDs.
+
+---
+
+# Part V — Installation and verification
+
+Python 3.11 or newer is required. From inside the BAST directory:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python -m playwright install chromium
+python bast.py --help
+python -m unittest discover -s tests -v
+```
+
+Choose a custom local storage directory with the `BAST_HOME` environment variable.
+
+---
+
+# Part VI — Development and release criteria
+
+A tool is not considered complete because a folder exists. It must have:
+1. Executable implementation rather than placeholder UI.
+2. Validated inputs and useful failure messages.
+3. Explicit local-state and privacy behaviour.
+4. Tests covering core functions and failure paths.
+5. Installation and usage instructions.
+6. Honest reporting of browser, operating-system and protocol limits.
+
+Production release of the resource governor requires browser-specific stress testing. Production release of the behaviour firewall requires compatibility testing against representative SPAs. The archive needs retention/export UI and larger-site testing. Attestation requires independent cryptographic review before any real identity or anti-abuse deployment.
+
+**Current release target:** BAST 0.2 — independent runnable tool collection. It is designed to be installed and run locally; it is not a browser extension.
