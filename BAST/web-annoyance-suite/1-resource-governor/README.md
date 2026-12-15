@@ -9,8 +9,9 @@ Open your `*.workers.dev` URL, enter a page, or drag the bookmarklet shown there
 Files: `governor.js` (the logic), `worker.js` (single-file deploy), `wrangler.toml` (CLI users).
 
 
-## Domain-wide same-origin installation
 
-For a site you control, the root-scoped installer can apply the Governor to all same-origin HTML pages under the domain, including separate files in subfolders. Place `was-domain-governor-sw.js` and `was-resource-governor.js` in the site root, then add the generated registration code to the root `index.html` inside `<head>`. Visit the homepage once to install and activate the `/` service-worker scope.
+## Publisher visitor runtime installation
 
-The service worker only transforms same-origin HTML navigations. It does not control other subdomains or third-party iframe content. Do not replace an existing root-scoped service worker; merge the transform into it. Any nested service worker with a more-specific scope must import the adapter and call `WASResourceGovernorTransform(response, request)` in its existing fetch handler. The original Worker proxy/bookmarklet mode remains available.
+Resource Governor is one of the visitor-side services supported by the shared publisher runtime. Select it in the Web-Annoyance Suite portal, download `was-domain-governor-sw.js` and `was-resource-governor.js`, upload both to the website root, and paste the generated publisher registration snippet into the root `index.html`. The publisher installs it once; every visitor to eligible same-origin HTML pages is covered after the service worker activates. Visitors do not need an Envizion account or any setup.
+
+The root runtime can be shared with Behavior Firewall. It does not cover other subdomains, third-party iframe documents, restrictive CSP pages, or pages owned by more-specific service workers. Do not replace an existing unrelated root service worker. See the parent README for nested-worker adapter instructions and testing requirements.
