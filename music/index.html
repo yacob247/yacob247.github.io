@@ -145,9 +145,19 @@ const F = {
   dit:          "dit_decoder_q4v2.onnx",
   vae:          "vae_decoder_fp16.onnx"
 };
-// every file that must be cached (graph + external weights), plus the silence latent
+// Only these graphs have separate external-weight objects in R2.
+// text_embed_tokens_fp16.onnx is a standalone graph, so it has no .data object.
+const EXTERNAL_DATA_FILES = new Set([
+  F.textEncoder,
+  F.condEncoder,
+  F.dit,
+  F.vae
+]);
 const CACHE_FILES = [
-  ...Object.values(F).flatMap(n => [{ name: n, url: MODEL_BASE + n }, { name: n + ".data", url: MODEL_BASE + n + ".data" }]),
+  ...Object.values(F).flatMap(n => [
+    { name: n, url: MODEL_BASE + n },
+    ...(EXTERNAL_DATA_FILES.has(n) ? [{ name: n + ".data", url: MODEL_BASE + n + ".data" }] : [])
+  ]),
   { name: "silence_latent.bin", url: SILENCE_URL }
 ];
 
@@ -292,8 +302,13 @@ async function loadRuntime() {
   tokenizer = await tf.AutoTokenizer.from_pretrained(TOKENIZER_DIR);
 }
 async function makeSession(key, file, providers) {
-  const [graph, data] = await Promise.all([readFile(file), readFile(file + ".data")]);
-  S[key] = await ort.InferenceSession.create(graph, { executionProviders: providers, externalData: [{ path: file + ".data", data }] });
+  const graph = await readFile(file);
+  const options = { executionProviders: providers };
+  if (EXTERNAL_DATA_FILES.has(file)) {
+    const data = await readFile(file + ".data");
+    options.externalData = [{ path: file + ".data", data }];
+  }
+  S[key] = await ort.InferenceSession.create(graph, options);
 }
 async function loadModels() {
   modelState.busy = true; clockStart();
