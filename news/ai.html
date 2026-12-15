@@ -48,6 +48,14 @@
   #go{background:var(--accent);color:#fff;border-radius:16px;padding:8px 18px;font-weight:500}
   #go:disabled{opacity:.5;cursor:default}
   .foot{text-align:center;color:#727072;font-size:12px;margin-top:8px}
+  .page-preview{margin-top:14px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#111}
+  .preview-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:#242424;font:13px system-ui,sans-serif;color:var(--mute)}
+  .preview-head strong{color:var(--text);font-weight:600}
+  .page-preview iframe{display:block;width:100%;height:68vh;min-height:520px;border:0;background:#fff}
+  .preview-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;background:#222;border-top:1px solid var(--line);font:13px system-ui,sans-serif}
+  .publish-btn{background:var(--accent);color:white;border-radius:9px;padding:9px 15px;font-weight:600}
+  .publish-btn:disabled{opacity:.55;cursor:wait}
+  .publish-status{color:var(--mute)}
 </style>
 </head>
 <body>
@@ -72,7 +80,7 @@
   <textarea id="feeds"></textarea>
   <label>System prompt (how the AI should write)</label>
   <textarea id="sys"></textarea>
-  <label><input id="dry" type="checkbox" style="width:auto"> Preview only (do not push to GitHub)</label>
+  <label><input id="dry" type="checkbox" style="width:auto"> Preview only (hide the Publish button)</label>
   <div class="note">Everything is saved in this browser only, including the token. Do not use this page on a shared computer.</div>
 </div></section>
 
@@ -168,7 +176,34 @@ function addAssistant(){
     fail: function(text){ if(cur) stop("bad"); else { var li = document.createElement("li"); li.className = "bad"; li.textContent = text; ol.appendChild(li); }
       sum.textContent = "Stopped"; out.textContent = text; scrollDown(); },
     end: function(){ stop(); sum.textContent = "Worked for " + Math.round((Date.now() - t0) / 1000) + "s"; det.open = false; },
-    say: function(html){ out.innerHTML = html; scrollDown(); }
+    say: function(html){ out.innerHTML = html; scrollDown(); },
+    showPreview: function(pageHtml, onPublish, allowPublish){
+      var wrap = document.createElement("div"); wrap.className = "page-preview";
+      var head = document.createElement("div"); head.className = "preview-head";
+      var title = document.createElement("strong"); title.textContent = "Website preview";
+      var note = document.createElement("span"); note.textContent = "This is the full page with the new edition inserted";
+      head.append(title, note);
+      var frame = document.createElement("iframe"); frame.title = "Preview of the updated news website"; frame.setAttribute("sandbox", ""); frame.srcdoc = pageHtml;
+      var actions = document.createElement("div"); actions.className = "preview-actions";
+      var publish = document.createElement("button"); publish.className = "publish-btn"; publish.textContent = allowPublish ? "Publish to GitHub" : "Preview only";
+      publish.disabled = !allowPublish;
+      var status = document.createElement("span"); status.className = "publish-status"; status.textContent = allowPublish ? "Nothing is published until you click the button." : "Preview-only mode is enabled; GitHub will not be changed.";
+      if(allowPublish) publish.onclick = async function(){
+        publish.disabled = true; publish.textContent = "Publishing…"; status.textContent = "Updating GitHub…";
+        try {
+          var url = await onPublish();
+          publish.textContent = "Published";
+          status.textContent = "GitHub updated successfully: ";
+          var link = document.createElement("a"); link.href = url; link.target = "_blank"; link.rel = "noopener"; link.textContent = "view commit"; link.style.color = "var(--link)";
+          status.appendChild(link);
+        } catch(error) {
+          publish.disabled = false; publish.textContent = "Retry publish";
+          status.textContent = error.message || String(error);
+        }
+        scrollDown();
+      };
+      actions.append(publish, status); wrap.append(head, frame, actions); out.appendChild(wrap); scrollDown();
+    }
   };
 }
 
@@ -213,8 +248,8 @@ function buildSection(cats, desc){
   return { html: h + "</section>\n\n", title: title };
 }
 
-/* ---------- GitHub push (add only) ---------- */
-async function push(cfg, section){
+/* ---------- GitHub preview and approved publication ---------- */
+async function preparePreview(cfg, section){
   var api = "https://api.github.com/repos/" + cfg.repo + "/contents/" + cfg.path;
   var hd = { Authorization: "Bearer " + cfg.token, Accept: "application/vnd.github+json" };
   var g = await fetch(api + "?ref=" + encodeURIComponent(cfg.branch), { headers: hd });
@@ -222,37 +257,43 @@ async function push(cfg, section){
   var cur = await g.json();
   var html = dec64(cur.content), MARK = "<!--NEWS_INSERT-->";
   if(html.indexOf(MARK) < 0) throw new Error("The marker " + MARK + " is missing from " + cfg.path + ".");
-  html = html.replace(MARK, MARK + "\n" + section.html);
-  var p = await fetch(api, { method: "PUT", headers: hd, body: JSON.stringify({
-    message: "Add news " + section.title, content: enc64(html), sha: cur.sha, branch: cfg.branch }) });
+  return { api: api, headers: hd, sha: cur.sha, html: html.replace(MARK, MARK + "\n" + section.html), section: section };
+}
+async function push(cfg, prepared){
+  var g = await fetch(prepared.api + "?ref=" + encodeURIComponent(cfg.branch), { headers: prepared.headers });
+  if(!g.ok) throw new Error("GitHub could not verify the preview (" + g.status + "). Please run the research again.");
+  var cur = await g.json();
+  if(cur.sha !== prepared.sha) throw new Error("The GitHub page changed after this preview was created. Run again to review the latest page before publishing.");
+  var p = await fetch(prepared.api, { method: "PUT", headers: prepared.headers, body: JSON.stringify({
+    message: "Add news " + prepared.section.title, content: enc64(prepared.html), sha: prepared.sha, branch: cfg.branch }) });
   var r = await p.json();
   if(!p.ok) throw new Error("GitHub refused the update: " + (r.message || p.status));
   return r.commit.html_url;
 }
 
-/* ---------- run ---------- */
+/* ---------- run: load AI → research → preview → wait for approval ---------- */
 var busy = false;
 async function run(extra){
   if(busy) return; busy = true; $("go").disabled = true;
   addUser(extra || "Run");
   var m = addAssistant();
   var cfg = {}; KEYS.forEach(function(k){ cfg[k] = $(k).value.trim(); });
-  var dry = $("dry").checked;
+  var previewOnly = $("dry").checked;
   try {
-    if(!dry && (!cfg.token || !cfg.repo)){ $("settings").classList.add("on"); throw new Error("Add your GitHub token and repo in Settings first, or tick Preview only."); }
-    var system = cfg.sys + (extra ? "\nToday’s focus from the editor: " + extra : "");
-    var useAI = !!(window.localModel && window.localModel.generate);
-    if(useAI){
-      m.step("Loading the local model");
-      try { if(window.localModel.load) await window.localModel.load(); } catch(e){ useAI = false; }
-    }
-    if(!useAI) m.step("Local model not connected, using the feed summaries");
+    if(!cfg.token || !cfg.repo){ $("settings").classList.add("on"); throw new Error("Add your GitHub token and target repo in Settings first. The page needs read access to create an exact preview, and write access only when you approve publishing."); }
+    if(!window.localModel || typeof window.localModel.generate !== "function") throw new Error("The local AI model is not connected. No news search has started.");
+    if(!parseLines(cfg.feeds).length) throw new Error("Add at least one valid news feed in Settings.");
 
+    m.step("Loading your local AI model first");
+    await window.localModel.load();
+    m.step("AI model ready · starting news research");
+
+    var system = cfg.sys + (extra ? "\nToday’s focus from the editor: " + extra : "");
     var lines = parseLines(cfg.feeds), per = Math.max(1, parseInt(cfg.per, 10) || 3);
     var cats = new Map(), seen = {}, srcs = {};
     for(var i = 0; i < lines.length; i++){
       var L = lines[i];
-      m.step("Reading " + host(L.url) + " for " + L.cat + (L.kw.length ? " (" + L.kw.slice(0, 3).join(", ") + "…)" : ""));
+      m.step("Searching and reading " + host(L.url) + " for " + L.cat + (L.kw.length ? " (" + L.kw.slice(0, 3).join(", ") + "…)" : ""));
       try {
         var items = await readFeed(L.url);
         if(!cats.has(L.cat)) cats.set(L.cat, []);
@@ -268,31 +309,25 @@ async function run(extra){
     var total = 0; cats.forEach(function(v){ total += v.length; });
     if(!total) throw new Error("No stories came back from the feeds. Check the feed URLs in Settings.");
 
-    if(useAI){
-      var n = 0;
-      for(var [name, list2] of cats){
-        for(var k = 0; k < list2.length; k++){
-          n++; m.step("Writing " + n + "/" + total + ": " + list2[k].title.slice(0, 70));
-          try { var w = await aiWrite(system, list2[k].raw); list2[k].summary = w.summary; list2[k].analysis = w.analysis; } catch(e){}
-        }
+    var n = 0;
+    for(var [name, list2] of cats){
+      for(var k = 0; k < list2.length; k++){
+        n++; m.step("AI reading and writing " + n + "/" + total + ": " + list2[k].title.slice(0, 70));
+        var w = await aiWrite(system, list2[k].raw);
+        if(!w.summary) throw new Error("The AI did not return a summary for: " + list2[k].title);
+        list2[k].summary = w.summary; list2[k].analysis = w.analysis;
       }
     }
 
-    m.step("Building the edition");
+    m.step("Building the website edition");
     var desc = total + " stories across " + cats.size + " categories, researched from " + Object.keys(srcs).join(", ") + "." + (extra ? " Focus: " + extra : "");
     var section = buildSection(cats, desc);
 
-    if(dry){
-      m.end();
-      m.say(esc("Preview ready: " + total + " stories in " + cats.size + " categories. Nothing was pushed.") +
-        '<details class="code"><summary>Show the generated HTML</summary><pre>' + esc(section.html) + "</pre></details>");
-    } else {
-      m.step("Pushing to GitHub");
-      var url = await push(cfg, section);
-      m.end();
-      m.say(esc("Added a new edition with " + total + " stories across " + cats.size + " categories to " + cfg.path + " on " + cfg.branch + ".") +
-        '\n<a href="' + esc(url) + '" target="_blank" rel="noopener">View the commit</a>');
-    }
+    m.step("Preparing the full website preview from GitHub");
+    var prepared = await preparePreview(cfg, section);
+    m.end();
+    m.say(esc("Preview ready: " + total + " stories in " + cats.size + " categories. Review the full page below. " + (previewOnly ? "Preview-only mode is on." : "GitHub has not been changed.")));
+    m.showPreview(prepared.html, async function(){ return await push(cfg, prepared); }, !previewOnly);
   } catch(e){ m.fail(e.message || String(e)); }
   busy = false; $("go").disabled = false;
 }
@@ -305,7 +340,7 @@ msg.addEventListener("keydown", function(e){ if(e.key === "Enter" && !e.shiftKey
 
 (function(){
   var d = document.createElement("div"); d.className = "a";
-  d.innerHTML = '<div class="t">Ready. Press Run and I’ll read Al Jazeera and the other feeds, write the edition, and add it to your news page on GitHub. Open Settings to set the token, repo and what to search.</div>';
+  d.innerHTML = '<div class="t">Ready. I’ll load your local AI first, research and read the selected news feeds, then show you the complete updated page. Nothing is published until you click Publish to GitHub. Open Settings to configure the target repo and feeds.</div>';
   chat.appendChild(d);
 })();
 </script>
