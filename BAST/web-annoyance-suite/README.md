@@ -19,3 +19,14 @@ Each folder has its own README with the exact paste-and-click steps (dashboard o
 - **4** stores ≤1.4 MB (compressed) per page; private by default; don't archive logged-in pages.
 - **5** fetches raw HTML: prices rendered only by JavaScript show as "no-price". All personas share Google's IP, so differences you see come from headers/cookies, not location.
 - Free-tier ceilings: Workers 100k requests/day, D1 5 GB, Apps Script ~20k fetches/day and 6 min/run (the auditor resumes automatically).
+
+
+## Domain-wide Resource Governor mode
+
+The Resource Governor also supports a same-origin, root-scoped service-worker installation for sites where the owner can publish files in the website root:
+
+1. Place `was-domain-governor-sw.js` and `was-resource-governor.js` in the website root.
+2. Add the generated registration snippet to the root `index.html` inside `<head>`.
+3. Visit the root homepage once. The service worker claims the `/` scope and reloads once; subsequent same-origin HTML navigations under that origin receive the Governor runtime.
+
+This covers separate same-origin HTML pages and subfolders, not other subdomains or third-party iframe documents. A site with an existing root-scoped service worker must merge the Governor fetch handler rather than replace its current worker. More-specific nested service workers must import the Governor adapter and call `WASResourceGovernorTransform(response, request)` from their existing fetch handler. The Envizion repository COI service workers have this adapter integrated.
