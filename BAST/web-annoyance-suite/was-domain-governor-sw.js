@@ -6,10 +6,22 @@
   "use strict";
 
   const allowed = new Set(["governor", "firewall"]);
+  const workerUrl = new URL(self.location.href);
   const fromPage = Array.isArray(self.WAS_PUBLISHER_SERVICES)
     ? self.WAS_PUBLISHER_SERVICES
-    : (new URL(self.location.href).searchParams.get("services") || "").split(",");
+    : (workerUrl.searchParams.get("services") || "").split(",");
   const services = new Set(fromPage.map(String).map(x => x.trim()).filter(x => allowed.has(x)));
+  let selectedConfig = {};
+  try {
+    const raw = workerUrl.searchParams.get("config");
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) selectedConfig = parsed;
+  } catch (_) {}
+  const runtimeConfig = Object.assign(
+    {},
+    services.has("governor") && selectedConfig.governor && typeof selectedConfig.governor === "object" ? selectedConfig.governor : {},
+    services.has("firewall") && selectedConfig.firewall && typeof selectedConfig.firewall === "object" ? selectedConfig.firewall : {}
+  );
 
   async function transformPublisherHtml(response, request) {
     if (!response || !request || request.method !== "GET" || request.mode !== "navigate") return response;
@@ -22,6 +34,10 @@
 
     const html = await response.clone().text();
     const tags = [];
+    if (Object.keys(runtimeConfig).length && !html.includes("data-was-publisher-config")) {
+      const safeConfig = JSON.stringify(runtimeConfig).replace(/</g, "\\u003c");
+      tags.push('<script data-was-publisher-config>window.__CFG=Object.assign({},window.__CFG||{},' + safeConfig + ');</script>');
+    }
     if (services.has("governor") && !html.includes("data-was-resource-governor")) {
       tags.push('<script data-was-resource-governor src="/was-resource-governor.js"></script>');
     }
