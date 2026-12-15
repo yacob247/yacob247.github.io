@@ -13,5 +13,6 @@ if (fs.existsSync(t3 + '/apps-script/Code.template.gs')) {
 }
 console.log('built');
 
-// Keep the same-origin runtime file used by the domain-wide service worker in sync.
+// Keep the same-origin publisher runtimes used by the root-scoped service worker in sync.
 fs.copyFileSync(`${__dirname}/1-resource-governor/governor.js`, `${__dirname}/../../was-resource-governor.js`);
+fs.copyFileSync(`${__dirname}/2-behavior-firewall/firewall.js`, `${__dirname}/../../was-behavior-firewall.js`);
