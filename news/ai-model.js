@@ -14,7 +14,7 @@ export const NEWS_MODELS = {
   },
   "qwen35-0.8b": {
     label: "Qwen3.5 0.8B · lighter install",
-    id: "onnx-community/Qwen3.5-0.8B-ONNX",
+    id: "onnx-community/Qwen3.5-0.8B-ONNX-OPT",
     source: "hf",
     dtype: { embed_tokens: "q4", vision_encoder: "fp16", decoder_model_merged: "q4" }
   },
