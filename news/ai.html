@@ -126,7 +126,7 @@ var DEF = {
 var KEYS = Object.keys(DEF);
 KEYS.forEach(function(k){
   var v = null; try { v = localStorage.getItem("newsai_" + k); } catch(e) {}
-  if(v === "You are a careful news editor. Write in plain, neutral English. Use only the facts you are given and never invent details.") v = DEF[k];
+  if(v === "You are a careful news editor. Write in plain, neutral English. Use only the facts you are given and never invent details.") { v = DEF[k]; try { localStorage.setItem("newsai_" + k, v); } catch(e) {} }
   if(v === null || (k === "repo" && !v.trim()) || (k === "path" && (!v.trim() || v.trim() === "index.html"))){
     v = DEF[k];
     try { localStorage.setItem("newsai_" + k, v); } catch(e) {}
@@ -210,13 +210,14 @@ function matches(it, kw){
 }
 function extractField(text, label, followingLabels){
   var names = followingLabels.join("|");
-  var re = new RegExp("(?:^|\\n)" + label.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&") + "\\s*:\\s*([\\s\\S]*?)(?=\\n(?:" + names + ")\\s*:|$)", "i");
+  var re = new RegExp("(?:^|\\n)" + label + "\\s*:\\s*([\\s\\S]*?)(?=\\n(?:" + names + ")\\s*:|$)", "i");
   var match = re.exec(text || "");
   return match ? match[1].trim() : "";
 }
 function splitReport(text){
-  return String(text || "").replace(/^\\s+|\\s+$/g, "")
-    .split(/\\n\\s*\\n+/).map(function(p){ return p.replace(/^\\s+|\\s+$/g, "").replace(/^[-*]\\s+/gm, ""); })
+  return String(text || "").trim()
+    .split(/\n\s*\n+/)
+    .map(function(p){ return p.trim().replace(/^[-*]\s+/gm, ""); })
     .filter(Boolean);
 }
 async function aiWrite(system, it){
@@ -225,7 +226,7 @@ async function aiWrite(system, it){
   var sourceText = content && description
     ? (content.indexOf(description) > -1 || description.indexOf(content) > -1
         ? (content.length >= description.length ? content : description)
-        : [description, content].join("\\n\\n"))
+        : [description, content].join("\n\n"))
     : (content || description);
   sourceText = sourceText.slice(0, 6500);
   var publisher = it.source || "Publisher";
@@ -247,14 +248,14 @@ async function aiWrite(system, it){
     "ANALYSIS: 2 or 3 sentences explaining why the development may matter. Clearly separate interpretation from reported fact. Do not speculate beyond the evidence.",
     "WHAT TO WATCH: one sentence identifying a specific next development only if one is stated or clearly indicated by the material. Otherwise write: No specific next step is stated in the available publisher material.",
     "Do not repeat the headline as the standfirst. Do not add generic commentary, invented context, fictional quotations, or unsupported claims. Never pretend this feed excerpt is a full article."
-  ].join("\\n");
+  ].join("\n");
   var reply = await window.localModel.generate(system, request);
   var labels = ["STANDFIRST","REPORT","KEY DETAILS","ANALYSIS","WHAT TO WATCH"];
   return {
     kicker: extractField(reply, "KICKER", labels),
     standfirst: extractField(reply, "STANDFIRST", ["REPORT","KEY DETAILS","ANALYSIS","WHAT TO WATCH"]),
     paragraphs: splitReport(extractField(reply, "REPORT", ["KEY DETAILS","ANALYSIS","WHAT TO WATCH"])),
-    keyPoints: extractField(reply, "KEY DETAILS", ["ANALYSIS","WHAT TO WATCH"]).split("\\n").map(function(x){ return x.replace(/^\\s*[-*•]\\s*/, "").trim(); }).filter(Boolean),
+    keyPoints: extractField(reply, "KEY DETAILS", ["ANALYSIS","WHAT TO WATCH"]).split("\n").map(function(x){ return x.replace(/^\s*[-*•]\s*/, "").trim(); }).filter(Boolean),
     analysis: extractField(reply, "ANALYSIS", ["WHAT TO WATCH"]),
     watch: extractField(reply, "WHAT TO WATCH", [])
   };
