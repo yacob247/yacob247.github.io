@@ -35,8 +35,11 @@
   #settings.on{display:block}
   #settings .col{padding:14px 0}
   #settings label{display:block;margin:10px 0 4px;color:var(--mute);font-size:12px}
-  #settings input,#settings textarea{width:100%;padding:8px 10px;border:1px solid #403f3c;border-radius:8px;background:#2d2d2b;color:var(--text);font:13px ui-monospace,monospace}
+  #settings input,#settings textarea,#settings select{width:100%;padding:8px 10px;border:1px solid #403f3c;border-radius:8px;background:#2d2d2b;color:var(--text);font:13px ui-monospace,monospace}
   #settings textarea{min-height:110px}
+  #settings select{min-width:0;flex:1}
+  #installModel{flex:none;padding:8px 13px;border-radius:8px;background:#3b3734;color:var(--text);font-size:13px}
+  #installModel:disabled{opacity:.5;cursor:wait}
   #settings .row{display:flex;gap:8px}
   #settings .note{color:var(--mute);font-size:12px;margin-top:6px}
   .composer{flex:none;padding:0 0 14px}
@@ -59,6 +62,12 @@
     <div style="flex:1"><label>Branch</label><input id="branch"></div>
     <div style="flex:1"><label>Stories per category</label><input id="per"></div>
   </div>
+  <label>Local AI model</label>
+  <div class="row">
+    <select id="model" aria-label="Select local AI model"></select>
+    <button type="button" id="installModel">Install / switch</button>
+  </div>
+  <div class="note">Qwen3.5 2B from your Cloudflare R2 bucket loads automatically. Other models download on first install, then use the saved IndexedDB files on later visits. The 4B model is very large.</div>
   <label>What to search every day: one line per source as  Category | feed URL | optional keywords</label>
   <textarea id="feeds"></textarea>
   <label>System prompt (how the AI should write)</label>
@@ -74,17 +83,41 @@
     <textarea id="msg" rows="1" placeholder="Press Run, or type what to focus on today"></textarea>
     <button id="go">Run</button>
   </div>
-  <div class="foot">Runs in your browser. New editions are added to the news page, never deleted.</div>
+  <div class="foot"><span id="modelStatus">Loading Qwen3.5 2B from Cloudflare R2…</span> · Model files are saved in IndexedDB for later visits.</div>
 </div></div>
 
-<script>
-/* ===== MODEL ADAPTER =====
-   Connect your local Qwen loader here (the same one your chat uses):
-   window.localModel = { load: async function(){}, generate: async function(system, user){ return "text"; } };
-   Until it is connected, summaries come straight from the news feeds. */
-window.localModel = window.localModel || null;
+<script type="module">
+import { createNewsModel, NEWS_MODELS } from "./ai-model.js";
 
+/* Use the same Qwen3.5 WebGPU family as the main AI site. */
 var $ = function(id){ return document.getElementById(id); };
+window.localModel = createNewsModel();
+
+var modelSelect = $("model");
+Object.keys(NEWS_MODELS).forEach(function(key){
+  var option = document.createElement("option");
+  option.value = key;
+  option.textContent = NEWS_MODELS[key].label;
+  modelSelect.appendChild(option);
+});
+modelSelect.value = window.localModel.selectedModel;
+modelSelect.addEventListener("change", function(){
+  window.localModel.selectModel(modelSelect.value);
+  $("modelStatus").textContent = NEWS_MODELS[modelSelect.value].label + " selected. Press Install / switch to load it.";
+});
+$("installModel").onclick = async function(){
+  var button = this;
+  button.disabled = true;
+  button.textContent = "Loading…";
+  try { await window.localModel.load(); }
+  catch(e) { $("modelStatus").textContent = "Model could not load: " + (e.message || e); }
+  finally { button.disabled = false; button.textContent = "Install / switch"; }
+};
+
+/* Start the saved model immediately; the default on a new device is Qwen3.5 2B on R2. */
+window.localModel.load().catch(function(error){
+  $("modelStatus").textContent = "Model not ready: " + (error.message || error) + ". Check WebGPU support.";
+});
 var DEF = {
   token:"", repo:"", path:"index.html", branch:"main", per:"3",
   feeds:"Middle East | https://www.aljazeera.com/xml/rss/all.xml | gaza, israel, iran, syria, lebanon, yemen, saudi, palestin\n" +
