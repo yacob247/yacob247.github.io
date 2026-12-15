@@ -1,7 +1,3 @@
-self.WAS_RG_LIBRARY_ONLY = true;
-try { importScripts("/was-domain-governor-sw.js"); }
-catch (error) { console.warn("[Web-Annoyance Suite] Optional Governor adapter was not found:", error); }
-finally { delete self.WAS_RG_LIBRARY_ONLY; }
 /*! coi-serviceworker v0.1.7 - Guido Zuidhof and contributors, licensed under MIT */
 let coepCredentialless = false;
 if (typeof window === 'undefined') {
@@ -38,10 +34,7 @@ if (typeof window === 'undefined') {
             : r;
         event.respondWith(
             fetch(request)
-                .then(async (response) => {
-                    if (typeof self.WASResourceGovernorTransform === "function") {
-                        response = await self.WASResourceGovernorTransform(response, r);
-                    }
+                .then((response) => {
                     if (response.status === 0) {
                         return response;
                     }
