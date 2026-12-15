@@ -117,29 +117,40 @@ function installIndexedDBFetch() {
       }
     } catch (_) {}
 
-    if (pendingFetches.has(cacheKey)) return (await pendingFetches.get(cacheKey)).clone();
+    if (pendingFetches.has(cacheKey)) {
+      const shared = await pendingFetches.get(cacheKey);
+      const blob = await shared.blobPromise;
+      return new Response(blob, { status: shared.status, statusText: shared.statusText, headers: shared.headers });
+    }
     const job = (async () => {
       const response = await nativeFetch(input, init);
       if (!response.ok) throw new Error("Model download failed (" + response.status + "): " + url);
-      const copy = response.clone();
-      const write = copy.blob().then(blob => dbPut({
-        url: cacheKey,
-        blob,
-        size: blob.size,
-        status: response.status,
-        statusText: response.statusText,
-        headers: responseHeaders(response),
-        contentType: blob.type || "application/octet-stream",
-        savedAt: Date.now()
-      })).then(() => setStatus("Model asset saved to IndexedDB: " + (url.split("/").pop() || "file")))
-        .catch(error => setStatus("Model is running; one cache write failed: " + (error.message || error)));
-      pendingWrites.add(write);
-      write.finally(() => pendingWrites.delete(write));
-      return response;
+      const headersForCache = responseHeaders(response);
+      const blobPromise = response.clone().blob().then(blob => {
+        const write = dbPut({
+          url: cacheKey,
+          blob,
+          size: blob.size,
+          status: response.status,
+          statusText: response.statusText,
+          headers: headersForCache,
+          contentType: blob.type || "application/octet-stream",
+          savedAt: Date.now()
+        }).then(() => setStatus("Model asset saved to IndexedDB: " + (url.split("/").pop() || "file")))
+          .catch(error => setStatus("Model is running; one cache write failed: " + (error.message || error)));
+        pendingWrites.add(write);
+        write.finally(() => pendingWrites.delete(write));
+        return blob;
+      });
+      return { response, blobPromise, status: response.status, statusText: response.statusText, headers: headersForCache };
     })();
     pendingFetches.set(cacheKey, job);
-    try { return (await job).clone(); }
-    finally { pendingFetches.delete(cacheKey); }
+    try {
+      const shared = await job;
+      return shared.response;
+    } finally {
+      pendingFetches.delete(cacheKey);
+    }
   };
   fetchWrapped = true;
 }
@@ -173,7 +184,11 @@ export function createNewsModel(options = {}) {
 
   async function load() {
     if (engine && engine.key === selectedKey) return engine;
-    if (loading && loading.key === selectedKey) return loading.promise;
+    if (loading) {
+      try { await loading.promise; } catch (_) {}
+      if (engine && engine.key === selectedKey) return engine;
+      if (loading) return load();
+    }
     const key = selectedKey;
     const config = NEWS_MODELS[key];
     if (!config) throw new Error("The selected model is not in the model catalogue.");
