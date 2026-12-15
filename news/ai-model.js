@@ -13,10 +13,10 @@ export const NEWS_MODELS = {
     dtype: { embed_tokens: "q4f16", vision_encoder: "q4f16", decoder_model_merged: "q4f16" }
   },
   "qwen35-0.8b": {
-    label: "Qwen3.5 0.8B · install from Hugging Face",
+    label: "Qwen3.5 0.8B · lighter install",
     id: "onnx-community/Qwen3.5-0.8B-ONNX",
     source: "hf",
-    dtype: { embed_tokens: "q4f16", vision_encoder: "q4f16", decoder_model_merged: "q4f16" }
+    dtype: { embed_tokens: "q4", vision_encoder: "fp16", decoder_model_merged: "q4" }
   },
   "qwen35-4b": {
     label: "Qwen3.5 4B · install from Hugging Face (large)",
