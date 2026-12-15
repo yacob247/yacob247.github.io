@@ -408,27 +408,55 @@ async function aiWrite(system, story){
 function slug(text){
   return String(text || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
+function inlineFormat(value){
+  var safe=esc(value);
+  safe=safe.replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>");
+  safe=safe.replace(/\*([^*]+)\*/g,"<em>$1</em>");
+  return safe;
+}
 function paragraphsHtml(paragraphs){
-  return (paragraphs || []).map(function(p){ return "<p>" + esc(p) + "</p>"; }).join("");
+  return (paragraphs || []).map(function(p){ return "<p>" + inlineFormat(p) + "</p>"; }).join("");
 }
 function detailsHtml(item){
-  var h = "";
-  if(item.keyPoints && item.keyPoints.length){
-    h += '<div class="key-details"><h4>Key details</h4><ul>' +
-      item.keyPoints.map(function(p){ return "<li>" + esc(p) + "</li>"; }).join("") + "</ul></div>";
+  var h="";
+  if(item.figures && item.figures.length){
+    h+='<div class="key-details"><h4>Key figures and data</h4><ul>'+
+      item.figures.map(function(p){return "<li>"+inlineFormat(p)+"</li>";}).join("")+"</ul></div>";
+  }
+  if(item.quotes && item.quotes.length){
+    h+='<div class="quote-panel"><h4>Published quotations · exact source extracts</h4>';
+    item.quotes.forEach(function(q){
+      h+='<blockquote><p>“'+esc(q.quote)+'”</p><cite>'+esc(q.source)+' · <a href="'+esc(q.link)+'" target="_blank" rel="noopener noreferrer">original source</a></cite></blockquote>';
+    });
+    h+="</div>";
+  }
+  if(item.comparison){
+    h+='<div class="perspective-box"><h4>How coverage compares</h4><p>'+inlineFormat(item.comparison)+'</p></div>';
   }
   if(item.analysis){
-    h += '<div class="analysis-box"><h4>Analysis</h4><p>' + esc(item.analysis) + "</p></div>";
+    h+='<div class="analysis-box"><h4>Analysis</h4><p>'+inlineFormat(item.analysis)+'</p></div>';
+  }
+  if(item.implications){
+    h+='<div class="implications-box"><h4>Wider implications</h4><p>'+inlineFormat(item.implications)+'</p></div>';
   }
   if(item.watch){
-    h += '<div class="watch-box"><h4>What to watch</h4><p>' + esc(item.watch) + "</p></div>";
+    h+='<div class="watch-box"><h4>What to watch</h4><p>'+inlineFormat(item.watch)+'</p></div>';
+  }
+  if(item.limitations){
+    h+='<div class="limitations-box"><h4>Evidence and reporting limitations</h4><p>'+inlineFormat(item.limitations)+'</p></div>';
   }
   return h;
 }
 function sourceHtml(item){
-  /* Keep the original publisher link as a citation; report navigation is handled internally. */
-  return '<div class="source-line"><span class="source-label">Original publisher source:</span><a href="' + esc(item.link) + '" target="_blank" rel="noopener noreferrer">' +
-    'Read on ' + esc(item.source) + '</a>' + (item.date ? "<span>· Published " + esc(item.date) + "</span>" : "") + "</div>";
+  var sources=item.sources && item.sources.length ? item.sources : [{source:item.source,link:item.link,date:item.date}];
+  var h='<div class="source-line"><span class="source-label">Original publisher references · '+sources.length+'</span><ul class="source-list">';
+  sources.forEach(function(source){
+    h+='<li><a href="'+esc(source.link)+'" target="_blank" rel="noopener noreferrer">'+esc(source.source || "Publisher")+'</a>'+
+      (source.date ? '<span> · '+esc(source.date)+'</span>' : '')+
+      (source.fullText ? '<span class="source-status"> · article text retrieved</span>' : '<span class="source-status"> · feed excerpt</span>')+
+      '</li>';
+  });
+  return h+'</ul></div>';
 }
 function buildSection(cats, desc){
   var now = new Date();
@@ -448,12 +476,12 @@ function buildSection(cats, desc){
   h += '<p class="edition-deck">' + esc(desc) + ' Reporting is based on the material available from each publisher; analysis is labelled separately.</p>';
   h += '<div class="lead-layout" id="top-story">';
   h += '<article class="lead-story" id="' + esc(lead.id) + '"><div class="section-tag">Lead report · ' + esc(lead.category || "Top story") + '</div>';
-  h += '<h2>' + esc(lead.title) + '</h2><p class="standfirst">' + esc(lead.standfirst || lead.summary || "") + '</p>';
-  h += '<div class="report-body">' + paragraphsHtml(lead.paragraphs && lead.paragraphs.length ? lead.paragraphs : [lead.summary || "The publisher feed did not include further report text."]) + '</div>';
+  h += '<h2><a href="#report-body-' + esc(lead.id) + '">' + esc(lead.title) + '</a></h2><p class="standfirst">' + esc(lead.standfirst || lead.summary || "") + '</p>';
+  h += '<div class="report-body" id="report-body-' + esc(lead.id) + '">' + paragraphsHtml(lead.paragraphs && lead.paragraphs.length ? lead.paragraphs : [lead.summary || "The publisher feed did not include further report text."]) + '</div>';
   h += detailsHtml(lead) + sourceHtml(lead) + '</article>';
   h += '<aside class="briefing-rail"><h3 class="rail-heading">Also in this edition</h3><ol class="rail-list">';
   rail.forEach(function(item){
-    h += '<li><a href="#' + esc(item.id) + '">' + esc(item.title) + '</a><span class="rail-category">' + esc(item.category) + '</span></li>';
+    h += '<li><a href="#report-body-' + esc(item.id) + '">' + esc(item.title) + '</a><span class="rail-category">' + esc(item.category) + '</span></li>';
   });
   h += '</ol></aside></div>';
   h += '<nav class="edition-nav" aria-label="Sections in this edition">';
@@ -467,7 +495,7 @@ function buildSection(cats, desc){
   categoryData.forEach(function(group){
     h += '<div class="report-directory-group"><h3>' + esc(group.name) + '</h3><ol>';
     group.items.forEach(function(item){
-      h += '<li><a href="#' + esc(item.id) + '">' + esc(item.title) + '</a><span class="open-label">Open generated report</span></li>';
+      h += '<li><a href="#report-body-' + esc(item.id) + '">' + esc(item.title) + '</a><span class="open-label">Open generated report</span></li>';
     });
     h += '</ol></div>';
   });
@@ -479,9 +507,9 @@ function buildSection(cats, desc){
       if(item === lead) return;
       h += '<article class="story-card" id="' + esc(item.id) + '"><div class="section-tag">' + esc(item.kicker || group.name) + '</div>';
       /* The generated report headline is not a redirect to the publisher. */
-      h += '<h3>' + esc(item.title) + '</h3>';
+      h += '<h3><a href="#report-body-' + esc(item.id) + '">' + esc(item.title) + '</a></h3>';
       h += '<p class="standfirst">' + esc(item.standfirst || item.summary || "") + '</p>';
-      h += '<div class="report-body">' + paragraphsHtml(item.paragraphs && item.paragraphs.length ? item.paragraphs : [item.summary || "The publisher feed did not include further report text."]) + '</div>';
+      h += '<div class="report-body" id="report-body-' + esc(item.id) + '">' + paragraphsHtml(item.paragraphs && item.paragraphs.length ? item.paragraphs : [item.summary || "The publisher feed did not include further report text."]) + '</div>';
       h += detailsHtml(item) + sourceHtml(item) + '</article>';
     });
     h += '</div></section>';
