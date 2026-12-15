@@ -148,11 +148,13 @@ const F = {
 // The embedding graph also requires its separate external weights file.
 const EXTERNAL_DATA_FILES = new Set([
   F.textEncoder,
-  F.embedTokens,
   F.condEncoder,
   F.dit,
   F.vae
 ]);
+// The embedding graph is a tiny stub with no weights file of its own:
+// it reads its weights from the text encoder's shared .data file.
+const SHARED_DATA = { [F.embedTokens]: F.textEncoder + ".data" };
 const CACHE_FILES = [
   ...Object.values(F).flatMap(n => [
     { name: n, url: MODEL_BASE + n },
@@ -306,9 +308,16 @@ async function loadRuntime() {
 async function makeSession(key, file, providers) {
   const graph = await readFile(file);
   const options = { executionProviders: providers };
-  if (EXTERNAL_DATA_FILES.has(file)) {
-    const data = await readFile(file + ".data");
-    options.externalData = [{ path: file + ".data", data }];
+  const dataName = SHARED_DATA[file] || (EXTERNAL_DATA_FILES.has(file) ? file + ".data" : null);
+  if (dataName) {
+    const data = await readFile(dataName);
+    // ORT matches externalData by the location string stored inside the graph.
+    // Read it from the .onnx itself so shared files resolve correctly.
+    let path = dataName;
+    const txt = new TextDecoder("latin1").decode(graph.subarray(0, Math.min(graph.length, 1 << 20)));
+    const m = txt.match(/[\w.\-\/]+\.onnx\.data/);
+    if (m) path = m[0];
+    options.externalData = [{ path, data }];
   }
   S[key] = await ort.InferenceSession.create(graph, options);
 }
