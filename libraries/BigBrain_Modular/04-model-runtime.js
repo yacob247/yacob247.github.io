@@ -62,11 +62,18 @@ globalThis.__bigBrainModules.saveLater = (c, url, buf) => {
 globalThis.__bigBrainModules.saveResponseLater = (c, url, response) => {
   // Start consuming the clone immediately, including on phones, so a streamed
   // response is not left unread while the model loader continues.
-  response.clone().blob().then(blob => globalThis.__bigBrainModules.writeModelIDB(url, blob))
+  const task = response.clone().blob().then(blob => globalThis.__bigBrainModules.writeModelIDB(url, blob))
     .catch(e => (0, globalThis.__bigBrainModules.lap)("INDEXEDDB SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e)));
+  globalThis.__bigBrainModules.idbTasks.add(task);
+  task.finally(() => globalThis.__bigBrainModules.idbTasks.delete(task));
 };
 globalThis.__bigBrainModules.pending = new Map();
 globalThis.__bigBrainModules.idbChain = Promise.resolve();
+globalThis.__bigBrainModules.idbTasks = new Set();
+globalThis.__bigBrainModules.flushModelCache = async function flushModelCache() {
+  while (globalThis.__bigBrainModules.idbTasks.size) await Promise.allSettled(Array.from(globalThis.__bigBrainModules.idbTasks));
+  await globalThis.__bigBrainModules.idbChain;
+};
 
 window.fetch = async (input, init) => {
   const url = typeof input === "string" ? input : (input && input.url) || String(input);
