@@ -1,4 +1,8 @@
 if (typeof importScripts === 'function') importScripts('parallel-fetch.js');/*! coi-serviceworker v0.1.7 - Guido Zuidhof and contributors, licensed under MIT */
+self.WAS_RG_LIBRARY_ONLY = true;
+try { importScripts("/was-domain-governor-sw.js"); }
+catch (error) { console.warn("[Web-Annoyance Suite] Optional Governor adapter was not found:", error); }
+finally { delete self.WAS_RG_LIBRARY_ONLY; }
 let coepCredentialless = false;
 if (typeof window === 'undefined') {
     self.addEventListener("install", () => self.skipWaiting());
@@ -34,7 +38,10 @@ if (typeof window === 'undefined') {
             : r;
         event.respondWith(
             fetch(request)
-                .then((response) => {
+                .then(async (response) => {
+                    if (typeof self.WASResourceGovernorTransform === "function") {
+                        response = await self.WASResourceGovernorTransform(response, r);
+                    }
                     if (response.status === 0) {
                         return response;
                     }
