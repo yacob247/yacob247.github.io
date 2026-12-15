@@ -104,6 +104,18 @@ function installIndexedDBFetch() {
     } catch (error) {
       setStatus("Local cache unavailable; downloading model files.");
     }
+    // Promote model assets stored by the older Cache Storage loader.
+    try {
+      if (!range && "caches" in globalThis) {
+        const legacy = await caches.open("r2-model-v1");
+        const oldHit = await legacy.match(url);
+        if (oldHit) {
+          oldHit.clone().blob().then(blob => dbPut({ url: cacheKey, blob, size: blob.size, status: oldHit.status, statusText: oldHit.statusText, headers: responseHeaders(oldHit), contentType: blob.type || "application/octet-stream", savedAt: Date.now() })).catch(() => {});
+          setStatus("Restoring model files from the earlier browser cache…");
+          return oldHit;
+        }
+      }
+    } catch (_) {}
 
     if (pendingFetches.has(cacheKey)) return (await pendingFetches.get(cacheKey)).clone();
     const job = (async () => {
@@ -171,6 +183,7 @@ export function createNewsModel(options = {}) {
       setStatus("Preparing IndexedDB model cache…");
       try { await navigator.storage?.persist?.(); } catch (_) {}
       installIndexedDBFetch();
+      activeModel = config;
       setStatus(config.source === "r2" ? "Loading your Qwen3.5 2B model from Cloudflare R2…" : "Installing " + config.label + "…");
       const T = await import(TJS_URL);
       T.env.useBrowserCache = false;
