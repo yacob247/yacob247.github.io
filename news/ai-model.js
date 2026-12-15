@@ -277,7 +277,7 @@ export function createNewsModel(options = {}) {
       });
       await current.model.generate({
         ...inputs,
-        max_new_tokens: 680,
+        max_new_tokens: 1050,
         streamer,
         do_sample: false,
         repetition_penalty: 1.08
