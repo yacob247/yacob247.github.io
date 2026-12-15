@@ -21,14 +21,52 @@ globalThis.__bigBrainModules.release = () => { const w = globalThis.__bigBrainMo
 
 
 globalThis.__bigBrainModules.putChain = Promise.resolve();   // cache saves run one at a time, in the background
-globalThis.__bigBrainModules.saveLater = (c, url, buf) => { globalThis.__bigBrainModules.putChain = globalThis.__bigBrainModules.putChain.then(() => c.put(url, (0, globalThis.__bigBrainModules.respFor)(buf))).then(() => (0, globalThis.__bigBrainModules.lap)("cached " + url.split("/").pop())).catch(e => (0, globalThis.__bigBrainModules.lap)("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e))); };
+globalThis.__bigBrainModules.openModelDB = function openModelDB() {
+  if (globalThis.__bigBrainModules.modelDBPromise) return globalThis.__bigBrainModules.modelDBPromise;
+  globalThis.__bigBrainModules.modelDBPromise = new Promise((resolve, reject) => {
+    if (!("indexedDB" in window)) return reject(new Error("IndexedDB is unavailable"));
+    const request = indexedDB.open("bigbrain-model-cache-v1", 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains("assets")) db.createObjectStore("assets", { keyPath: "url" });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Could not open model database"));
+  });
+  return globalThis.__bigBrainModules.modelDBPromise;
+};
+globalThis.__bigBrainModules.readModelIDB = async function readModelIDB(url) {
+  const db = await globalThis.__bigBrainModules.openModelDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("assets", "readonly"), request = tx.objectStore("assets").get(url);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error || new Error("IndexedDB read failed"));
+  });
+};
+globalThis.__bigBrainModules.writeModelIDB = function writeModelIDB(url, blob) {
+  globalThis.__bigBrainModules.idbChain = globalThis.__bigBrainModules.idbChain.then(async () => {
+    const db = await globalThis.__bigBrainModules.openModelDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("assets", "readwrite");
+      tx.objectStore("assets").put({ url, blob, size: blob.size, contentType: blob.type || "application/octet-stream", savedAt: Date.now() });
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || new Error("IndexedDB write aborted"));
+    });
+    (0, globalThis.__bigBrainModules.lap)("saved in IndexedDB " + url.split("/").pop());
+  }).catch(e => (0, globalThis.__bigBrainModules.lap)("INDEXEDDB SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e)));
+  return globalThis.__bigBrainModules.idbChain;
+};
+globalThis.__bigBrainModules.saveLater = (c, url, buf) => {
+  const blob = new Blob([buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)], { type: "application/octet-stream" });
+  globalThis.__bigBrainModules.writeModelIDB(url, blob);
+};
 globalThis.__bigBrainModules.saveResponseLater = (c, url, response) => {
-  // On phones, consume each streamed clone immediately. Queuing Cache.put calls
-  // can leave tee branches unread, buffering whole ONNX responses in RAM.
-  if (globalThis.__bigBrainModules.PHONE) { c.put(url, response).then(() => (0, globalThis.__bigBrainModules.lap)("cached " + url.split("/").pop())).catch(e => (0, globalThis.__bigBrainModules.lap)("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e))); return; }
-  globalThis.__bigBrainModules.putChain = globalThis.__bigBrainModules.putChain.then(() => c.put(url, response)).then(() => (0, globalThis.__bigBrainModules.lap)("cached " + url.split("/").pop())).catch(e => (0, globalThis.__bigBrainModules.lap)("CACHE SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e)));
+  // Start consuming the clone immediately, including on phones, so a streamed
+  // response is not left unread while the model loader continues.
+  response.clone().blob().then(blob => globalThis.__bigBrainModules.writeModelIDB(url, blob))
+    .catch(e => (0, globalThis.__bigBrainModules.lap)("INDEXEDDB SAVE FAILED " + url.split("/").pop() + ": " + (e && e.message || e)));
 };
 globalThis.__bigBrainModules.pending = new Map();
+globalThis.__bigBrainModules.idbChain = Promise.resolve();
 
 window.fetch = async (input, init) => {
   const url = typeof input === "string" ? input : (input && input.url) || String(input);
