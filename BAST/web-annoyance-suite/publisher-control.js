@@ -3,7 +3,7 @@
 
   var BASE = "/BAST/web-annoyance-suite/";
   var runtimeDefaults = {
-    governor: { enabled: true, suspendAfterSec: 30, minBgInterval: 1000, longTaskBudgetMs: 2000, throttleFps: 30, focusLostFps: 15, maxWebGL: 6, memWarnMB: 1500, hud: true },
+    governor: { enabled: true, suspendAfterSec: 30, minBgInterval: 1000, longTaskBudgetMs: 2000, throttleFps: 30, focusLostFps: 15, maxWebGL: 6, hud: true },
     firewall: { history: true, scroll: true, clipboard: true, popups: true, protocols: true, shortcuts: true, dialogs: true, hud: true }
   };
   var pc = { id: "", domain: "", site: null, config: {} };
@@ -55,7 +55,7 @@
       field("Throttled animation rate (FPS)", "throttleFps", cfg.throttleFps, "Animation-frame cap during throttled mode.", 5, 60, 1) +
       field("Unfocused animation rate (FPS)", "focusLostFps", cfg.focusLostFps, "Animation-frame cap when the browser window is unfocused.", 1, 60, 1) +
       field("Maximum WebGL contexts", "maxWebGL", cfg.maxWebGL, "Older contexts beyond this limit may be reclaimed.", 1, 32, 1) +
-      field("Memory warning level (MB)", "memWarnMB", cfg.memWarnMB, "Reserved threshold for the HUD/configuration.", 128, 16384, 64) +
+
       '</div></div>' + runtimeSaveArea() +
       '<div class="pc-card"><h2>Visitor measurements</h2><p>The runtime currently reports its live mode, suspended callbacks, skipped animation frames and available heap estimate in the visitor HUD. There is no central telemetry collection in the current backend, so this portal does not display invented website-wide totals.</p><p>For a live check, open the publisher website in a separate tab after installing the update and inspect the Resource Governor HUD.</p></div>';
   }
