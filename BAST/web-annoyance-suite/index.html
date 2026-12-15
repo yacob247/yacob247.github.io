@@ -324,8 +324,8 @@ function renderUserDomains(){
 async function toggleUserDomainService(id,on,btn){
  if(USER_SERVICE_IDS.indexOf(id)<0)return toast("That service is not available in personal mode.",false);
  const domain=USER_DOMAINS.find(d=>d.domain===curUserDomain);if(!domain)return toast("Add a personal domain first.",false);
- if(on&&!entitled(id))return payService(id,btn,true);
- busy(btn,true,on?"Enabling…":"Pausing…");
+ if(on&&!entitled(id))return payUserDomainService(id,btn);
+ busy(btn,true,on?"Saving selection…":"Removing selection…");
  try{
   const selected=new Set(domain.services||[]);
   on?selected.add(id):selected.delete(id);
@@ -391,6 +391,20 @@ function startService(id){
  location.hash="#dash-tools"}
 
 /* Payments: the browser only redirects to Stripe. Apps Script verifies the payment with Stripe and records it. */
+async function payUserDomainService(id,btn){
+ if(!user){signInGoto="#dash-user-domains";toast("Please sign in with Google first.",false);location.hash="#signin";return}
+ const domain=curUserDomain;
+ busy(btn,true,"Opening Stripe…");
+ try{
+  sessionStorage.setItem("was_personal_activate",JSON.stringify({domain:domain,serviceId:id}));
+  sessionStorage.setItem("was_payment_return_hash","#dash-user-domains");
+  const r=await api("getPaymentLink",{serviceId:id,domain:""});
+  window.location.href=r.url;
+ }catch(e){
+  try{sessionStorage.removeItem("was_personal_activate");sessionStorage.removeItem("was_payment_return_hash")}catch(ignore){}
+  busy(btn,false);toast(e.message,false);
+ }
+}
 async function payService(id,btn,accountOnly=false){
  if(!user){signInGoto="#dash-tools";toast("Please sign in with Google first.",false);location.hash="#signin";return}
  busy(btn,true,"Opening Stripe…");
@@ -426,7 +440,18 @@ async function finishReturn(){let sid="";try{sid=sessionStorage.getItem("was_sid
  try{try{sessionStorage.removeItem("was_sid")}catch(e){}
   const r=await api("confirmStripePayment",{sessionId:sid});BILL=null;gateShown=true;closeM();
   toast(r.serviceName+" payment confirmed. Thank you!");
-  if(location.hash==="#dash-tools")route();else location.hash="#dash-tools"}
+  var pendingPersonal=null,returnHash="";
+  try{pendingPersonal=JSON.parse(sessionStorage.getItem("was_personal_activate")||"null");returnHash=sessionStorage.getItem("was_payment_return_hash")||"";sessionStorage.removeItem("was_personal_activate");sessionStorage.removeItem("was_payment_return_hash")}catch(e){}
+  if(pendingPersonal&&pendingPersonal.domain&&pendingPersonal.serviceId){
+   try{
+    const personal=await api("listUserDomains"),target=(personal.domains||[]).find(d=>d.domain===pendingPersonal.domain);
+    if(target){const selected=Array.from(new Set([...(target.services||[]),pendingPersonal.serviceId]));await api("saveUserDomainServices",{domain:target.domain,services:selected});toast("Payment confirmed and "+nameOf(pendingPersonal.serviceId)+" selected for "+target.domain+".")}
+    else toast("Payment confirmed. Re-add "+pendingPersonal.domain+" under My Domains to finish its service selection.",false);
+   }catch(e){toast("Payment confirmed, but the personal service selection could not be saved. Open My Domains and select it there.",false)}
+  }
+  if(returnHash&&returnHash.indexOf("#dash-")===0)location.hash=returnHash;
+  else if(location.hash.indexOf("#dash-")===0)route();
+  else location.hash="#dash-overview"}
  catch(e){modal("We could not confirm the payment",`<div class="alert">${esc(e.message)}</div><p>If you were charged, open Services and tap <b>Restore my payments</b>. Your payment is recorded as soon as Stripe confirms it.</p>`,'<button class="btn" onclick="closeM();location.hash=\'#dash-tools\'">Go to Services</button>')}
  finally{returning=false}}
 
