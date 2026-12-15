@@ -396,7 +396,7 @@ async function payUserDomainService(id,btn){
  const domain=curUserDomain;
  busy(btn,true,"Opening Stripe…");
  try{
-  sessionStorage.setItem("was_personal_activate",JSON.stringify({domain:domain,serviceId:id}));
+  sessionStorage.setItem("was_personal_activate",JSON.stringify({domain:domain,serviceId:id,createdAt:Date.now()}));
   sessionStorage.setItem("was_payment_return_hash","#dash-user-domains");
   const r=await api("getPaymentLink",{serviceId:id,domain:""});
   window.location.href=r.url;
@@ -442,14 +442,14 @@ async function finishReturn(){let sid="";try{sid=sessionStorage.getItem("was_sid
   toast(r.serviceName+" payment confirmed. Thank you!");
   var pendingPersonal=null,returnHash="";
   try{pendingPersonal=JSON.parse(sessionStorage.getItem("was_personal_activate")||"null");returnHash=sessionStorage.getItem("was_payment_return_hash")||"";sessionStorage.removeItem("was_personal_activate");sessionStorage.removeItem("was_payment_return_hash")}catch(e){}
-  if(pendingPersonal&&pendingPersonal.domain&&pendingPersonal.serviceId){
+  if(pendingPersonal&&pendingPersonal.domain&&pendingPersonal.serviceId&&pendingPersonal.serviceId===r.serviceId&&Date.now()-Number(pendingPersonal.createdAt||0)<2*60*60*1000){
    try{
     const personal=await api("listUserDomains"),target=(personal.domains||[]).find(d=>d.domain===pendingPersonal.domain);
     if(target){const selected=Array.from(new Set([...(target.services||[]),pendingPersonal.serviceId]));await api("saveUserDomainServices",{domain:target.domain,services:selected});toast("Payment confirmed and "+nameOf(pendingPersonal.serviceId)+" selected for "+target.domain+".")}
     else toast("Payment confirmed. Re-add "+pendingPersonal.domain+" under My Domains to finish its service selection.",false);
    }catch(e){toast("Payment confirmed, but the personal service selection could not be saved. Open My Domains and select it there.",false)}
   }
-  if(returnHash&&returnHash.indexOf("#dash-")===0)location.hash=returnHash;
+  if(returnHash&&returnHash.indexOf("#dash-")===0){if(location.hash===returnHash)route();else location.hash=returnHash}
   else if(location.hash.indexOf("#dash-")===0)route();
   else location.hash="#dash-overview"}
  catch(e){modal("We could not confirm the payment",`<div class="alert">${esc(e.message)}</div><p>If you were charged, open Services and tap <b>Restore my payments</b>. Your payment is recorded as soon as Stripe confirms it.</p>`,'<button class="btn" onclick="closeM();location.hash=\'#dash-tools\'">Go to Services</button>')}
