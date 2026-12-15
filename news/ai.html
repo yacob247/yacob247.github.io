@@ -67,7 +67,7 @@
   <label>What to search every day: one line per source as Category | feed URL | optional keywords</label><textarea id="feeds"></textarea>
   <label>System prompt (how the AI should write)</label><textarea id="sys"></textarea>
   <div class="note">After research, the editor creates a complete website file named <b>index.html</b>. Inspect the page preview and download the file, then upload it to your website yourself. No GitHub token or automatic publishing is used.</div>
-</div></section></section>
+</div></section>
 
 <div id="scroll"><div class="col" id="chat"></div></div>
 
@@ -121,11 +121,12 @@ var DEF = {
         "Science and Health | https://feeds.bbci.co.uk/news/science_and_environment/rss.xml\n" +
         "Science and Health | https://feeds.bbci.co.uk/news/health/rss.xml\n" +
         "Sports | https://feeds.bbci.co.uk/sport/rss.xml",
-  sys:"You are a careful news editor. Write in plain, neutral English. Use only the facts you are given and never invent details."
+  sys:"You are the senior editor of an independent international newsroom. Write accurate, substantial, clearly structured news reports in plain, precise English. Treat the publisher feed text as the complete evidence available to you: do not invent facts, quotes, names, dates, locations, numbers, motives, causes, reactions, background or outcomes. Do not turn a question in a headline into a confirmed fact. Distinguish reported facts from analysis. Explain why a development matters only when the supplied facts support it. When information is missing, say so briefly instead of guessing or padding. Preserve uncertainty and attribution. Never claim you independently verified a report."
 };
 var KEYS = Object.keys(DEF);
 KEYS.forEach(function(k){
   var v = null; try { v = localStorage.getItem("newsai_" + k); } catch(e) {}
+  if(v === "You are a careful news editor. Write in plain, neutral English. Use only the facts you are given and never invent details.") v = DEF[k];
   if(v === null || (k === "repo" && !v.trim()) || (k === "path" && (!v.trim() || v.trim() === "index.html"))){
     v = DEF[k];
     try { localStorage.setItem("newsai_" + k, v); } catch(e) {}
@@ -207,27 +208,126 @@ function matches(it, kw){
   var t = (it.title + " " + plain(it.description)).toLowerCase();
   return kw.some(function(k){ return t.indexOf(k) > -1; });
 }
+function extractField(text, label, followingLabels){
+  var names = followingLabels.join("|");
+  var re = new RegExp("(?:^|\\n)" + label.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&") + "\\s*:\\s*([\\s\\S]*?)(?=\\n(?:" + names + ")\\s*:|$)", "i");
+  var match = re.exec(text || "");
+  return match ? match[1].trim() : "";
+}
+function splitReport(text){
+  return String(text || "").replace(/^\\s+|\\s+$/g, "")
+    .split(/\\n\\s*\\n+/).map(function(p){ return p.replace(/^\\s+|\\s+$/g, "").replace(/^[-*]\\s+/gm, ""); })
+    .filter(Boolean);
+}
 async function aiWrite(system, it){
-  var body = plain(it.description || it.content).slice(0, 700);
-  var reply = await window.localModel.generate(system,
-    "Headline: " + it.title + "\nText: " + body + "\n\nReply in exactly this format:\nSUMMARY: <two sentences>\nANALYSIS: <one or two sentences on why it matters, using only the facts above>");
-  var s = /SUMMARY:\s*([\s\S]*?)(?:ANALYSIS:|$)/i.exec(reply), a = /ANALYSIS:\s*([\s\S]*)/i.exec(reply);
-  return { summary: s && s[1].trim() || body, analysis: a ? a[1].trim() : "" };
+  var description = plain(it.description || "");
+  var content = plain(it.content || "");
+  var sourceText = content && description
+    ? (content.indexOf(description) > -1 || description.indexOf(content) > -1
+        ? (content.length >= description.length ? content : description)
+        : [description, content].join("\\n\\n"))
+    : (content || description);
+  sourceText = sourceText.slice(0, 6500);
+  var publisher = it.source || "Publisher";
+  var published = it.pubDate ? String(it.pubDate) : "Not supplied in the feed";
+  var request = [
+    "PUBLISHER: " + publisher,
+    "PUBLISHED: " + published,
+    "HEADLINE: " + plain(it.title),
+    "PUBLISHER MATERIAL:",
+    sourceText || "The feed supplied no article text beyond its headline.",
+    "",
+    "Write a substantial but careful newsroom report using ONLY the publisher material above.",
+    "Aim for 120–170 words across the report and analysis when there is enough evidence. Do not pad: when the material is brief, write less and state what is not known.",
+    "Use exactly these labelled fields and keep their order:",
+    "KICKER: a short subject label (2–5 words)",
+    "STANDFIRST: a clear 1–2 sentence introduction explaining the development (about 25–40 words)",
+    "REPORT: 2 or 3 separate paragraphs, each 2–3 sentences. Explain what happened, who is involved, and the details or figures actually present in the material. Attribute claims to the publisher or named source where appropriate.",
+    "KEY DETAILS: exactly 2 concise bullet points, only if the material contains two useful distinct facts. Otherwise write one bullet or state that the excerpt gives limited detail.",
+    "ANALYSIS: 2 or 3 sentences explaining why the development may matter. Clearly separate interpretation from reported fact. Do not speculate beyond the evidence.",
+    "WHAT TO WATCH: one sentence identifying a specific next development only if one is stated or clearly indicated by the material. Otherwise write: No specific next step is stated in the available publisher material.",
+    "Do not repeat the headline as the standfirst. Do not add generic commentary, invented context, fictional quotations, or unsupported claims. Never pretend this feed excerpt is a full article."
+  ].join("\\n");
+  var reply = await window.localModel.generate(system, request);
+  var labels = ["STANDFIRST","REPORT","KEY DETAILS","ANALYSIS","WHAT TO WATCH"];
+  return {
+    kicker: extractField(reply, "KICKER", labels),
+    standfirst: extractField(reply, "STANDFIRST", ["REPORT","KEY DETAILS","ANALYSIS","WHAT TO WATCH"]),
+    paragraphs: splitReport(extractField(reply, "REPORT", ["KEY DETAILS","ANALYSIS","WHAT TO WATCH"])),
+    keyPoints: extractField(reply, "KEY DETAILS", ["ANALYSIS","WHAT TO WATCH"]).split("\\n").map(function(x){ return x.replace(/^\\s*[-*•]\\s*/, "").trim(); }).filter(Boolean),
+    analysis: extractField(reply, "ANALYSIS", ["WHAT TO WATCH"]),
+    watch: extractField(reply, "WHAT TO WATCH", [])
+  };
+}
+
+function slug(text){
+  return String(text || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+function paragraphsHtml(paragraphs){
+  return (paragraphs || []).map(function(p){ return "<p>" + esc(p) + "</p>"; }).join("");
+}
+function detailsHtml(item){
+  var h = "";
+  if(item.keyPoints && item.keyPoints.length){
+    h += '<div class="key-details"><h4>Key details</h4><ul>' +
+      item.keyPoints.map(function(p){ return "<li>" + esc(p) + "</li>"; }).join("") + "</ul></div>";
+  }
+  if(item.analysis){
+    h += '<div class="analysis-box"><h4>Analysis</h4><p>' + esc(item.analysis) + "</p></div>";
+  }
+  if(item.watch){
+    h += '<div class="watch-box"><h4>What to watch</h4><p>' + esc(item.watch) + "</p></div>";
+  }
+  return h;
+}
+function sourceHtml(item){
+  return '<div class="source-line"><span>Source:</span><a href="' + esc(item.link) + '" target="_blank" rel="noopener">' +
+    esc(item.source) + '</a>' + (item.date ? "<span>· " + esc(item.date) + "</span>" : "") + "</div>";
 }
 function buildSection(cats, desc){
   var now = new Date();
-  var id = "edition-" + now.getFullYear() + String(now.getMonth() + 1).padStart(2, "0") + String(now.getDate()).padStart(2, "0") + "-" + String(now.getHours()).padStart(2, "0") + String(now.getMinutes()).padStart(2, "0");
-  var title = "Edition, " + now.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) + ", " + now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  var h = '<section class="day" id="' + id + '" data-title="' + esc(title) + '">\n<h2>' + esc(title) + '</h2>\n<p class="desc">' + esc(desc) + '</p>\n';
+  var title = now.toLocaleDateString("en-GB", { weekday:"long", day:"numeric", month:"long", year:"numeric" });
+  var time = now.toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit" });
+  var all = [], categoryData = [];
   cats.forEach(function(items, name){
-    h += '<h3 class="cat">' + esc(name) + '</h3>\n';
-    items.forEach(function(i){
-      h += '<div class="item"><h4>' + esc(i.title) + '</h4><div>' + esc(i.summary) + '</div>' +
-        (i.analysis ? '<div class="an"><b>Analysis:</b> ' + esc(i.analysis) + '</div>' : '') +
-        '<div class="src">Source: <a href="' + esc(i.link) + '" target="_blank" rel="noopener">' + esc(i.source) + '</a></div></div>\n';
-    });
+    var safeItems = items.map(function(item){ return item; });
+    categoryData.push({name:name, id:slug(name), items:safeItems});
+    safeItems.forEach(function(item){ all.push(item); });
   });
-  return { html: h + "</section>\n\n", title: title };
+  if(!all.length) throw new Error("There are no stories to build into the edition.");
+  var lead = all[0];
+  var rail = all.slice(1, 8);
+  var h = '<section class="edition" id="edition-' + now.getTime() + '">';
+  h += '<div class="edition-head"><strong>THE DAILY EDITION · NEWS DESK</strong><time datetime="' + now.toISOString() + '">' + esc(title) + ' · Updated ' + esc(time) + '</time></div>';
+  h += '<p class="edition-deck">' + esc(desc) + ' Reporting is based on the material available from each publisher; analysis is labelled separately.</p>';
+  h += '<div class="lead-layout">';
+  h += '<article class="lead-story" id="top-story"><div class="section-tag">Lead report · ' + esc(lead.category || "Top story") + '</div>';
+  h += '<h2>' + esc(lead.title) + '</h2><p class="standfirst">' + esc(lead.standfirst || lead.summary || "") + '</p>';
+  h += '<div class="report-body">' + paragraphsHtml(lead.paragraphs && lead.paragraphs.length ? lead.paragraphs : [lead.summary || "The publisher feed did not include further report text."]) + '</div>';
+  h += detailsHtml(lead) + sourceHtml(lead) + '</article>';
+  h += '<aside class="briefing-rail"><h3 class="rail-heading">Also in this edition</h3><ol class="rail-list">';
+  rail.forEach(function(item){
+    h += '<li><a href="#' + esc(item.id) + '">' + esc(item.title) + '</a><span class="rail-category">' + esc(item.category) + '</span></li>';
+  });
+  h += '</ol></aside></div>';
+  h += '<nav class="edition-nav" aria-label="Sections in this edition">';
+  categoryData.forEach(function(group){ h += '<a href="#' + esc(group.id) + '">' + esc(group.name) + ' · ' + group.items.length + '</a>'; });
+  h += '</nav>';
+  categoryData.forEach(function(group){
+    h += '<section class="category-section" id="' + esc(group.id) + '"><div class="coverage-heading"><h2>' + esc(group.name) + '</h2><span>' + group.items.length + ' reports</span></div><div class="story-list">';
+    group.items.forEach(function(item){
+      if(item === lead) return;
+      h += '<article class="story-card" id="' + esc(item.id) + '"><div class="section-tag">' + esc(item.kicker || group.name) + '</div>';
+      h += '<h3><a href="' + esc(item.link) + '" target="_blank" rel="noopener">' + esc(item.title) + '</a></h3>';
+      h += '<p class="standfirst">' + esc(item.standfirst || item.summary || "") + '</p>';
+      h += '<div class="report-body">' + paragraphsHtml(item.paragraphs && item.paragraphs.length ? item.paragraphs : [item.summary || "The publisher feed did not include further report text."]) + '</div>';
+      h += detailsHtml(item) + sourceHtml(item) + '</article>';
+    });
+    h += '</div></section>';
+  });
+  h += '<div class="method-note"><strong>Editorial note:</strong> This briefing is generated from publisher feed material. The source link on each report leads to the original publisher. Statements attributed to sources are reported claims; the separate analysis panels are editorial interpretation and should be read as such. Where feed material is limited, detail is not inferred or invented.</div>';
+  h += '</section>';
+  return { html:h, title:title };
 }
 
 /* ---------- build a local index.html preview and downloadable file ---------- */
@@ -269,7 +369,8 @@ async function run(extra){
         items.forEach(function(it){
           if(list.length >= per || seen[it.link] || !matches(it, L.kw)) return;
           seen[it.link] = 1; srcs[host(L.url)] = 1;
-          list.push({ title: plain(it.title), summary: plain(it.description || it.content).slice(0, 320), analysis: "", link: it.link, source: host(L.url), raw: it });
+          var publishedDate = it.pubDate ? new Date(it.pubDate) : null;
+          list.push({ id:"story-" + (Object.keys(seen).length), category:L.cat, title:plain(it.title), summary:plain(it.description || it.content).slice(0, 320), analysis:"", link:it.link, source:host(L.url), date:publishedDate && !isNaN(publishedDate.getTime()) ? publishedDate.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"}) : "", raw:it });
         });
       } catch(e){ m.step("Skipped " + host(L.url) + ": " + e.message); }
     }
@@ -281,14 +382,19 @@ async function run(extra){
     for(var [name, list2] of cats){
       for(var k = 0; k < list2.length; k++){
         n++; m.step("AI reading and writing " + n + "/" + total + ": " + list2[k].title.slice(0, 70));
+        list2[k].raw.source = list2[k].source;
         var w = await aiWrite(system, list2[k].raw);
-        if(!w.summary) throw new Error("The AI did not return a summary for: " + list2[k].title);
-        list2[k].summary = w.summary; list2[k].analysis = w.analysis;
+        list2[k].kicker = w.kicker || list2[k].category;
+        list2[k].standfirst = w.standfirst || list2[k].summary;
+        list2[k].paragraphs = w.paragraphs && w.paragraphs.length ? w.paragraphs : [plain(list2[k].raw.content || list2[k].raw.description).slice(0, 1800) || list2[k].summary];
+        list2[k].keyPoints = w.keyPoints || [];
+        list2[k].analysis = w.analysis || "";
+        list2[k].watch = w.watch || "";
       }
     }
 
     m.step("Building the website edition");
-    var desc = total + " stories across " + cats.size + " categories, researched from " + Object.keys(srcs).join(", ") + "." + (extra ? " Focus: " + extra : "");
+    var desc = total + " reports across " + cats.size + " subject areas · Sources: " + Object.keys(srcs).join(", ") + "." + (extra ? " Editorial focus: " + extra : "");
     var section = buildSection(cats, desc);
 
     m.step("Building the complete index.html file and preview");
