@@ -118,17 +118,35 @@ globalThis.__bigBrainModules.mobileStream = async function mobileStream(url) {
 globalThis.__bigBrainModules.fastGet = function fastGet(url) {
   if (globalThis.__bigBrainModules.pending.has(url)) return globalThis.__bigBrainModules.pending.get(url);
   const p = (async () => {
+    // IndexedDB is the primary persistent model cache; Cache Storage remains a
+    // read-only fallback for assets saved by older versions of the app.
+    try {
+      const saved = await globalThis.__bigBrainModules.readModelIDB(url);
+      if (saved && saved.blob) {
+        (0, globalThis.__bigBrainModules.lap)("from IndexedDB " + url.split("/").pop());
+        return { hit: new Response(saved.blob, { status: 200, headers: { "content-type": saved.contentType || "application/octet-stream" } }) };
+      }
+    } catch (e) { (0, globalThis.__bigBrainModules.lap)("IndexedDB read skipped: " + (e && e.message || e)); }
     let c = null;
-    try { if (typeof caches !== "undefined") { c = await caches.open(globalThis.__bigBrainModules.R2_CACHE); const hit = await c.match(url); if (hit) { (0, globalThis.__bigBrainModules.lap)("from cache " + url.split("/").pop()); return { hit }; } } } catch (_) { c = null; }
+    try {
+      if (typeof caches !== "undefined") {
+        c = await caches.open(globalThis.__bigBrainModules.R2_CACHE);
+        const hit = await c.match(url);
+        if (hit) {
+          (0, globalThis.__bigBrainModules.lap)("from legacy cache " + url.split("/").pop());
+          (0, globalThis.__bigBrainModules.saveResponseLater)(c, url, hit.clone());
+          return { hit };
+        }
+      }
+    } catch (_) { c = null; }
     if (globalThis.__bigBrainModules.PHONE) {
       (0, globalThis.__bigBrainModules.status)("loading model from Cloudflare…");
       const response = await (0, globalThis.__bigBrainModules.mobileStream)(url);
-      const cacheCopy = response.clone();
-      if (c) (0, globalThis.__bigBrainModules.saveResponseLater)(c, url, cacheCopy);
+      (0, globalThis.__bigBrainModules.saveResponseLater)(c, url, response.clone());
       return { hit: response };
     }
     const buf = await (0, globalThis.__bigBrainModules.download)(url);
-    if (c) (0, globalThis.__bigBrainModules.saveLater)(c, url, buf);
+    (0, globalThis.__bigBrainModules.saveLater)(c, url, buf);
     return { buf };
   })();
   globalThis.__bigBrainModules.pending.set(url, p);
@@ -174,6 +192,8 @@ globalThis.__bigBrainModules.loadLocalModel = async function loadLocalModel() {
         if (p.status) (0, globalThis.__bigBrainModules.status)(p.status === "ready" ? "ready" : "loading model into GPU…");
       }
     });
+    (0, globalThis.__bigBrainModules.status)("saving model files to this device…");
+    await globalThis.__bigBrainModules.idbChain;
     (0, globalThis.__bigBrainModules.lap)("model on GPU, ready");
     let stopper = null;
     // small adapter that looks like the WebLLM engine, so the rest of the page works unchanged
