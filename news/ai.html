@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>News AI</title>
+<style>
+  :root{--bg:#191919;--bubble:#252525;--line:#303030;--text:#efefef;--mute:#9c9c9c;--accent:#c96442;--ok:#86c98b;--link:#e49c06}
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  .top{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);font-size:14px;font-weight:500}
+  .top .sp{flex:1}
+  .top button{padding:5px 10px;border-radius:8px;color:var(--mute);font-size:13px}
+  .top button:hover{background:var(--bubble);color:var(--text)}
+  #scroll{flex:1;overflow:auto;padding:20px 0 12px}
+  .col{width:min(680px,100% - 32px);margin:0 auto}
+  .u{background:var(--bubble);border-radius:18px;padding:12px 18px;max-width:92%;margin:0 0 26px auto;width:fit-content;white-space:pre-wrap;word-break:break-word}
+  .a{margin:0 0 26px;font:16px/1.55 Georgia,"Iowan Old Style","Times New Roman",serif}
+  .a .t{white-space:pre-wrap;word-break:break-word}
+  .a .t a{color:var(--link)}
+  .progress{margin:0 0 10px;padding:8px 11px;border:1px solid var(--line);border-radius:9px;font:13px/1.5 system-ui,sans-serif;color:var(--mute)}
+  .progress summary{cursor:pointer;user-select:none}
+  .progress summary:hover{color:var(--text)}
+  .progress ol{margin:6px 0 0;padding-left:22px;max-height:240px;overflow:auto}
+  .progress li{padding:2px 0;overflow-wrap:anywhere}
+  .progress li.active{color:var(--text)}
+  .progress li.done::marker{content:"✓  ";color:var(--ok)}
+  .progress li.bad{color:#e5736b}
+  .progress .s{margin-left:6px;color:var(--mute)}
+  details.code{margin-top:10px;font:13px system-ui,sans-serif;color:var(--mute)}
+  details.code pre{max-height:260px;overflow:auto;background:var(--bubble);border-radius:8px;padding:10px;white-space:pre-wrap;color:var(--text);font:12px/1.4 ui-monospace,monospace}
+  #settings{display:none;border-bottom:1px solid var(--line);background:#1f1f1f;max-height:55vh;overflow:auto}
+  #settings.on{display:block}
+  #settings .col{padding:14px 0}
+  #settings label{display:block;margin:10px 0 4px;color:var(--mute);font-size:12px}
+  #settings input,#settings textarea{width:100%;padding:8px 10px;border:1px solid #403f3c;border-radius:8px;background:#2d2d2b;color:var(--text);font:13px ui-monospace,monospace}
+  #settings textarea{min-height:110px}
+  #settings .row{display:flex;gap:8px}
+  #settings .note{color:var(--mute);font-size:12px;margin-top:6px}
+  .composer{flex:none;padding:0 0 14px}
+  .box{display:flex;align-items:flex-end;gap:8px;background:#252525;border:1px solid var(--line);border-radius:22px;padding:8px 8px 8px 18px}
+  .box textarea{flex:1;resize:none;border:0;outline:0;background:transparent;color:var(--text);font:16px/1.5 system-ui,sans-serif;max-height:140px;padding:6px 0}
+  #go{background:var(--accent);color:#fff;border-radius:16px;padding:8px 18px;font-weight:500}
+  #go:disabled{opacity:.5;cursor:default}
+  .foot{text-align:center;color:#727072;font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="top"><span>News AI</span><span class="sp"></span><button id="sbtn">Settings</button></div>
+
+<section id="settings"><div class="col">
+  <label>GitHub token (needs write access to the repo contents)</label>
+  <input id="token" type="password" placeholder="github_pat_..." autocomplete="off">
+  <div class="row">
+    <div style="flex:2"><label>Repo (owner/name)</label><input id="repo" placeholder="yourname/your-news-site"></div>
+    <div style="flex:1"><label>File</label><input id="path"></div>
+    <div style="flex:1"><label>Branch</label><input id="branch"></div>
+    <div style="flex:1"><label>Stories per category</label><input id="per"></div>
+  </div>
+  <label>What to search every day: one line per source as  Category | feed URL | optional keywords</label>
+  <textarea id="feeds"></textarea>
+  <label>System prompt (how the AI should write)</label>
+  <textarea id="sys"></textarea>
+  <label><input id="dry" type="checkbox" style="width:auto"> Preview only (do not push to GitHub)</label>
+  <div class="note">Everything is saved in this browser only, including the token. Do not use this page on a shared computer.</div>
+</div></section>
+
+<div id="scroll"><div class="col" id="chat"></div></div>
+
+<div class="composer"><div class="col">
+  <div class="box">
+    <textarea id="msg" rows="1" placeholder="Press Run, or type what to focus on today"></textarea>
+    <button id="go">Run</button>
+  </div>
+  <div class="foot">Runs in your browser. New editions are added to the news page, never deleted.</div>
+</div></div>
+
+<script>
+/* ===== MODEL ADAPTER =====
+   Connect your local Qwen loader here (the same one your chat uses):
+   window.localModel = { load: async function(){}, generate: async function(system, user){ return "text"; } };
+   Until it is connected, summaries come straight from the news feeds. */
+window.localModel = window.localModel || null;
+
+var $ = function(id){ return document.getElementById(id); };
+var DEF = {
+  token:"", repo:"", path:"index.html", branch:"main", per:"3",
+  feeds:"Middle East | https://www.aljazeera.com/xml/rss/all.xml | gaza, israel, iran, syria, lebanon, yemen, saudi, palestin\n" +
+        "World | https://www.aljazeera.com/xml/rss/all.xml\n" +
+        "World | https://feeds.bbci.co.uk/news/world/rss.xml\n" +
+        "Economy | https://feeds.bbci.co.uk/news/business/rss.xml\n" +
+        "Technology | https://feeds.bbci.co.uk/news/technology/rss.xml\n" +
+        "Science and Health | https://feeds.bbci.co.uk/news/science_and_environment/rss.xml\n" +
+        "Science and Health | https://feeds.bbci.co.uk/news/health/rss.xml\n" +
+        "Sports | https://feeds.bbci.co.uk/sport/rss.xml",
+  sys:"You are a careful news editor. Write in plain, neutral English. Use only the facts you are given and never invent details."
+};
+var KEYS = Object.keys(DEF);
+KEYS.forEach(function(k){
+  var v = null; try { v = localStorage.getItem("newsai_" + k); } catch(e) {}
+  $(k).value = v !== null ? v : DEF[k];
+  $(k).addEventListener("input", function(){ try { localStorage.setItem("newsai_" + k, $(k).value); } catch(e) {} });
+});
+$("sbtn").onclick = function(){ $("settings").classList.toggle("on"); };
+
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
+function plain(h){ return (new DOMParser().parseFromString(h || "", "text/html").body.textContent || "").replace(/\s+/g, " ").trim(); }
+function enc64(s){ var b = new TextEncoder().encode(s), r = ""; b.forEach(function(x){ r += String.fromCharCode(x); }); return btoa(r); }
+function dec64(b){ var r = atob(b.replace(/\n/g, "")); return new TextDecoder().decode(Uint8Array.from(r, function(c){ return c.charCodeAt(0); })); }
+function host(u){ var h = ""; try { h = new URL(u).hostname.replace("www.", ""); } catch(e) {}
+  return h.indexOf("aljazeera") > -1 ? "Al Jazeera" : h.indexOf("bbc") > -1 ? "BBC" : h; }
+
+/* ---------- chat UI ---------- */
+var chat = $("chat");
+function scrollDown(){ $("scroll").scrollTop = $("scroll").scrollHeight; }
+function addUser(t){ var d = document.createElement("div"); d.className = "u"; d.textContent = t; chat.appendChild(d); scrollDown(); }
+function addAssistant(){
+  var box = document.createElement("div"); box.className = "a";
+  box.innerHTML = '<details class="progress" open><summary>Starting…</summary><ol></ol></details><div class="t"></div>';
+  chat.appendChild(box);
+  var sum = box.querySelector("summary"), ol = box.querySelector("ol"), out = box.querySelector(".t"), det = box.querySelector("details");
+  var cur = null, timer = null, t0 = Date.now();
+  function stop(cls){ if(!cur) return; clearInterval(timer); cur.li.className = cls || "done"; cur = null; }
+  return {
+    step: function(text){
+      stop();
+      var li = document.createElement("li"); li.className = "active";
+      li.innerHTML = '<span class="x"></span><span class="s"></span>'; li.firstChild.textContent = text;
+      ol.appendChild(li); sum.textContent = text; var s0 = Date.now();
+      timer = setInterval(function(){ li.lastChild.textContent = Math.round((Date.now() - s0) / 1000) + "s"; }, 1000);
+      cur = { li: li }; ol.scrollTop = ol.scrollHeight; scrollDown();
+    },
+    fail: function(text){ if(cur) stop("bad"); else { var li = document.createElement("li"); li.className = "bad"; li.textContent = text; ol.appendChild(li); }
+      sum.textContent = "Stopped"; out.textContent = text; scrollDown(); },
+    end: function(){ stop(); sum.textContent = "Worked for " + Math.round((Date.now() - t0) / 1000) + "s"; det.open = false; },
+    say: function(html){ out.innerHTML = html; scrollDown(); }
+  };
+}
+
+/* ---------- research ---------- */
+async function readFeed(url){
+  var r = await fetch("https://api.rss2json.com/v1/api.json?rss_url=" + encodeURIComponent(url));
+  var j = await r.json();
+  if(j.status !== "ok") throw new Error(j.message || "feed failed");
+  return j.items || [];
+}
+function parseLines(text){
+  return text.split("\n").map(function(l){ return l.trim(); }).filter(Boolean).map(function(l){
+    var p = l.split("|").map(function(x){ return x.trim(); });
+    return { cat: p[0], url: p[1], kw: (p[2] || "").split(",").map(function(k){ return k.trim().toLowerCase(); }).filter(Boolean) };
+  }).filter(function(x){ return x.cat && /^https?:/.test(x.url || ""); });
+}
+function matches(it, kw){
+  if(!kw.length) return true;
+  var t = (it.title + " " + plain(it.description)).toLowerCase();
+  return kw.some(function(k){ return t.indexOf(k) > -1; });
+}
+async function aiWrite(system, it){
+  var body = plain(it.description || it.content).slice(0, 700);
+  var reply = await window.localModel.generate(system,
+    "Headline: " + it.title + "\nText: " + body + "\n\nReply in exactly this format:\nSUMMARY: <two sentences>\nANALYSIS: <one or two sentences on why it matters, using only the facts above>");
+  var s = /SUMMARY:\s*([\s\S]*?)(?:ANALYSIS:|$)/i.exec(reply), a = /ANALYSIS:\s*([\s\S]*)/i.exec(reply);
+  return { summary: s && s[1].trim() || body, analysis: a ? a[1].trim() : "" };
+}
+function buildSection(cats, desc){
+  var now = new Date();
+  var id = "edition-" + now.getFullYear() + String(now.getMonth() + 1).padStart(2, "0") + String(now.getDate()).padStart(2, "0") + "-" + String(now.getHours()).padStart(2, "0") + String(now.getMinutes()).padStart(2, "0");
+  var title = "Edition, " + now.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) + ", " + now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  var h = '<section class="day" id="' + id + '" data-title="' + esc(title) + '">\n<h2>' + esc(title) + '</h2>\n<p class="desc">' + esc(desc) + '</p>\n';
+  cats.forEach(function(items, name){
+    h += '<h3 class="cat">' + esc(name) + '</h3>\n';
+    items.forEach(function(i){
+      h += '<div class="item"><h4>' + esc(i.title) + '</h4><div>' + esc(i.summary) + '</div>' +
+        (i.analysis ? '<div class="an"><b>Analysis:</b> ' + esc(i.analysis) + '</div>' : '') +
+        '<div class="src">Source: <a href="' + esc(i.link) + '" target="_blank" rel="noopener">' + esc(i.source) + '</a></div></div>\n';
+    });
+  });
+  return { html: h + "</section>\n\n", title: title };
+}
+
+/* ---------- GitHub push (add only) ---------- */
+async function push(cfg, section){
+  var api = "https://api.github.com/repos/" + cfg.repo + "/contents/" + cfg.path;
+  var hd = { Authorization: "Bearer " + cfg.token, Accept: "application/vnd.github+json" };
+  var g = await fetch(api + "?ref=" + encodeURIComponent(cfg.branch), { headers: hd });
+  if(!g.ok) throw new Error("Could not read " + cfg.path + " from GitHub (" + g.status + "). Check the token, repo, file and branch.");
+  var cur = await g.json();
+  var html = dec64(cur.content), MARK = "<!--NEWS_INSERT-->";
+  if(html.indexOf(MARK) < 0) throw new Error("The marker " + MARK + " is missing from " + cfg.path + ".");
+  html = html.replace(MARK, MARK + "\n" + section.html);
+  var p = await fetch(api, { method: "PUT", headers: hd, body: JSON.stringify({
+    message: "Add news " + section.title, content: enc64(html), sha: cur.sha, branch: cfg.branch }) });
+  var r = await p.json();
+  if(!p.ok) throw new Error("GitHub refused the update: " + (r.message || p.status));
+  return r.commit.html_url;
+}
+
+/* ---------- run ---------- */
+var busy = false;
+async function run(extra){
+  if(busy) return; busy = true; $("go").disabled = true;
+  addUser(extra || "Run");
+  var m = addAssistant();
+  var cfg = {}; KEYS.forEach(function(k){ cfg[k] = $(k).value.trim(); });
+  var dry = $("dry").checked;
+  try {
+    if(!dry && (!cfg.token || !cfg.repo)){ $("settings").classList.add("on"); throw new Error("Add your GitHub token and repo in Settings first, or tick Preview only."); }
+    var system = cfg.sys + (extra ? "\nToday’s focus from the editor: " + extra : "");
+    var useAI = !!(window.localModel && window.localModel.generate);
+    if(useAI){
+      m.step("Loading the local model");
+      try { if(window.localModel.load) await window.localModel.load(); } catch(e){ useAI = false; }
+    }
+    if(!useAI) m.step("Local model not connected, using the feed summaries");
+
+    var lines = parseLines(cfg.feeds), per = Math.max(1, parseInt(cfg.per, 10) || 3);
+    var cats = new Map(), seen = {}, srcs = {};
+    for(var i = 0; i < lines.length; i++){
+      var L = lines[i];
+      m.step("Reading " + host(L.url) + " for " + L.cat + (L.kw.length ? " (" + L.kw.slice(0, 3).join(", ") + "…)" : ""));
+      try {
+        var items = await readFeed(L.url);
+        if(!cats.has(L.cat)) cats.set(L.cat, []);
+        var list = cats.get(L.cat);
+        items.forEach(function(it){
+          if(list.length >= per || seen[it.link] || !matches(it, L.kw)) return;
+          seen[it.link] = 1; srcs[host(L.url)] = 1;
+          list.push({ title: plain(it.title), summary: plain(it.description || it.content).slice(0, 320), analysis: "", link: it.link, source: host(L.url), raw: it });
+        });
+      } catch(e){ m.step("Skipped " + host(L.url) + ": " + e.message); }
+    }
+    cats.forEach(function(v, k){ if(!v.length) cats.delete(k); });
+    var total = 0; cats.forEach(function(v){ total += v.length; });
+    if(!total) throw new Error("No stories came back from the feeds. Check the feed URLs in Settings.");
+
+    if(useAI){
+      var n = 0;
+      for(var [name, list2] of cats){
+        for(var k = 0; k < list2.length; k++){
+          n++; m.step("Writing " + n + "/" + total + ": " + list2[k].title.slice(0, 70));
+          try { var w = await aiWrite(system, list2[k].raw); list2[k].summary = w.summary; list2[k].analysis = w.analysis; } catch(e){}
+        }
+      }
+    }
+
+    m.step("Building the edition");
+    var desc = total + " stories across " + cats.size + " categories, researched from " + Object.keys(srcs).join(", ") + "." + (extra ? " Focus: " + extra : "");
+    var section = buildSection(cats, desc);
+
+    if(dry){
+      m.end();
+      m.say(esc("Preview ready: " + total + " stories in " + cats.size + " categories. Nothing was pushed.") +
+        '<details class="code"><summary>Show the generated HTML</summary><pre>' + esc(section.html) + "</pre></details>");
+    } else {
+      m.step("Pushing to GitHub");
+      var url = await push(cfg, section);
+      m.end();
+      m.say(esc("Added a new edition with " + total + " stories across " + cats.size + " categories to " + cfg.path + " on " + cfg.branch + ".") +
+        '\n<a href="' + esc(url) + '" target="_blank" rel="noopener">View the commit</a>');
+    }
+  } catch(e){ m.fail(e.message || String(e)); }
+  busy = false; $("go").disabled = false;
+}
+
+var msg = $("msg");
+msg.addEventListener("input", function(){ msg.style.height = "auto"; msg.style.height = Math.min(msg.scrollHeight, 140) + "px"; });
+function send(){ var t = msg.value.trim(); msg.value = ""; msg.style.height = "auto"; run(/^run$/i.test(t) ? "" : t); }
+$("go").onclick = send;
+msg.addEventListener("keydown", function(e){ if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); } });
+
+(function(){
+  var d = document.createElement("div"); d.className = "a";
+  d.innerHTML = '<div class="t">Ready. Press Run and I’ll read Al Jazeera and the other feeds, write the edition, and add it to your news page on GitHub. Open Settings to set the token, repo and what to search.</div>';
+  chat.appendChild(d);
+})();
+</script>
+</body>
+</html>
