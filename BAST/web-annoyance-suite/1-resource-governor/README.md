@@ -7,3 +7,11 @@ Open your `*.workers.dev` URL, enter a page, or drag the bookmarklet shown there
 **What it enforces (per page, in the page's own runtime):** hidden tabs: timers delayed, then suspended/coalesced after `suspendAfterSec` (exempt if audio/video/call is active) and resumed on focus · long-task budget → throttled mode (timers ×2, rAF capped to `throttleFps`) · unfocused window → `focusLostFps` · WebGL contexts beyond `maxWebGL` are reclaimed · heap shown on the HUD (click it to collapse).
 **For your own sites:** `<script>window.__CFG={}</script><script src="https://YOUR-WORKER/inject.js"></script>` as the first scripts in `<head>`.
 Files: `governor.js` (the logic), `worker.js` (single-file deploy), `wrangler.toml` (CLI users).
+
+
+
+## Publisher visitor runtime installation
+
+Resource Governor is one of the visitor-side services supported by the shared publisher runtime. Select it in the Web-Annoyance Suite portal, download `was-domain-governor-sw.js` and `was-resource-governor.js`, upload both to the website root, and paste the generated publisher registration snippet into the root `index.html`. The publisher installs it once; every visitor to eligible same-origin HTML pages is covered after the service worker activates. Visitors do not need an Envizion account or any setup.
+
+The root runtime can be shared with Behavior Firewall. It does not cover other subdomains, third-party iframe documents, restrictive CSP pages, or pages owned by more-specific service workers. Do not replace an existing unrelated root service worker. See the parent README for nested-worker adapter instructions and testing requirements.
