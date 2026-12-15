@@ -253,26 +253,62 @@ function buildSection(cats, desc){
 }
 
 /* ---------- GitHub preview and approved publication ---------- */
+async function readGithubTarget(api, branch){
+  var url = api + "?ref=" + encodeURIComponent(branch);
+  var response;
+  try {
+    // The target repository is public: keep preview reads anonymous and
+    // header-free to avoid a browser CORS preflight.
+    response = await fetch(url, { method: "GET", cache: "no-store" });
+  } catch(error) {
+    throw new Error("Could not connect to GitHub to build the preview. Check your connection or browser network blocking, then retry. Details: " + (error.message || error));
+  }
+  var data = await response.json().catch(function(){ return {}; });
+  if(!response.ok) throw new Error("GitHub could not read the public page (" + response.status + "): " + (data.message || "Check the repository, file path and branch."));
+  if(!data.content || !data.sha) throw new Error("GitHub returned no file content. Check that the publishing target exists.");
+  return data;
+}
 async function preparePreview(cfg, section){
   var api = "https://api.github.com/repos/" + cfg.repo + "/contents/" + cfg.path;
-  var hd = { Authorization: "Bearer " + cfg.token, Accept: "application/vnd.github+json" };
-  var g = await fetch(api + "?ref=" + encodeURIComponent(cfg.branch), { headers: hd });
-  if(!g.ok) throw new Error("Could not read " + cfg.path + " from GitHub (" + g.status + "). Check the token, repo, file and branch.");
-  var cur = await g.json();
+  var cur = await readGithubTarget(api, cfg.branch);
   var html = dec64(cur.content), MARK = "<!--NEWS_INSERT-->";
   if(html.indexOf(MARK) < 0) throw new Error("The marker " + MARK + " is missing from " + cfg.path + ".");
-  return { api: api, headers: hd, sha: cur.sha, html: html.replace(MARK, MARK + "\n" + section.html), section: section };
+  return {
+    api: api,
+    sha: cur.sha,
+    html: html.replace(MARK, MARK + "\n" + section.html),
+    section: section,
+    branch: cfg.branch,
+    repo: cfg.repo,
+    path: cfg.path
+  };
 }
 async function push(cfg, prepared){
-  var g = await fetch(prepared.api + "?ref=" + encodeURIComponent(cfg.branch), { headers: prepared.headers });
-  if(!g.ok) throw new Error("GitHub could not verify the preview (" + g.status + "). Please run the research again.");
-  var cur = await g.json();
+  var cur = await readGithubTarget(prepared.api, cfg.branch);
   if(cur.sha !== prepared.sha) throw new Error("The GitHub page changed after this preview was created. Run again to review the latest page before publishing.");
-  var p = await fetch(prepared.api, { method: "PUT", headers: prepared.headers, body: JSON.stringify({
-    message: "Add news " + prepared.section.title, content: enc64(prepared.html), sha: prepared.sha, branch: cfg.branch }) });
-  var r = await p.json();
-  if(!p.ok) throw new Error("GitHub refused the update: " + (r.message || p.status));
-  return r.commit.html_url;
+  var headers = {
+    Authorization: "Bearer " + cfg.token,
+    Accept: "application/vnd.github+json",
+    "Content-Type": "application/json"
+  };
+  var p;
+  try {
+    p = await fetch(prepared.api, {
+      method: "PUT",
+      headers: headers,
+      body: JSON.stringify({
+        message: "Add news " + prepared.section.title,
+        content: enc64(prepared.html),
+        sha: prepared.sha,
+        branch: cfg.branch
+      })
+    });
+  } catch(error) {
+    throw new Error("GitHub could not accept the publish request. Check that your token has Contents: Read and write access to this repository. Details: " + (error.message || error));
+  }
+  var r = await p.json().catch(function(){ return {}; });
+  if(!p.ok) throw new Error("GitHub refused the update (" + p.status + "): " + (r.message || "Check the token permissions."));
+  return r.commit && r.commit.html_url ? r.commit.html_url : "https://github.com/" + prepared.repo + "/commit/" + r.commit.sha;
 }
 
 /* ---------- run: load AI → research → preview → wait for approval ---------- */
