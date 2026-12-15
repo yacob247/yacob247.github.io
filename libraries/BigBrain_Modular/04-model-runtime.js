@@ -3,7 +3,7 @@
 globalThis.__bigBrainModules.CHUNK = (globalThis.__bigBrainModules.PHONE ? 1 : 8) * 1048576; // smaller phone ranges reduce transient buffering while large weights stream
 globalThis.__bigBrainModules.STREAMS = 16;                      // parallel range requests for the desktop buffer loader
 globalThis.__bigBrainModules.R2_CACHE = "r2-model-v1";  // bump this name if you ever replace the files in the bucket
-globalThis.__bigBrainModules.BIGRE = /\.(onnx|onnx_data)$|tokenizer\.json$/;
+globalThis.__bigBrainModules.BIGRE = /\.(onnx|onnx_data(?:_\d+)?)$|(?:tokenizer|tokenizer_config|config|generation_config|preprocessor_config|processor_config)\.json$|chat_template\.jinja$/;
 globalThis.__bigBrainModules.nativeFetch = window.fetch.bind(window);
 globalThis.__bigBrainModules.T0 = performance.now();
 globalThis.__bigBrainModules.lap = m => console.log("[load] " + ((performance.now() - globalThis.__bigBrainModules.T0) / 1000).toFixed(1) + "s  " + m);
