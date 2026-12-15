@@ -64,4 +64,4 @@ From this directory, run:
 node build.js
 ```
 
-The build regenerates the two standalone Cloudflare Worker proxy files and Human Attestation Apps Script bundle, and synchronises the root `was-resource-governor.js` and `was-behavior-firewall.js` visitor runtime copies.
+The build regenerates the two standalone Cloudflare Worker proxy files and Human Attestation Apps Script bundle, and synchronises the `was-resource-governor.js` and `was-behavior-firewall.js` visitor runtime downloads inside this BAST directory.
