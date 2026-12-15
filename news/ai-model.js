@@ -120,6 +120,7 @@ function installIndexedDBFetch() {
     if (pendingFetches.has(cacheKey)) {
       const shared = await pendingFetches.get(cacheKey);
       const blob = await shared.blobPromise;
+      if (!blob) return nativeFetch(input, init);
       return new Response(blob, { status: shared.status, statusText: shared.statusText, headers: shared.headers });
     }
     const job = (async () => {
@@ -141,15 +142,22 @@ function installIndexedDBFetch() {
         pendingWrites.add(write);
         write.finally(() => pendingWrites.delete(write));
         return blob;
+      }).catch(error => {
+        setStatus("Could not cache one model file: " + (error.message || error));
+        return null;
       });
       return { response, blobPromise, status: response.status, statusText: response.statusText, headers: headersForCache };
     })();
     pendingFetches.set(cacheKey, job);
     try {
       const shared = await job;
+      shared.blobPromise.finally(() => {
+        if (pendingFetches.get(cacheKey) === job) pendingFetches.delete(cacheKey);
+      });
       return shared.response;
-    } finally {
-      pendingFetches.delete(cacheKey);
+    } catch (error) {
+      if (pendingFetches.get(cacheKey) === job) pendingFetches.delete(cacheKey);
+      throw error;
     }
   };
   fetchWrapped = true;
