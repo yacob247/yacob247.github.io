@@ -518,44 +518,71 @@ async function run(extra){
     m.step("AI model ready · starting news research");
 
     var system = cfg.sys + (extra ? "\nToday’s focus from the editor: " + extra : "");
-    var lines = parseLines(cfg.feeds), per = Math.max(1, parseInt(cfg.per, 10) || 3);
-    var cats = new Map(), seen = {}, srcs = {};
-    for(var i = 0; i < lines.length; i++){
-      var L = lines[i];
-      m.step("Searching and reading " + host(L.url) + " for " + L.cat + (L.kw.length ? " (" + L.kw.slice(0, 3).join(", ") + "…)" : ""));
+    var lines=parseLines(cfg.feeds), per=Math.max(1,Math.min(8,parseInt(cfg.per,10)||3));
+    var rawItems=[],seenLinks={},srcs={},feedSuccess=0;
+    for(var i=0;i<lines.length;i++){
+      var L=lines[i], publisher=host(L.url);
+      m.step("Reading publisher "+(i+1)+"/"+lines.length+": "+publisher+" · "+L.cat);
       try {
-        var items = await readFeed(L.url);
-        if(!cats.has(L.cat)) cats.set(L.cat, []);
-        var list = cats.get(L.cat);
-        items.forEach(function(it){
-          if(list.length >= per || seen[it.link] || !matches(it, L.kw)) return;
-          seen[it.link] = 1; srcs[host(L.url)] = 1;
-          var publishedDate = it.pubDate ? new Date(it.pubDate) : null;
-          list.push({ id:"story-" + (Object.keys(seen).length), category:L.cat, title:plain(it.title), summary:plain(it.description || it.content).slice(0, 320), analysis:"", link:it.link, source:host(L.url), date:publishedDate && !isNaN(publishedDate.getTime()) ? publishedDate.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"}) : "", raw:it });
+        var items=await readFeed(L.url);
+        feedSuccess++; srcs[publisher]=1;
+        items.slice(0,18).forEach(function(it){
+          var link=it.link || it.guid || "";
+          if(!link || seenLinks[link] || !plain(it.title) || !matches(it,L.kw)) return;
+          seenLinks[link]=1;
+          var publishedDate=it.pubDate?new Date(it.pubDate):null;
+          rawItems.push({
+            category:L.cat,
+            title:plain(it.title),
+            summary:feedText(it).slice(0,700),
+            link:link,
+            source:publisher,
+            pubDate:it.pubDate || "",
+            date:publishedDate && !isNaN(publishedDate.getTime()) ? publishedDate.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"}) : "",
+            feedText:feedText(it),
+            raw:it
+          });
         });
-      } catch(e){ m.step("Skipped " + host(L.url) + ": " + e.message); }
+      } catch(e){ m.step("Skipped "+publisher+": "+(e.message||e)); }
     }
-    cats.forEach(function(v, k){ if(!v.length) cats.delete(k); });
-    var total = 0; cats.forEach(function(v){ total += v.length; });
-    if(!total) throw new Error("No stories came back from the feeds. Check the feed URLs in Settings.");
+    if(!rawItems.length) throw new Error("No stories came back from the feeds. Check the feed URLs in Settings.");
+    m.step("Comparing "+rawItems.length+" articles from "+Object.keys(srcs).length+" publishers and grouping matching coverage");
+    var cats=clusterStories(rawItems);
+    cats.forEach(function(groups){
+      groups.splice(per);
+    });
+    cats.forEach(function(v,k){if(!v.length)cats.delete(k);});
+    var total=0,sourceCount=0;
+    cats.forEach(function(v){total+=v.length;v.forEach(function(story){sourceCount+=story.sources.length;});});
+    if(!total) throw new Error("The feeds returned articles, but no report groups could be formed.");
 
-    var n = 0;
-    for(var [name, list2] of cats){
-      for(var k = 0; k < list2.length; k++){
-        n++; m.step("AI reading and writing " + n + "/" + total + ": " + list2[k].title.slice(0, 70));
-        list2[k].raw.source = list2[k].source;
-        var w = await aiWrite(system, list2[k].raw);
-        list2[k].kicker = w.kicker || list2[k].category;
-        list2[k].standfirst = w.standfirst || list2[k].summary;
-        list2[k].paragraphs = w.paragraphs && w.paragraphs.length ? w.paragraphs : [plain(list2[k].raw.content || list2[k].raw.description).slice(0, 1800) || list2[k].summary];
-        list2[k].keyPoints = w.keyPoints || [];
-        list2[k].analysis = w.analysis || "";
-        list2[k].watch = w.watch || "";
+    var n=0;
+    for(var [name,list2] of cats){
+      for(var k=0;k<list2.length;k++){
+        var story=list2[k];
+        n++; m.step("Retrieving article text and comparing "+story.sources.length+" publisher(s) for report "+n+"/"+total+": "+story.title.slice(0,58));
+        await Promise.all(story.sources.slice(0,3).map(async function(source){
+          source.fullText=await fetchArticleText(source.link);
+        }));
+        story.quotes=extractVerifiedQuotes(story.sources);
+        story.sourceCount=story.sources.length;
+        story.fullTextCount=story.sources.filter(function(source){return !!source.fullText;}).length;
+        m.step("Writing detailed multi-source report "+n+"/"+total+": "+story.title.slice(0,58));
+        var w=await aiWrite(system,story);
+        story.kicker=w.kicker || story.category;
+        story.standfirst=w.standfirst || story.summary;
+        story.paragraphs=w.paragraphs && w.paragraphs.length ? w.paragraphs : [story.summary || "The available publisher material did not include a full report."];
+        story.figures=w.figures || [];
+        story.comparison=w.comparison || "";
+        story.analysis=w.analysis || "";
+        story.implications=w.implications || "";
+        story.watch=w.watch || "";
+        story.limitations=w.limitations || "";
       }
     }
 
     m.step("Building the website edition");
-    var desc = total + " reports across " + cats.size + " subject areas · Sources: " + Object.keys(srcs).join(", ") + "." + (extra ? " Editorial focus: " + extra : "");
+    var desc=total+" in-depth reports synthesised from "+sourceCount+" article references across "+Object.keys(srcs).length+" successfully read publishers, in "+cats.size+" subject areas."+(extra?" Editorial focus: "+extra:"");
     var section = buildSection(cats, desc);
 
     m.step("Building the complete index.html file and preview");
