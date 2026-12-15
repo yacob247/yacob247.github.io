@@ -193,7 +193,7 @@ globalThis.__bigBrainModules.loadLocalModel = async function loadLocalModel() {
       }
     });
     (0, globalThis.__bigBrainModules.status)("saving model files to this device…");
-    await globalThis.__bigBrainModules.idbChain;
+    await globalThis.__bigBrainModules.flushModelCache();
     (0, globalThis.__bigBrainModules.lap)("model on GPU, ready");
     let stopper = null;
     // small adapter that looks like the WebLLM engine, so the rest of the page works unchanged
