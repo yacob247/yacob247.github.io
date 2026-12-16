@@ -14,11 +14,12 @@ export const NEWS_MODELS = {
     dtype: { embed_tokens: "q4f16", vision_encoder: "q4f16", decoder_model_merged: "q4f16" }
   },
   "qwen35-0.8b": {
-    label: "Qwen3.5 0.8B · Cloudflare R2 (default)",
+    label: "Qwen3.5 0.8B · Cloudflare R2 (text-only)",
     id: "Qwen3.5-0.8B-ONNX-OPT",
     source: "r2",
     baseUrl: R2_08B_BASE,
-    dtype: { embed_tokens: "q4f16", vision_encoder: "q4f16", decoder_model_merged: "q4f16" }
+    dtype: { embed_tokens: "q4f16", decoder_model_merged: "q4f16" },
+    textOnly: true
   },
   "qwen35-4b": {
     label: "Qwen3.5 4B · install from Hugging Face (large)",
@@ -224,9 +225,16 @@ export function createNewsModel(options = {}) {
         T.env.remoteHost = "https://huggingface.co/";
         T.env.remotePathTemplate = "{model}/resolve/{revision}/";
       }
-      const processor = await T.AutoProcessor.from_pretrained(config.id);
-      setStatus("Loading " + config.label + " into WebGPU…");
-      const model = await T.AutoModelForImageTextToText.from_pretrained(config.id, {
+      const textOnly = !!config.textOnly;
+      const processor = textOnly
+        ? await T.AutoTokenizer.from_pretrained(config.id)
+        : await T.AutoProcessor.from_pretrained(config.id);
+      setStatus(textOnly
+        ? "Loading text-only model into WebGPU · vision encoder skipped…"
+        : "Loading " + config.label + " into WebGPU…");
+      const ModelClass = textOnly ? T.AutoModelForCausalLM : T.AutoModelForImageTextToText;
+      if (typeof ModelClass !== "function") throw new Error(textOnly ? "This Transformers.js build does not expose AutoModelForCausalLM." : "Image-text model loader is unavailable.");
+      const model = await ModelClass.from_pretrained(config.id, {
         device: "webgpu",
         dtype: config.dtype,
         progress_callback: p => {
@@ -240,7 +248,7 @@ export function createNewsModel(options = {}) {
       });
       setStatus("Finishing IndexedDB save…");
       await waitForCacheWrites();
-      const current = { key, config, processor, model, T };
+      const current = { key, config, processor, tokenizer: textOnly ? processor : null, textOnly, model, T };
       engine = current;
       setStatus(config.label + " ready · model files stored in IndexedDB");
       if (typeof options.onReady === "function") options.onReady({ key, label: config.label });
@@ -272,8 +280,12 @@ export function createNewsModel(options = {}) {
         { role: "system", content: String(system || "") },
         { role: "user", content: String(user || "") }
       ];
-      const prompt = current.processor.apply_chat_template(messages, { add_generation_prompt: true });
-      const inputs = await current.processor(prompt);
+      const inputs = current.textOnly
+        ? current.tokenizer.apply_chat_template(messages, { add_generation_prompt: true, return_dict: true })
+        : await (async () => {
+            const prompt = current.processor.apply_chat_template(messages, { add_generation_prompt: true });
+            return current.processor(prompt);
+          })();
       const chunks = [];
       const startedAt = Date.now();
       const maxTokens = Math.max(96, Math.min(800, Number(options.maxNewTokens) || 640));
@@ -304,7 +316,8 @@ export function createNewsModel(options = {}) {
           });
         }
       };
-      const streamer = new current.T.TextStreamer(current.processor.tokenizer, {
+      const streamerTokenizer = current.textOnly ? current.tokenizer : current.processor.tokenizer;
+      const streamer = new current.T.TextStreamer(streamerTokenizer, {
         skip_prompt: true,
         skip_special_tokens: true,
         callback_function: text => {
