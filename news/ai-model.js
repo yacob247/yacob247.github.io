@@ -261,7 +261,7 @@ export function createNewsModel(options = {}) {
       return key;
     },
     load,
-    async generate(system, user) {
+    async generate(system, user, options = {}) {
       const current = await load();
       const messages = [
         { role: "system", content: String(system || "") },
@@ -270,19 +270,78 @@ export function createNewsModel(options = {}) {
       const prompt = current.processor.apply_chat_template(messages, { add_generation_prompt: true });
       const inputs = await current.processor(prompt);
       const chunks = [];
+      const startedAt = Date.now();
+      const maxTokens = Math.max(96, Math.min(800, Number(options.maxNewTokens) || 640));
+      const maxTimeSeconds = Math.max(15, Math.min(240, Number(options.maxTimeSeconds) || 120));
+      let outputTokens = 0;
+      let stopReason = "";
+      let lastProgressAt = 0;
+      const stopCheck = () => {
+        if (typeof options.shouldStop === "function" && options.shouldStop()) {
+          stopReason = "cancelled";
+          throw new Error("__NEWS_AI_STOP__");
+        }
+        if ((Date.now() - startedAt) >= maxTimeSeconds * 1000) {
+          stopReason = "time_limit";
+          throw new Error("__NEWS_AI_STOP__");
+        }
+      };
+      const reportProgress = () => {
+        const now = Date.now();
+        if (typeof options.onProgress === "function" && now - lastProgressAt >= 400) {
+          lastProgressAt = now;
+          options.onProgress({
+            tokens: outputTokens,
+            elapsedSeconds: (now - startedAt) / 1000,
+            tokensPerSecond: outputTokens / Math.max(0.1, (now - startedAt) / 1000),
+            maxTokens,
+            maxTimeSeconds
+          });
+        }
+      };
       const streamer = new current.T.TextStreamer(current.processor.tokenizer, {
         skip_prompt: true,
         skip_special_tokens: true,
-        callback_function: token => { if (token) chunks.push(token); }
+        callback_function: text => {
+          stopCheck();
+          if (text) chunks.push(text);
+          reportProgress();
+        },
+        token_callback_function: tokenIds => {
+          outputTokens += tokenIds && typeof tokenIds.length === "number" ? tokenIds.length : 1;
+          stopCheck();
+          reportProgress();
+        }
       });
-      await current.model.generate({
-        ...inputs,
-        max_new_tokens: 1050,
-        streamer,
-        do_sample: false,
-        repetition_penalty: 1.08
-      });
-      return chunks.join("").replace(/<\|[^|]*\|>/g, "").trim();
+      try {
+        await current.model.generate({
+          ...inputs,
+          max_new_tokens: maxTokens,
+          max_time: maxTimeSeconds,
+          no_repeat_ngram_size: 4,
+          repetition_penalty: 1.14,
+          use_cache: true,
+          streamer,
+          do_sample: false
+        });
+      } catch (error) {
+        if (!error || error.message !== "__NEWS_AI_STOP__") throw error;
+      }
+      const elapsedSeconds = (Date.now() - startedAt) / 1000;
+      const timeLimitReached = stopReason === "time_limit" || (!stopReason && elapsedSeconds >= maxTimeSeconds);
+      if (typeof options.onComplete === "function") {
+        options.onComplete({
+          tokens: outputTokens,
+          elapsedSeconds,
+          tokensPerSecond: outputTokens / Math.max(0.1, elapsedSeconds),
+          maxTokens,
+          maxTimeSeconds,
+          cancelled: stopReason === "cancelled",
+          timeLimitReached,
+          stopReason
+        });
+      }
+      return chunks.join("").replace(/<\\|[^|]*\\|>/g, "").trim();
     },
     async clearInstalledCache() {
       const db = await openDB();
