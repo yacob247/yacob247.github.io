@@ -1,6 +1,7 @@
 /* News AI local-model runtime.
    Uses the site's Qwen3.5 WebGPU models and a shared IndexedDB asset cache. */
 const R2_BASE = "https://pub-80856abfe2884b58b8235610d95b5f97.r2.dev/";
+const R2_08B_BASE = "https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/";
 const TJS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm";
 const DB_NAME = "bigbrain-model-cache-v1";
 const STORE_NAME = "assets";
@@ -13,10 +14,11 @@ export const NEWS_MODELS = {
     dtype: { embed_tokens: "q4f16", vision_encoder: "q4f16", decoder_model_merged: "q4f16" }
   },
   "qwen35-0.8b": {
-    label: "Qwen3.5 0.8B · lighter install",
-    id: "onnx-community/Qwen3.5-0.8B-ONNX-OPT",
-    source: "hf",
-    dtype: { embed_tokens: "q4", vision_encoder: "fp16", decoder_model_merged: "q4" }
+    label: "Qwen3.5 0.8B · Cloudflare R2 (default)",
+    id: "Qwen3.5-0.8B-ONNX-OPT",
+    source: "r2",
+    baseUrl: R2_08B_BASE,
+    dtype: { embed_tokens: "q4", vision_encoder: "q4f16", decoder_model_merged: "q4" }
   },
   "qwen35-4b": {
     label: "Qwen3.5 4B · install from Hugging Face (large)",
@@ -89,7 +91,7 @@ function installIndexedDBFetch() {
     const cacheKey = range ? url + "\nrange:" + range : url;
     const selected = activeModel;
     const isSelectedModelAsset = selected && (
-      (selected.source === "r2" && url.startsWith(R2_BASE + selected.id + "/")) ||
+      (selected.source === "r2" && url.startsWith((selected.baseUrl || R2_BASE) + selected.id + "/")) ||
       (selected.source === "hf" && url.includes("/" + selected.id + "/resolve/"))
     );
     const looksLikeAsset = /\.(?:onnx|onnx_data(?:_\d+)?|json|jinja)(?:\?|$)/i.test(url);
@@ -176,10 +178,13 @@ async function waitForCacheWrites() {
 
 let activeModel = null;
 export function createNewsModel(options = {}) {
-  let selectedKey = "qwen35-2b-r2";
+  let selectedKey = "qwen35-0.8b";
   try {
     const stored = localStorage.getItem("newsai_model");
-    if (stored && NEWS_MODELS[stored]) selectedKey = stored;
+    if (stored && NEWS_MODELS[stored]) {
+      selectedKey = stored === "qwen35-2b-r2" ? "qwen35-0.8b" : stored;
+    }
+    if (selectedKey === "qwen35-0.8b") localStorage.setItem("newsai_model", selectedKey);
   } catch (_) {}
   let engine = null;
   let loading = null;
@@ -207,13 +212,13 @@ export function createNewsModel(options = {}) {
       try { await navigator.storage?.persist?.(); } catch (_) {}
       installIndexedDBFetch();
       activeModel = config;
-      setStatus(config.source === "r2" ? "Loading your Qwen3.5 2B model from Cloudflare R2…" : "Installing " + config.label + "…");
+      setStatus(config.source === "r2" ? "Loading " + config.label + " from Cloudflare R2…" : "Installing " + config.label + "…");
       const T = await import(TJS_URL);
       T.env.useBrowserCache = false;
       T.env.allowLocalModels = false;
       T.env.allowRemoteModels = true;
       if (config.source === "r2") {
-        T.env.remoteHost = R2_BASE;
+        T.env.remoteHost = config.baseUrl || R2_BASE;
         T.env.remotePathTemplate = "{model}/";
       } else {
         T.env.remoteHost = "https://huggingface.co/";
