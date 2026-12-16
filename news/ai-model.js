@@ -18,7 +18,7 @@ export const NEWS_MODELS = {
     id: "Qwen3.5-0.8B-ONNX-OPT",
     source: "r2",
     baseUrl: R2_08B_BASE,
-    dtype: { embed_tokens: "q4", vision_encoder: "q4f16", decoder_model_merged: "q4" }
+    dtype: { embed_tokens: "q4f16", vision_encoder: "q4f16", decoder_model_merged: "q4f16" }
   },
   "qwen35-4b": {
     label: "Qwen3.5 4B · install from Hugging Face (large)",
