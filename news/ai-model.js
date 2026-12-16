@@ -341,7 +341,7 @@ export function createNewsModel(options = {}) {
           stopReason
         });
       }
-      return chunks.join("").replace(/<\\|[^|]*\\|>/g, "").trim();
+      return chunks.join("").replace(/<\|[^|]*\|>/g, "").trim();
     },
     async clearInstalledCache() {
       const db = await openDB();
