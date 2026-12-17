@@ -13,7 +13,7 @@ function requestBroadcast() {
   if (broadcastTimer !== null) return;
   broadcastTimer = setTimeout(() => {
     broadcastTimer = null;
-    requestBroadcast();
+    broadcastPolicy().catch(() => {});
   }, 350);
 }
 
