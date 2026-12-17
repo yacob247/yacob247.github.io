@@ -4,9 +4,11 @@ const pressureEl = document.getElementById("pressure");
 const toggle = document.getElementById("toggle");
 const errorEl = document.getElementById("error");
 const allSites = ["http://*/*", "https://*/*"];
+let currentlyEnabled = false;
 
 async function readStatus() {
   const status = await chrome.runtime.sendMessage({ type: "WAS_GOV_GET_STATUS" });
+  currentlyEnabled = !!status.enabled;
   statusEl.textContent = status.enabled ? "Enabled" : "Disabled";
   tabsEl.textContent = String(status.tabsReporting || 0);
   pressureEl.textContent = Math.round((status.globalPressure || 0) * 100) + "%";
@@ -24,8 +26,9 @@ toggle.addEventListener("click", async () => {
   toggle.disabled = true;
   errorEl.textContent = "";
   try {
-    const before = await chrome.runtime.sendMessage({ type: "WAS_GOV_GET_STATUS" });
-    if (!before.enabled) {
+    const nextEnabled = !currentlyEnabled;
+    if (nextEnabled) {
+      // Request optional host access directly from the click gesture, before awaiting anything.
       const granted = await chrome.permissions.request({ origins: allSites });
       if (!granted) {
         errorEl.textContent = "Website access was not granted. The Governor remains disabled.";
@@ -35,7 +38,7 @@ toggle.addEventListener("click", async () => {
     }
     const result = await chrome.runtime.sendMessage({
       type: "WAS_GOV_SET_ENABLED",
-      enabled: !before.enabled
+      enabled: nextEnabled
     });
     if (!result || !result.ok) throw new Error((result && result.error) || "Could not update the setting.");
     await readStatus();
