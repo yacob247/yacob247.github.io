@@ -15,3 +15,27 @@ Files: `governor.js` (the logic), `worker.js` (single-file deploy), `wrangler.to
 Resource Governor is one of the visitor-side services supported by the shared publisher runtime. Select it in the Web-Annoyance Suite portal, download `was-domain-governor-sw.js` and `was-resource-governor.js`, upload both to the website root, and paste the generated publisher registration snippet into the root `index.html`. The publisher installs it once; every visitor to eligible same-origin HTML pages is covered after the service worker activates. Visitors do not need an Envizion account or any setup.
 
 The root runtime can be shared with Behavior Firewall. It does not cover other subdomains, third-party iframe documents, restrictive CSP pages, or pages owned by more-specific service workers. Do not replace an existing unrelated root service worker. See the parent README for nested-worker adapter instructions and testing requirements.
+
+## Adaptive scheduling and cooperative chunking
+
+The runtime now estimates page pressure from rolling long-task duration, event-loop delay and available JavaScript heap information. It uses the estimate to adjust timer delays, animation-frame caps and the time budget given to cooperative tasks. The optional browser companion aggregates recent estimates across supported tabs and assigns higher priority to the foreground tab.
+
+Applications that own a long-running workload can opt into cooperative scheduling:
+
+```js
+let index = 0;
+const task = window.WASResourceGovernor.scheduleChunked((budget) => {
+  while (index < items.length && !budget.shouldYield()) {
+    processOneItem(items[index++]);
+  }
+  return index >= items.length; // true means complete; false means another slice is needed
+}, { priority: 2 });
+```
+
+A chunk callback should remain small and return promptly. The scheduler cannot interrupt a synchronous callback or automatically divide arbitrary third-party code.
+
+## Browser-wide companion
+
+See `../6-browser-resource-governor/README.md` for the optional Chrome/Edge extension. It requests website access only after the user enables it. The companion shares a coarse pressure estimate across tabs locally; it does not collect page URLs or upload browsing telemetry.
+
+The browser does not expose reliable total-system GPU utilisation to ordinary page scripts. WebGL context limits are only a context-count safeguard, not a GPU percentage limit.
