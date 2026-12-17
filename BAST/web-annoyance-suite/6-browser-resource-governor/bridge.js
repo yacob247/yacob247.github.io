@@ -1,6 +1,8 @@
 // Isolated-world bridge between the page runtime and the extension service worker.
 (() => {
   "use strict";
+  if (window.__WAS_GOV_BRIDGE_INSTALLED) return;
+  Object.defineProperty(window, "__WAS_GOV_BRIDGE_INSTALLED", { value: true });
 
   window.addEventListener("message", event => {
     if (event.source !== window || !event.data || event.data.source !== "WAS_RESOURCE_GOVERNOR") return;
@@ -25,6 +27,8 @@
       }, "*");
     } else if (message.type === "WAS_GOV_DISABLE") {
       window.postMessage({ source: "WAS_RESOURCE_GOVERNOR_EXTENSION", type: "WAS_GOV_DISABLE" }, "*");
+    } else if (message.type === "WAS_GOV_ENABLE") {
+      window.postMessage({ source: "WAS_RESOURCE_GOVERNOR_EXTENSION", type: "WAS_GOV_ENABLE" }, "*");
     }
   });
 })();
