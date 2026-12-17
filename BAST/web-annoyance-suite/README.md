@@ -62,3 +62,12 @@ node build.js
 ```
 
 The build regenerates the two standalone Cloudflare Worker proxy files and the Human Attestation Apps Script bundle, and synchronises the Resource Governor and Behavior Firewall runtime downloads. The main account `Code.gs` is a separate backend source and is not deployed by this build script.
+
+
+## Adaptive browser-wide Resource Governor
+
+The optional `6-browser-resource-governor` folder contains a Chrome/Edge Manifest V3 companion. It coordinates recent page-local pressure estimates across tabs and broadcasts a shared throttling signal. It is opt-in and requests HTTP/HTTPS host access only when enabled.
+
+The canonical governor runtime now includes an adaptive pressure estimator and a cooperative chunk scheduler exposed as `window.WASResourceGovernor.scheduleChunked(step, options)`. Chunking works for tasks that explicitly cooperate; a browser script cannot safely split arbitrary third-party synchronous work or read total-machine GPU utilisation.
+
+For local extension testing, follow `6-browser-resource-governor/README.md`. This is a client-side companion, not an operating-system governor. Apps Script remains the server for account authentication, entitlements and billing; never put private credentials or server-only business logic in the extension.
