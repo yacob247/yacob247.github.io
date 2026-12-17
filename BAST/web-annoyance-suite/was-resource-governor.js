@@ -16,7 +16,7 @@
     focusLostFps: 12,
     minActiveFps: 15,
     maxActiveFps: 30,
-    maxWebGL: 6,
+    maxWebGL: 0,
     memWarnMB: 1500,
     minChunkMs: 1,
     maxChunkMs: 7,
@@ -401,10 +401,10 @@
   const originalGetContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (type, ...args) {
     const context = originalGetContext.call(this, type, ...args);
-    if (cfg.enabled && context && /webgl/i.test(type) && !glContexts.some(ref => ref.deref() === context)) {
+    if (cfg.enabled && Number(cfg.maxWebGL) > 0 && context && /webgl/i.test(type) && !glContexts.some(ref => ref.deref() === context)) {
       glContexts.push(new WeakRef(context));
       for (let i = glContexts.length - 1; i >= 0; i--) if (!glContexts[i].deref()) glContexts.splice(i, 1);
-      while (glContexts.length > cfg.maxWebGL) {
+      while (glContexts.length > Number(cfg.maxWebGL)) {
         const oldest = glContexts.shift().deref();
         const extension = oldest && oldest.getExtension && oldest.getExtension('WEBGL_lose_context');
         if (extension) {
