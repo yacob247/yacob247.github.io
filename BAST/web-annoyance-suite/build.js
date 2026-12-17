@@ -16,3 +16,7 @@ console.log('built');
 // Keep the same-origin publisher runtimes used by the root-scoped service worker in sync.
 fs.copyFileSync(`${__dirname}/1-resource-governor/governor.js`, `${__dirname}/was-resource-governor.js`);
 fs.copyFileSync(`${__dirname}/2-behavior-firewall/firewall.js`, `${__dirname}/was-behavior-firewall.js`);
+
+// Keep the optional browser extension runtime identical to the publisher runtime.
+const extensionDir = __dirname + '/6-browser-resource-governor';
+if (fs.existsSync(extensionDir)) fs.copyFileSync(__dirname + '/1-resource-governor/governor.js', extensionDir + '/governor.js');
