@@ -7,6 +7,15 @@ const ORIGINS = ["http://*/*", "https://*/*"];
 const reports = new Map();
 let activeTabId = null;
 let windowFocused = true;
+let broadcastTimer = null;
+
+function requestBroadcast() {
+  if (broadcastTimer !== null) return;
+  broadcastTimer = setTimeout(() => {
+    broadcastTimer = null;
+    requestBroadcast();
+  }, 350);
+}
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, Number(value) || 0));
@@ -66,6 +75,7 @@ async function injectIntoAlreadyOpenTabs() {
         files: ["bridge.js"],
         world: "ISOLATED"
       });
+      await chrome.tabs.sendMessage(tab.id, { type: "WAS_GOV_ENABLE" }).catch(() => {});
     } catch (_) {
       // Browser-internal pages, extension pages and restricted URLs are intentionally skipped.
     }
@@ -78,6 +88,9 @@ async function broadcastPolicy() {
     if (now - report.updatedAt > 15000) reports.delete(tabId);
   }
 
+  for (const [tabId, report] of reports) {
+    if (now - report.updatedAt > 15000) reports.delete(tabId);
+  }
   let weightedPressure = 0;
   for (const [tabId, report] of reports) {
     const isActive = windowFocused && tabId === activeTabId;
@@ -137,7 +150,7 @@ async function getStatus() {
     weightedPressure += report.localPressure * (windowFocused && tabId === activeTabId ? 1 : 0.7);
   }
   return {
-    enabled: stored.wasGovernorEnabled === true,
+    enabled: stored.wasGovernorEnabled === true && await hasSiteAccess(),
     permission: await hasSiteAccess(),
     tabsReporting: reports.size,
     globalPressure: clamp(1 - Math.exp(-weightedPressure * 0.42), 0, 0.9),
@@ -159,7 +172,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       localPressure: clamp(telemetry.localPressure, 0, 1),
       updatedAt: now
     });
-    broadcastPolicy().catch(() => {});
+    requestBroadcast();
     return false;
   }
 
@@ -179,21 +192,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   activeTabId = tabId;
-  broadcastPolicy().catch(() => {});
+  requestBroadcast();
 });
 
 chrome.windows.onFocusChanged.addListener(windowId => {
   windowFocused = windowId !== chrome.windows.WINDOW_ID_NONE;
   if (!windowFocused) {
-    broadcastPolicy().catch(() => {});
+    requestBroadcast();
     return;
   }
-  refreshActiveTab().then(broadcastPolicy).catch(() => {});
+  refreshActiveTab().then(requestBroadcast).catch(() => {});
 });
 
 chrome.tabs.onRemoved.addListener(tabId => {
   reports.delete(tabId);
-  broadcastPolicy().catch(() => {});
+  requestBroadcast();
 });
 
 async function restoreIfEnabled() {
