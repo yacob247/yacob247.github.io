@@ -4,7 +4,7 @@ Open your `*.workers.dev` URL, enter a page, or drag the bookmarklet shown there
 
 **Optional variables** (Settings → Variables): `ACCESS_KEY` (visit once with `?key=…` so strangers can't use your quota) and `CFG`, e.g. `{"suspendAfterSec":20,"throttleFps":24,"maxWebGL":4,"hud":false}`.
 
-**What it enforces (per page, in the page's own runtime):** hidden tabs: timers delayed, then suspended/coalesced after `suspendAfterSec` (exempt if audio/video/call is active) and resumed on focus · long-task budget → throttled mode (timers ×2, rAF capped to `throttleFps`) · unfocused window → `focusLostFps` · WebGL contexts beyond `maxWebGL` are reclaimed · heap shown on the HUD (click it to collapse).
+**What it enforces (per page, in the page's own runtime):** hidden tabs: timers delayed, then suspended/coalesced after `suspendAfterSec` (exempt if audio/video/call is active) and resumed on focus · long-task budget → throttled mode (timers ×2, rAF capped to `throttleFps`) · unfocused window → `focusLostFps` · Optional WebGL context reclamation when `maxWebGL` is configured (disabled by default, to avoid breaking graphics-heavy pages) · performance indicators shown on the HUD (click it to collapse).
 **For your own sites:** `<script>window.__CFG={}</script><script src="https://YOUR-WORKER/inject.js"></script>` as the first scripts in `<head>`.
 Files: `governor.js` (the logic), `worker.js` (single-file deploy), `wrangler.toml` (CLI users).
 
@@ -38,4 +38,4 @@ A chunk callback should remain small and return promptly. The scheduler cannot i
 
 See `../6-browser-resource-governor/README.md` for the optional Chrome/Edge extension. It requests website access only after the user enables it. The companion shares a coarse pressure estimate across tabs locally; it does not collect page URLs or upload browsing telemetry.
 
-The browser does not expose reliable total-system GPU utilisation to ordinary page scripts. WebGL context limits are only a context-count safeguard, not a GPU percentage limit.
+The browser does not expose reliable total-system GPU utilisation to ordinary page scripts. WebGL context limits are only an optional context-count safeguard, not a GPU percentage limit; the default is disabled because forcibly losing contexts can disrupt games, maps and graphics applications.
