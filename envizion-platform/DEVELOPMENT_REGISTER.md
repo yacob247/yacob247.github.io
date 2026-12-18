@@ -1,0 +1,59 @@
+# ENVIZION Development Register
+
+Last updated: 19 December 2026  
+Current stage: Stage 1 — Foundation  
+Platform version: 0.1.0
+
+## Status definitions
+
+- Planned: requirements recorded; implementation has not started.
+- In Development: active implementation work.
+- Functional Prototype: essential workflow runs, but production controls may remain incomplete.
+- Testing: implementation is feature-complete for its agreed scope and is undergoing verification.
+- Production Ready: security, backend validation, persistence, tests, recovery and operational checks have passed.
+- Published: explicitly released to authorised users.
+- Suspended: unavailable pending an operational or security decision.
+
+## Platform components
+
+| Component | Status | Frontend | Backend | Database | Tests | Notes |
+|---|---|---|---|---|---|---|
+| Workspace shell | Functional Prototype | Yes | Partial | No | In progress | Responsive workspace navigation and views |
+| Account registration | Functional Prototype | Yes | Yes | Yes | In progress | Email verification and recovery remain |
+| Sign-in and sessions | Functional Prototype | Yes | Yes | Yes | In progress | PBKDF2, hashed sessions and rate-limited login |
+| Business accounts | Functional Prototype | Yes | Yes | Yes | In progress | Create and switch business contexts |
+| Baseline roles | Functional Prototype | Partial | Yes | Yes | In progress | Built-in role checks; custom role UI remains |
+| Application registry | Functional Prototype | Yes | Yes | Yes | In progress | Source catalogue seeds the D1 registry |
+| Application marketplace | Functional Prototype | Yes | Yes | Yes | In progress | Planned applications cannot be installed |
+| Application scaffold generator | Functional Prototype | CLI | N/A | N/A | In progress | Generates independent application folders |
+| Platform administration | In Development | Partial | Partial | Yes | Not started | Read-only overview and user listing for platform admins |
+| Email verification and reset | Planned | No | No | Partial | No | Requires delivery provider and token lifecycle |
+| MFA and account recovery | Planned | No | No | No | No | Required before production public launch |
+| Custom roles and per-app permissions | In Development | No | Partial | Partial | No | Baseline roles exist; granular administration remains |
+| Audit and notifications | Functional Prototype | Yes | Yes | Yes | In progress | Business-scoped reads and append-only events |
+| Billing and subscriptions | Planned | No | No | Partial | No | No payment provider connected |
+| Shared mathematics engine | Planned | No | No | No | No | See services/mathematics/README.md |
+| Modular AI engine | Planned | No | No | No | No | See services/ai/README.md |
+
+## Application catalogue
+
+All industry and business applications are currently registered as Planned. Their frontend, backend, database, AI and test completion fields remain explicitly incomplete.
+
+The registry includes separate industry-specific point-of-sale products for restaurant, retail, salon and gym operations. There is no generic all-industries POS application.
+
+The registry is designed to accept 500+ independent manifests. Catalogue size is not a measure of implementation completion.
+
+## Current blockers before production
+
+1. Add verified email delivery, email verification and password reset.
+2. Add MFA and secure account recovery.
+3. Finish custom role management and per-application permission administration.
+4. Add invitation and membership lifecycle workflows.
+5. Add D1 backup, restore and disaster-recovery procedures.
+6. Add monitoring, operational alerts and security review.
+7. Run local D1 migration, test suite and Worker deployment verification.
+8. Configure a production custom domain only after the Worker deployment is independently verified.
+
+## Completion rule
+
+No application may be marked Production Ready or Published until its backend validation, tenant isolation, permissions, database migrations, normal/boundary/invalid tests, operational documentation and release checks pass.
