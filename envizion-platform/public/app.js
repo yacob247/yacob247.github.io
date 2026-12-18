@@ -255,7 +255,7 @@
       return true;
     });
     $("access-members").innerHTML = state.members.length ? state.members.map(function (member) {
-      var options = assignable.map(function (role) {
+      var options = (member.role_key === "owner" ? [{ role_key: "owner", name: "Owner" }] : []).concat(assignable).map(function (role) {
         return '<option value="' + esc(role.role_key) + '" ' + (role.role_key === member.role_key ? "selected" : "") + '>' + esc(role.name) + '</option>';
       }).join("");
       var immutable = member.role_key === "owner" || !canManage;
@@ -293,11 +293,12 @@
     var permissions = $("role-permissions").value.split(/[\n,]+/).map(function (item) { return item.trim(); }).filter(Boolean);
     var body = { name: $("role-name").value.trim(), description: $("role-description").value.trim(), permissions: permissions };
     try {
-      var path = state.editingRole ? "/api/v1/roles/" + encodeURIComponent(state.editingRole) : "/api/v1/roles";
-      await api(path, { method: state.editingRole ? "PATCH" : "POST", body: body });
+      var wasEditing = !!state.editingRole;
+      var path = wasEditing ? "/api/v1/roles/" + encodeURIComponent(state.editingRole) : "/api/v1/roles";
+      await api(path, { method: wasEditing ? "PATCH" : "POST", body: body });
       resetRoleForm();
       await loadAccess();
-      toast(state.editingRole ? "Role updated." : "Custom role created.");
+      toast(wasEditing ? "Role updated." : "Custom role created.");
     } catch (error) { showError(error); }
   }
   async function deleteRole(roleKey) {
