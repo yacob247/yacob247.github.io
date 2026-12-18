@@ -13,6 +13,8 @@
     page: "overview",
     appView: "grid",
     members: [],
+    roles: [],
+    editingRole: null,
     dashboardWidgets: loadJson("envizion_dashboard_widgets", { apps: true, notifications: true, recent: true }),
     favourites: loadJson("envizion_app_favourites", []),
     searchTimer: null
@@ -20,7 +22,7 @@
 
   var titles = {
     overview: "Overview", "my-apps": "My Applications", marketplace: "Application Marketplace",
-    business: "Business Profile", employees: "Employees", customers: "Customers",
+    business: "Business Profile", access: "Team & Access", employees: "Employees", customers: "Customers",
     notifications: "Notifications", integrations: "Integrations", billing: "Subscription & Billing",
     reports: "Reports", settings: "Settings", support: "Help & Support", admin: "Platform Administration"
   };
@@ -210,6 +212,7 @@
     });
     $("breadcrumb").textContent = "WORKSPACE / " + titles[page].toUpperCase();
     if (page === "business") loadBusinessProfile();
+    if (page === "access") loadAccess();
     if (page === "notifications") loadNotifications();
     if (page === "admin") loadAdmin();
     document.title = titles[page] + " | ENVIZION";
@@ -222,11 +225,101 @@
       form.elements.name.value = data.business.name;
       form.elements.currency.value = data.business.currency;
       form.elements.timezone.value = data.business.timezone;
-      var manager = state.activeBusiness && ["owner", "business_admin"].indexOf(state.activeBusiness.role) >= 0;
+      var manager = data.canEdit === true;
       Array.from(form.elements).forEach(function (element) { element.disabled = !manager; });
       $("business-role-note").textContent = manager ? "You can manage this business profile." : "Your role is read-only for business profile settings.";
     } catch (error) { showError(error); }
   }
+
+  async function loadAccess() {
+    $("access-members").innerHTML = '<div class="empty-state">Loading authorised members...</div>';
+    $("custom-role-list").innerHTML = '<div class="empty-state">Loading roles...</div>';
+    var results = await Promise.allSettled([api("/api/v1/members"), api("/api/v1/roles")]);
+    if (results[0].status === "fulfilled") state.members = results[0].value.members || [];
+    else {
+      $("access-members").innerHTML = '<div class="empty-state panel">You do not have permission to view business members.</div>';
+    }
+    if (results[1].status === "fulfilled") state.roles = results[1].value.roles || [];
+    else {
+      state.roles = [];
+      $("custom-role-list").innerHTML = '<div class="empty-state">Role management is restricted to authorised business administrators.</div>';
+    }
+    renderAccess();
+  }
+  function renderAccess() {
+    var canManage = state.roles.length > 0 && state.activeBusiness &&
+      ["owner", "business_admin"].indexOf(state.activeBusiness.role) >= 0;
+    var assignable = state.roles.filter(function (role) {
+      if (role.role_key === "owner") return false;
+      if (role.role_key === "business_admin" && (!state.activeBusiness || state.activeBusiness.role !== "owner")) return false;
+      return true;
+    });
+    $("access-members").innerHTML = state.members.length ? state.members.map(function (member) {
+      var options = assignable.map(function (role) {
+        return '<option value="' + esc(role.role_key) + '" ' + (role.role_key === member.role_key ? "selected" : "") + '>' + esc(role.name) + '</option>';
+      }).join("");
+      var immutable = member.role_key === "owner" || !canManage;
+      return '<div class="member-access-row"><span class="avatar member-avatar">' + esc((member.display_name || member.email || "U").slice(0, 1).toUpperCase()) + '</span>' +
+        '<span class="member-info"><strong>' + esc(member.display_name || "Unnamed user") + '</strong><small>' + esc(member.email) + '</small></span>' +
+        '<select data-member-role="' + esc(member.id) + '" ' + (immutable ? "disabled" : "") + ' aria-label="Role for ' + esc(member.display_name || member.email) + '">' + options + '</select></div>';
+    }).join("") : '<div class="empty-state">No authorised member records are available.</div>';
+    $("custom-role-list").innerHTML = state.roles.length ? state.roles.map(function (role) {
+      return '<div class="custom-role-row"><div><strong>' + esc(role.name) + '</strong><small>' + esc(role.description || statusLabel(role.role_key)) + '</small><p>' +
+        (role.permissions || []).map(function (permission) { return '<span class="permission-chip">' + esc(permission) + '</span>'; }).join("") +
+        '</p></div><div class="custom-role-actions">' + (Number(role.is_system) === 1
+          ? '<span class="status-pill">Built-in</span>'
+          : '<button class="text-button" type="button" data-edit-role="' + esc(role.role_key) + '">Edit</button><button class="text-button danger-link" type="button" data-delete-role="' + esc(role.role_key) + '">Delete</button>') + '</div></div>';
+    }).join("") : '<div class="empty-state">No roles returned. Check your business administration permissions.</div>';
+  }
+  function resetRoleForm() {
+    state.editingRole = null;
+    $("role-form").reset();
+    $("role-save").textContent = "Create role";
+    $("role-cancel").hidden = true;
+  }
+  function editRole(roleKey) {
+    var role = state.roles.find(function (item) { return item.role_key === roleKey; });
+    if (!role || Number(role.is_system) === 1) return;
+    state.editingRole = roleKey;
+    $("role-name").value = role.name;
+    $("role-description").value = role.description || "";
+    $("role-permissions").value = (role.permissions || []).join("\n");
+    $("role-save").textContent = "Save role changes";
+    $("role-cancel").hidden = false;
+    $("role-name").focus();
+  }
+  async function saveRole(event) {
+    event.preventDefault();
+    var permissions = $("role-permissions").value.split(/[\n,]+/).map(function (item) { return item.trim(); }).filter(Boolean);
+    var body = { name: $("role-name").value.trim(), description: $("role-description").value.trim(), permissions: permissions };
+    try {
+      var path = state.editingRole ? "/api/v1/roles/" + encodeURIComponent(state.editingRole) : "/api/v1/roles";
+      await api(path, { method: state.editingRole ? "PATCH" : "POST", body: body });
+      resetRoleForm();
+      await loadAccess();
+      toast(state.editingRole ? "Role updated." : "Custom role created.");
+    } catch (error) { showError(error); }
+  }
+  async function deleteRole(roleKey) {
+    if (!window.confirm("Delete this custom role? It must not be assigned to any business member.")) return;
+    try {
+      await api("/api/v1/roles/" + encodeURIComponent(roleKey), { method: "DELETE", body: {} });
+      if (state.editingRole === roleKey) resetRoleForm();
+      await loadAccess();
+      toast("Custom role deleted.");
+    } catch (error) { showError(error); }
+  }
+  async function assignMemberRole(userId, roleKey) {
+    try {
+      await api("/api/v1/members/" + encodeURIComponent(userId) + "/role", { method: "POST", body: { roleKey: roleKey } });
+      await loadAccess();
+      toast("Member role updated.");
+    } catch (error) {
+      showError(error);
+      await loadAccess();
+    }
+  }
+
   async function loadNotifications() {
     try {
       var data = await api("/api/v1/notifications");
@@ -372,6 +465,9 @@
     $("new-business").addEventListener("click", function () { $("business-dialog").showModal(); });
     $("new-business-form").addEventListener("submit", createBusiness);
     $("business-form").addEventListener("submit", saveBusiness);
+    $("reload-access").addEventListener("click", loadAccess);
+    $("role-form").addEventListener("submit", saveRole);
+    $("role-cancel").addEventListener("click", resetRoleForm);
     $("app-search").addEventListener("input", renderCatalogue);
     $("category-filter").addEventListener("change", renderCatalogue);
     $("status-filter").addEventListener("change", renderCatalogue);
@@ -400,9 +496,13 @@
     });
     document.addEventListener("click", function (event) {
       var favourite = event.target.closest("[data-favourite]");
+      var editRoleButton = event.target.closest("[data-edit-role]");
+      var deleteRoleButton = event.target.closest("[data-delete-role]");
       var install = event.target.closest("[data-install-app]");
       var open = event.target.closest("[data-open-app]");
       if (favourite) toggleFavourite(favourite.dataset.favourite);
+      if (editRoleButton) editRole(editRoleButton.dataset.editRole);
+      if (deleteRoleButton) deleteRole(deleteRoleButton.dataset.deleteRole);
       if (install) installApp(install.dataset.installApp);
       if (open) {
         var app = state.apps.find(function (item) { return item.slug === open.dataset.openApp; });
@@ -415,6 +515,10 @@
         navigate("marketplace");
         renderCatalogue();
       }
+    });
+    $("access-members").addEventListener("change", function (event) {
+      var select = event.target.closest("[data-member-role]");
+      if (select) assignMemberRole(select.dataset.memberRole, select.value);
     });
     $("global-search").addEventListener("input", function (event) {
       window.clearTimeout(state.searchTimer);
