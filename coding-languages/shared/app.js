@@ -60,7 +60,7 @@ function renderPractice(){
    const frame=document.createElement("iframe");frame.hidden=true;frame.sandbox="allow-scripts";frame.id="academy-js-sandbox";
    const old=document.getElementById(frame.id);if(old)old.remove();
    const code=editor.value.replace(/<\/script/gi,"<\\/script");
-   const open="<scr"+"ipt>",close="<\\/scr"+"ipt>";
+   const open="<scr"+"ipt>",close="</scr"+"ipt>";
    const shim='const token='+JSON.stringify(token)+';const send=(kind,args)=>parent.postMessage({source:"envizion-academy-console",token,kind,args},"*");console.log=(...args)=>send("log",args.map(x=>{try{return typeof x==="string"?x:JSON.stringify(x)}catch{return String(x)}}));console.info=console.log;console.warn=(...args)=>send("warn",args.map(String));console.error=(...args)=>send("error",args.map(String));window.onerror=(message)=>send("error",[String(message)]);';
    frame.srcdoc='<!doctype html><meta charset="utf-8">'+open+shim+close+open+'try{'+code+'}catch(error){console.error(error.message)}'+close;
    document.body.append(frame);
