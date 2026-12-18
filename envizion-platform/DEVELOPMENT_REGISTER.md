@@ -22,14 +22,14 @@ Platform version: 0.1.0
 | Account registration | Functional Prototype | Yes | Yes | Yes | In progress | Email verification and recovery remain |
 | Sign-in and sessions | Functional Prototype | Yes | Yes | Yes | In progress | PBKDF2, hashed sessions and rate-limited login |
 | Business accounts | Functional Prototype | Yes | Yes | Yes | In progress | Create and switch business contexts |
-| Baseline roles | Functional Prototype | Partial | Yes | Yes | In progress | Built-in role checks; custom role UI remains |
+| Roles and permissions | Functional Prototype | Yes | Yes | Yes | In progress | Built-in and custom business roles, role grants, member overrides; application services must still enforce app-specific codes |
 | Application registry | Functional Prototype | Yes | Yes | Yes | In progress | Source catalogue seeds the D1 registry |
 | Application marketplace | Functional Prototype | Yes | Yes | Yes | In progress | Planned applications cannot be installed |
 | Application scaffold generator | Functional Prototype | CLI | N/A | N/A | In progress | Generates independent application folders |
 | Platform administration | In Development | Partial | Partial | Yes | Not started | Read-only overview and user listing for platform admins |
 | Email verification and reset | Planned | No | No | Partial | No | Requires delivery provider and token lifecycle |
 | MFA and account recovery | Planned | No | No | No | No | Required before production public launch |
-| Custom roles and per-app permissions | In Development | No | Partial | Partial | No | Baseline roles exist; granular administration remains |
+| Application-specific permission enforcement | In Development | Partial | Partial | Partial | In progress | Codes can be registered and assigned; each app backend must enforce its own permissions |
 | Audit and notifications | Functional Prototype | Yes | Yes | Yes | In progress | Business-scoped reads and append-only events |
 | Billing and subscriptions | Planned | No | No | Partial | No | No payment provider connected |
 | Shared mathematics engine | Planned | No | No | No | No | See services/mathematics/README.md |
@@ -47,11 +47,11 @@ The registry is designed to accept 500+ independent manifests. Catalogue size is
 
 1. Add verified email delivery, email verification and password reset.
 2. Add MFA and secure account recovery.
-3. Finish custom role management and per-application permission administration.
+3. Enforce app-specific permissions inside every independent application's backend and complete member-level access review.
 4. Add invitation and membership lifecycle workflows.
 5. Add D1 backup, restore and disaster-recovery procedures.
 6. Add monitoring, operational alerts and security review.
-7. Run local D1 migration, test suite and Worker deployment verification.
+7. Run the local D1 migration and Worker integration suite; the GitHub Actions syntax and automated test workflow currently passes.
 8. Configure a production custom domain only after the Worker deployment is independently verified.
 
 ## Completion rule
