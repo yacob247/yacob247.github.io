@@ -26,7 +26,7 @@ Platform version: 0.1.0
 | Application registry | Functional Prototype | Yes | Yes | Yes | In progress | Source catalogue seeds the D1 registry |
 | Application marketplace | Functional Prototype | Yes | Yes | Yes | In progress | Planned applications cannot be installed |
 | Application scaffold generator | Functional Prototype | CLI | N/A | N/A | In progress | Generates independent application folders |
-| Database migration validation | Testing | N/A | N/A | Yes | Passed on prior workflow; latest D1 migration check running | Applies all schema migrations to clean SQLite and checks custom-role relations |
+| Database migration validation | Testing | N/A | N/A | Yes | Passed | All 3 migrations applied; custom-role relations and foreign-key integrity passed in CI |
 | Platform administration | In Development | Partial | Partial | Yes | Not started | Read-only overview and user listing for platform admins |
 | Email verification and reset | Planned | No | No | Partial | No | Requires delivery provider and token lifecycle |
 | MFA and account recovery | Planned | No | No | No | No | Required before production public launch |
