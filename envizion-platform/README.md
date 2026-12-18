@@ -1,0 +1,109 @@
+# ENVIZION Platform Foundation
+
+Version: 0.1.0  
+Development stage: Stage 1 — Foundation  
+Current status: Functional foundation prototype; not production-ready.
+
+This folder is an isolated full-stack ENVIZION workspace. It does not replace the existing root website, Envizion Academy, Web-Annoyance Suite, or other repository projects.
+
+## What exists in this stage
+
+- Account registration and sign-in.
+- PBKDF2 password hashing through the Web Crypto API.
+- Hashed, expiring server-side sessions.
+- HTTP-only, Secure, SameSite session cookies.
+- CSRF token checks on authenticated write requests.
+- Exact-origin checking and configurable origin allowlisting.
+- Business creation and multi-business switching.
+- Server-side business membership checks.
+- Baseline business roles: owner, business administrator, manager, employee, accountant and viewer.
+- A database-backed application registry populated from the source catalogue.
+- Independent application catalogue entries and per-business installation records.
+- Application lifecycle statuses and publishing checks.
+- A responsive workspace dashboard, launcher and marketplace.
+- A progress register and application scaffold generator.
+
+The catalogue deliberately does not contain a universal all-industries POS product. Industry workflows are separate entries such as Restaurant POS, Retail POS, Salon POS and Gym POS. These are planned entries, not implemented checkout systems.
+
+## Technology boundary
+
+- Frontend: static HTML, CSS and JavaScript in the public directory.
+- Backend: Cloudflare Worker in src/index.js.
+- Database: Cloudflare D1, schema migrations in migrations.
+- Static delivery: Workers Static Assets, served by the same Worker as the API.
+- Tests: Node's built-in test runner. No extra runtime framework is required.
+
+The repository root has an existing CommonJS package configuration and existing website projects. This folder uses its own ES-module package configuration so the foundation does not change root package behaviour.
+
+## Run checks on your PC
+
+Use Node.js 20 or later. Open a terminal in this folder.
+
+    npm run check
+    npm test
+
+These checks validate JavaScript syntax, security helper behaviour, catalogue integrity and basic Worker request handling.
+
+## Create the D1 database
+
+Run:
+
+    npx wrangler login
+    npm run db:create
+
+Wrangler prints a database identifier after creating the database. Copy that identifier into the database_id field in wrangler.jsonc, replacing the all-zero local placeholder. Keep the binding name as DB and database name as envizion-platform-db.
+
+Do not paste account tokens or API keys into source files. Wrangler handles the authenticated Cloudflare session locally.
+
+## Apply local migrations and run the development server
+
+    npm run db:migrate:local
+    npm run dev
+
+Open the local URL printed by Wrangler. The Worker serves the frontend and API on the same origin. The API health endpoint is /api/v1/health.
+
+## Apply remote migrations and deploy
+
+After the database identifier has been replaced and local checks pass:
+
+    npm run db:migrate:remote
+    npm run deploy
+
+Verify the Worker deployment on its workers.dev address before attaching any custom hostname. Custom-domain routing and DNS changes are intentionally not performed by this repository commit.
+
+## Optional environment configuration
+
+Copy .dev.vars.example to .dev.vars for local development. Do not commit .dev.vars.
+
+- APP_ORIGINS: comma-separated, exact browser origins only. Usually unnecessary when the Worker serves both assets and API on one origin.
+- REGISTRATION_ENABLED: set to false to disable public account registration.
+- LOG_ERRORS: set to false to suppress structured internal error logging.
+
+## Platform administrator bootstrap
+
+New registrations always receive the ordinary user platform role. They cannot grant themselves platform administrator privileges.
+
+After creating your own initial account, use the D1 console or Wrangler to promote that exact account:
+
+    npx wrangler d1 execute envizion-platform-db --remote --command "UPDATE users SET platform_role='platform_admin' WHERE email='your-address@example.com';"
+
+Replace the example email with the address of your own platform-owner account. Do not promote ordinary business accounts. Sign out and sign in again to refresh the platform role in the session response.
+
+## Important production boundary
+
+This foundation is not yet a production SaaS release. Before opening public registration or handling real business-critical records, complete email verification and password reset, MFA, account recovery, invitation workflows, custom role administration, per-application permissions, backup/restore drills, monitoring and a formal security review.
+
+No payment processor, billing provider, email sender, SMS provider, AI provider, external integration or business application is connected in this stage. The marketplace disables installation until an application has been implemented, tested, marked production-ready and explicitly published. It does not display fake payment or installation success.
+
+The application catalogue is a registry and roadmap. A catalogue entry is not a functional application.
+
+## Folder map
+
+- public: workspace frontend.
+- src: Worker API, registry and security helpers.
+- migrations: D1 schema and initial seed.
+- tests: automated checks.
+- scripts: application scaffold generator.
+- templates: reusable application manifest and prompt configuration.
+- services: planned shared mathematics and modular AI service contracts.
+- docs: architecture and development guidance.
