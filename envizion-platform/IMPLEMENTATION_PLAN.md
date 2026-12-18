@@ -34,7 +34,8 @@ The current catalogue lists industry-specific products independently. Restaurant
 - Register applications and track lifecycle/installation state.
 - Provide the workspace dashboard, launcher and marketplace.
 - Add a secure application template, tests and progress register.
-- Finish email verification, MFA, custom roles and per-application permission administration before production readiness.
+- Implement custom business roles and permission assignment; initial role and member management interfaces are now included.
+- Complete email verification, MFA, invitations, ownership-transfer procedures and application-backend enforcement of app-specific permission codes before production readiness.
 
 ### Stage 2 — First independent business applications
 
