@@ -2,6 +2,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 html_path = ROOT / "index.html"
@@ -35,6 +36,9 @@ if duplicates:
     sys.exit(1)
 
 for asset in parser.assets:
+    parsed = urlparse(asset)
+    if parsed.scheme or asset.startswith("//"):
+        continue
     if not (ROOT / asset).exists():
         print("Missing referenced asset:", asset)
         sys.exit(1)
