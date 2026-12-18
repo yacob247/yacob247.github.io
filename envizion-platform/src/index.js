@@ -18,6 +18,13 @@ const SESSION_TTL_SECONDS = 60 * 60 * 12;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 8;
 const APP_STATUS = ["planned", "in_development", "functional_prototype", "testing", "production_ready", "published", "suspended"];
+const DEFAULT_ROLE_PERMISSIONS = {
+  business_admin: ["business:read","business:update","members:read","members:manage","apps:read","apps:install","reports:read","billing:read","audit:read","settings:manage"],
+  manager: ["business:read","members:read","apps:read","apps:use","reports:read"],
+  employee: ["business:read","apps:read","apps:use"],
+  accountant: ["business:read","apps:read","apps:use:finance","reports:read","billing:read"],
+  viewer: ["business:read","apps:read","reports:read"]
+};
 
 function isoNow() {
   return new Date().toISOString();
@@ -200,6 +207,35 @@ function businessRequired(context) {
   return errorResponse("BUSINESS_REQUIRED", "Create or select an active business to continue.", 409);
 }
 
+async function hasBusinessPermission(db, context, permission) {
+  const role = context.membership.role_key;
+  if (role === "owner") return true;
+  if (permission === "members:manage") return role === "business_admin";
+  const override = await db.prepare(
+    "SELECT effect FROM membership_permission_overrides WHERE business_id=? AND user_id=? AND permission_code=? LIMIT 1"
+  ).bind(context.business.business_id, context.user.id, permission).first();
+  if (override) return override.effect === "allow";
+  if (hasPermission(role, permission)) return true;
+  const grant = await db.prepare(
+    "SELECT permission_code FROM role_permissions WHERE business_id=? AND role_key=? AND permission_code=? LIMIT 1"
+  ).bind(context.business.business_id, role, permission).first();
+  return !!grant;
+}
+
+async function ensurePermissionCode(db, code) {
+  const value = String(code || "").trim();
+  if (value.length > 140) return false;
+  const existing = await db.prepare("SELECT code FROM permissions WHERE code=? LIMIT 1").bind(value).first();
+  if (existing) return true;
+  const match = /^app:([a-z0-9]+(?:-[a-z0-9]+)*):([a-z0-9][a-z0-9._-]*)$/.exec(value);
+  if (!match) return false;
+  const app = await db.prepare("SELECT slug FROM applications WHERE slug=? LIMIT 1").bind(match[1]).first();
+  if (!app) return false;
+  await db.prepare("INSERT OR IGNORE INTO permissions (code,description,scope) VALUES (?,?, 'application')")
+    .bind(value, "Application-specific permission: " + value).run();
+  return true;
+}
+
 async function rateLimitKey(request, email) {
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   return sha256(normalizeEmail(email) + "|" + ip);
@@ -250,14 +286,35 @@ async function createBusiness(db, userId, name) {
   const id = crypto.randomUUID();
   const slug = slugify(name) + "-" + id.slice(0, 6);
   const now = isoNow();
-  await db.batch([
+  const statements = [
     db.prepare("INSERT INTO businesses (id,name,slug,status,timezone,currency,created_at,updated_at) VALUES (?,?,?,'active','Australia/Sydney','AUD',?,?)")
       .bind(id, name, slug, now, now),
     db.prepare("INSERT INTO business_memberships (id,business_id,user_id,role_key,status,created_at) VALUES (?,?,?,'owner','active',?)")
       .bind(crypto.randomUUID(), id, userId, now),
     db.prepare("INSERT INTO business_settings (business_id,settings_json,updated_at) VALUES (?,'{}',?)")
       .bind(id, now)
-  ]);
+  ];
+  const roleNames = {
+    owner: ["Owner", "Full control of this business."],
+    business_admin: ["Business Administrator", "Manage business settings, members and application installation."],
+    manager: ["Manager", "Manage day-to-day authorised business operations."],
+    employee: ["Employee", "Use applications granted to the employee."],
+    accountant: ["Accountant", "Use authorised finance functions and reports."],
+    viewer: ["Read-only User", "View authorised business information."]
+  };
+  Object.entries(roleNames).forEach(function (entry) {
+    statements.push(db.prepare(
+      "INSERT INTO business_roles (id,business_id,role_key,name,description,is_system,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?)"
+    ).bind(crypto.randomUUID(), id, entry[0], entry[1][0], entry[1][1], now, now));
+  });
+  Object.entries(DEFAULT_ROLE_PERMISSIONS).forEach(function (entry) {
+    entry[1].forEach(function (permission) {
+      statements.push(db.prepare(
+        "INSERT INTO role_permissions (business_id,role_key,permission_code,created_at) VALUES (?,?,?,?)"
+      ).bind(id, entry[0], permission, now));
+    });
+  });
+  await db.batch(statements);
   return { id: id, name: name, slug: slug, role: "owner", timezone: "Australia/Sydney", currency: "AUD" };
 }
 
@@ -416,7 +473,7 @@ async function handleSwitchBusiness(request, env, context) {
 }
 
 async function handleUpdateBusiness(request, env, context) {
-  if (!hasPermission(context.membership.role_key, "business:update")) {
+  if (!(await hasBusinessPermission(env.DB, context, "business:update"))) {
     return errorResponse("PERMISSION_DENIED", "Your business role cannot change these settings.", 403);
   }
   const csrfError = await requireCsrf(request);
@@ -471,7 +528,7 @@ async function handleApps(env, context) {
 }
 
 async function handleInstallApp(request, env, context, slug) {
-  if (!hasPermission(context.membership.role_key, "apps:install")) {
+  if (!(await hasBusinessPermission(env.DB, context, "apps:install"))) {
     return errorResponse("PERMISSION_DENIED", "Only a business owner or administrator can install applications.", 403);
   }
   const csrfError = await requireCsrf(request);
@@ -498,13 +555,192 @@ async function handleInstallApp(request, env, context, slug) {
 }
 
 async function handleMembers(env, context) {
-  if (!hasPermission(context.membership.role_key, "members:read")) {
+  if (!(await hasBusinessPermission(env.DB, context, "members:read"))) {
     return errorResponse("PERMISSION_DENIED", "Your business role cannot view the member directory.", 403);
   }
   const result = await env.DB.prepare(
-    "SELECT u.id,u.email,u.display_name,m.role_key,m.status,m.created_at FROM business_memberships m JOIN users u ON u.id=m.user_id WHERE m.business_id=? ORDER BY m.created_at ASC"
+    "SELECT u.id,u.email,u.display_name,m.role_key,COALESCE(r.name,m.role_key) AS role_name,m.status,m.created_at FROM business_memberships m JOIN users u ON u.id=m.user_id LEFT JOIN business_roles r ON r.business_id=m.business_id AND r.role_key=m.role_key WHERE m.business_id=? ORDER BY m.created_at ASC"
   ).bind(context.business.business_id).all();
   return json({ ok: true, members: result.results || [] });
+}
+
+
+
+async function handleRoles(env, context) {
+  if (!(await hasBusinessPermission(env.DB, context, "members:manage"))) {
+    return errorResponse("PERMISSION_DENIED", "Only authorised business administrators can manage roles.", 403);
+  }
+  const roles = await env.DB.prepare(
+    "SELECT id,role_key,name,description,is_system,created_at,updated_at FROM business_roles WHERE business_id=? ORDER BY is_system DESC,name ASC"
+  ).bind(context.business.business_id).all();
+  const output = [];
+  for (const role of roles.results || []) {
+    const permissions = await env.DB.prepare(
+      "SELECT permission_code FROM role_permissions WHERE business_id=? AND role_key=? ORDER BY permission_code"
+    ).bind(context.business.business_id, role.role_key).all();
+    output.push({ ...role, permissions: (permissions.results || []).map(function (item) { return item.permission_code; }) });
+  }
+  return json({ ok: true, roles: output });
+}
+
+async function validateRolePermissions(db, permissions) {
+  if (!Array.isArray(permissions) || permissions.length > 100) return null;
+  const unique = Array.from(new Set(permissions.map(function (value) { return String(value).trim(); })));
+  if (unique.some(function (code) { return !code || code.length > 140 || code === "members:manage"; })) return null;
+  for (const code of unique) {
+    if (!(await ensurePermissionCode(db, code))) return null;
+  }
+  return unique;
+}
+
+async function handleCreateRole(request, env, context) {
+  if (!(await hasBusinessPermission(env.DB, context, "members:manage"))) {
+    return errorResponse("PERMISSION_DENIED", "Only authorised business administrators can create roles.", 403);
+  }
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  let body;
+  try { body = await readJson(request); } catch { return errorResponse("INVALID_JSON", "Please submit a valid role.", 400); }
+  const name = String(body.name || "").trim();
+  const description = String(body.description || "").trim().slice(0, 240);
+  if (name.length < 2 || name.length > 70) return errorResponse("INVALID_ROLE_NAME", "Role name must be between 2 and 70 characters.", 422);
+  const permissions = await validateRolePermissions(env.DB, body.permissions || []);
+  if (!permissions) return errorResponse("INVALID_PERMISSIONS", "One or more permission codes are invalid or not registered for an application.", 422);
+  const roleKey = "custom-" + slugify(name);
+  const now = isoNow();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO business_roles (id,business_id,role_key,name,description,is_system,created_at,updated_at) VALUES (?,?,?,?,?,0,?,?)"
+    ).bind(crypto.randomUUID(), context.business.business_id, roleKey, name, description, now, now).run();
+  } catch {
+    return errorResponse("ROLE_EXISTS", "A role with that name already exists in this business.", 409);
+  }
+  if (permissions.length) {
+    await env.DB.batch(permissions.map(function (permission) {
+      return env.DB.prepare("INSERT INTO role_permissions (business_id,role_key,permission_code,created_at) VALUES (?,?,?,?)")
+        .bind(context.business.business_id, roleKey, permission, now);
+    }));
+  }
+  await writeAudit(env.DB, context.business.business_id, context.user.id, "business.role_created", "role", roleKey, { permissions: permissions });
+  return json({ ok: true, role: { roleKey: roleKey, name: name, permissions: permissions } }, 201);
+}
+
+async function handleUpdateRole(request, env, context, roleKey) {
+  if (!(await hasBusinessPermission(env.DB, context, "members:manage"))) {
+    return errorResponse("PERMISSION_DENIED", "Only authorised business administrators can update roles.", 403);
+  }
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  const role = await env.DB.prepare("SELECT id,is_system,name FROM business_roles WHERE business_id=? AND role_key=? LIMIT 1")
+    .bind(context.business.business_id, roleKey).first();
+  if (!role) return errorResponse("ROLE_NOT_FOUND", "That role does not exist in this business.", 404);
+  if (Number(role.is_system) === 1 || roleKey === "owner") return errorResponse("SYSTEM_ROLE_LOCKED", "Built-in roles cannot be replaced. Create a custom role instead.", 409);
+  let body;
+  try { body = await readJson(request); } catch { return errorResponse("INVALID_JSON", "Please submit a valid role update.", 400); }
+  const name = body.name === undefined ? role.name : String(body.name || "").trim();
+  if (name.length < 2 || name.length > 70) return errorResponse("INVALID_ROLE_NAME", "Role name must be between 2 and 70 characters.", 422);
+  let permissions = null;
+  if (body.permissions !== undefined) {
+    permissions = await validateRolePermissions(env.DB, body.permissions);
+    if (!permissions) return errorResponse("INVALID_PERMISSIONS", "One or more permission codes are invalid or not registered for an application.", 422);
+  }
+  const now = isoNow();
+  const statements = [
+    env.DB.prepare("UPDATE business_roles SET name=?,updated_at=? WHERE id=?")
+      .bind(name, now, role.id)
+  ];
+  if (permissions !== null) {
+    statements.push(env.DB.prepare("DELETE FROM role_permissions WHERE business_id=? AND role_key=?")
+      .bind(context.business.business_id, roleKey));
+    permissions.forEach(function (permission) {
+      statements.push(env.DB.prepare("INSERT INTO role_permissions (business_id,role_key,permission_code,created_at) VALUES (?,?,?,?)")
+        .bind(context.business.business_id, roleKey, permission, now));
+    });
+  }
+  await env.DB.batch(statements);
+  await writeAudit(env.DB, context.business.business_id, context.user.id, "business.role_updated", "role", roleKey, { name: name, permissions: permissions });
+  return json({ ok: true, role: { roleKey: roleKey, name: name, permissions: permissions } });
+}
+
+async function handleDeleteRole(request, env, context, roleKey) {
+  if (!(await hasBusinessPermission(env.DB, context, "members:manage"))) {
+    return errorResponse("PERMISSION_DENIED", "Only authorised business administrators can delete roles.", 403);
+  }
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  const role = await env.DB.prepare("SELECT id,is_system FROM business_roles WHERE business_id=? AND role_key=? LIMIT 1")
+    .bind(context.business.business_id, roleKey).first();
+  if (!role) return errorResponse("ROLE_NOT_FOUND", "That role does not exist in this business.", 404);
+  if (Number(role.is_system) === 1) return errorResponse("SYSTEM_ROLE_LOCKED", "Built-in roles cannot be deleted.", 409);
+  const assigned = await env.DB.prepare("SELECT COUNT(*) AS total FROM business_memberships WHERE business_id=? AND role_key=?")
+    .bind(context.business.business_id, roleKey).first();
+  if (Number(assigned.total) > 0) return errorResponse("ROLE_IN_USE", "Reassign all members before deleting this role.", 409);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM role_permissions WHERE business_id=? AND role_key=?").bind(context.business.business_id, roleKey),
+    env.DB.prepare("DELETE FROM business_roles WHERE business_id=? AND role_key=?").bind(context.business.business_id, roleKey)
+  ]);
+  await writeAudit(env.DB, context.business.business_id, context.user.id, "business.role_deleted", "role", roleKey, {});
+  return json({ ok: true });
+}
+
+async function handleChangeMemberRole(request, env, context, targetUserId) {
+  if (!(await hasBusinessPermission(env.DB, context, "members:manage"))) {
+    return errorResponse("PERMISSION_DENIED", "Only authorised business administrators can change member roles.", 403);
+  }
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  let body;
+  try { body = await readJson(request); } catch { return errorResponse("INVALID_JSON", "Please submit a valid role assignment.", 400); }
+  const roleKey = String(body.roleKey || "");
+  const target = await env.DB.prepare("SELECT role_key FROM business_memberships WHERE business_id=? AND user_id=? AND status='active' LIMIT 1")
+    .bind(context.business.business_id, targetUserId).first();
+  if (!target) return errorResponse("MEMBER_NOT_FOUND", "That user is not an active member of this business.", 404);
+  if (target.role_key === "owner" || roleKey === "owner") {
+    return errorResponse("OWNER_TRANSFER_REQUIRED", "Business ownership cannot be changed through an ordinary role assignment.", 409);
+  }
+  if (context.membership.role_key === "business_admin" && roleKey === "business_admin") {
+    return errorResponse("ADMIN_ELEVATION_DENIED", "Only the business owner can assign another business administrator.", 403);
+  }
+  const role = await env.DB.prepare("SELECT role_key FROM business_roles WHERE business_id=? AND role_key=? LIMIT 1")
+    .bind(context.business.business_id, roleKey).first();
+  if (!role) return errorResponse("ROLE_NOT_FOUND", "Choose a role that exists in this business.", 422);
+  await env.DB.prepare("UPDATE business_memberships SET role_key=? WHERE business_id=? AND user_id=?")
+    .bind(roleKey, context.business.business_id, targetUserId).run();
+  await writeAudit(env.DB, context.business.business_id, context.user.id, "business.member_role_changed", "user", targetUserId, { previousRole: target.role_key, newRole: roleKey });
+  return json({ ok: true, userId: targetUserId, roleKey: roleKey });
+}
+
+async function handleMemberPermissionOverrides(request, env, context, targetUserId) {
+  if (!(await hasBusinessPermission(env.DB, context, "members:manage"))) {
+    return errorResponse("PERMISSION_DENIED", "Only authorised business administrators can manage member permissions.", 403);
+  }
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  let body;
+  try { body = await readJson(request); } catch { return errorResponse("INVALID_JSON", "Please submit valid permission overrides.", 400); }
+  if (!Array.isArray(body.overrides) || body.overrides.length > 100) {
+    return errorResponse("INVALID_OVERRIDES", "Provide an array of up to 100 permission overrides.", 422);
+  }
+  const target = await env.DB.prepare("SELECT role_key FROM business_memberships WHERE business_id=? AND user_id=? AND status='active' LIMIT 1")
+    .bind(context.business.business_id, targetUserId).first();
+  if (!target) return errorResponse("MEMBER_NOT_FOUND", "That user is not an active member of this business.", 404);
+  if (target.role_key === "owner") return errorResponse("OWNER_OVERRIDE_DENIED", "The business owner cannot be restricted by member-level overrides.", 409);
+  const now = isoNow();
+  const statements = [];
+  for (const override of body.overrides) {
+    const permission = String(override.permission || "");
+    const effect = String(override.effect || "");
+    if (!["allow", "deny"].includes(effect) || permission === "members:manage" || !(await ensurePermissionCode(env.DB, permission))) {
+      return errorResponse("INVALID_OVERRIDE", "Each override must use a valid permission code and an allow or deny effect.", 422);
+    }
+    statements.push(env.DB.prepare(
+      "INSERT INTO membership_permission_overrides (business_id,user_id,permission_code,effect,updated_by,updated_at) VALUES (?,?,?,?,?,?) " +
+      "ON CONFLICT(business_id,user_id,permission_code) DO UPDATE SET effect=excluded.effect,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+    ).bind(context.business.business_id, targetUserId, permission, effect, context.user.id, now));
+  }
+  if (statements.length) await env.DB.batch(statements);
+  await writeAudit(env.DB, context.business.business_id, context.user.id, "business.member_permissions_updated", "user", targetUserId, { overrides: body.overrides });
+  return json({ ok: true, count: statements.length });
 }
 
 async function handleNotifications(env, context) {
@@ -515,7 +751,7 @@ async function handleNotifications(env, context) {
 }
 
 async function handleAudit(env, context) {
-  if (!hasPermission(context.membership.role_key, "audit:read")) {
+  if (!(await hasBusinessPermission(env.DB, context, "audit:read"))) {
     return errorResponse("PERMISSION_DENIED", "Only a business owner or administrator can inspect the audit history.", 403);
   }
   const result = await env.DB.prepare(
@@ -561,7 +797,7 @@ async function handleGlobalSearch(request, env, context) {
   (apps.results || []).forEach(function (app) {
     results.push({ type: "application", id: app.slug, title: app.name, description: app.description, status: app.status, category: app.category });
   });
-  if (hasPermission(context.membership.role_key, "members:read")) {
+  if (await hasBusinessPermission(env.DB, context, "members:read")) {
     (members.results || []).forEach(function (member) {
       results.push({ type: "business_member", id: member.id, title: member.name, description: member.email, role: member.role });
     });
@@ -661,10 +897,23 @@ async function routeApi(request, env) {
     return handleInstallApp(request, env, context, slug);
   }
   if (method === "GET" && path === "/api/v1/members") return handleMembers(env, context);
+  if (method === "GET" && path === "/api/v1/roles") return handleRoles(env, context);
+  if (method === "POST" && path === "/api/v1/roles") return handleCreateRole(request, env, context);
+  if (path.indexOf("/api/v1/roles/") === 0) {
+    const roleKey = path.slice("/api/v1/roles/".length);
+    if (method === "PATCH") return handleUpdateRole(request, env, context, roleKey);
+    if (method === "DELETE") return handleDeleteRole(request, env, context, roleKey);
+  }
+  if (path.indexOf("/api/v1/members/") === 0) {
+    const parts = path.slice("/api/v1/members/".length).split("/");
+    const targetUserId = parts[0];
+    if (parts[1] === "role" && method === "POST") return handleChangeMemberRole(request, env, context, targetUserId);
+    if (parts[1] === "permissions" && method === "PATCH") return handleMemberPermissionOverrides(request, env, context, targetUserId);
+  }
   if (method === "GET" && path === "/api/v1/notifications") return handleNotifications(env, context);
   if (method === "GET" && path === "/api/v1/audit") return handleAudit(env, context);
   if (method === "GET" && path === "/api/v1/settings/business") {
-    return json({ ok: true, business: { id: context.business.business_id, name: context.business.business_name, slug: context.business.slug, timezone: context.business.timezone, currency: context.business.currency }, role: context.membership.role_key });
+    return json({ ok: true, business: { id: context.business.business_id, name: context.business.business_name, slug: context.business.slug, timezone: context.business.timezone, currency: context.business.currency }, role: context.membership.role_key, canEdit: await hasBusinessPermission(env.DB, context, "business:update") });
   }
   if (method === "PATCH" && path === "/api/v1/settings/business") return handleUpdateBusiness(request, env, context);
   if (method === "GET" && path === "/api/v1/search") return handleGlobalSearch(request, env, context);
