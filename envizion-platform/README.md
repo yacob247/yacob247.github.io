@@ -17,11 +17,14 @@ This folder is an isolated full-stack ENVIZION workspace. It does not replace th
 - Business creation and multi-business switching.
 - Server-side business membership checks.
 - Baseline business roles: owner, business administrator, manager, employee, accountant and viewer.
+- Business-scoped custom role creation, editing and deletion.
+- Permission grants for roles and explicit allow/deny permission overrides for individual members.
+- Application-scoped permission code registration, ready for independent application APIs to enforce.
 - A database-backed application registry populated from the source catalogue.
 - Independent application catalogue entries and per-business installation records.
-- Application lifecycle statuses and publishing checks.
-- A responsive workspace dashboard, launcher and marketplace.
-- A progress register and application scaffold generator.
+- Application lifecycle statuses and server-side production-readiness gates.
+- A responsive workspace dashboard, launcher, marketplace and Team & Access screen.
+- A progress register, application scaffold generator and automated GitHub Actions validation workflow.
 
 The catalogue deliberately does not contain a universal all-industries POS product. Industry workflows are separate entries such as Restaurant POS, Retail POS, Salon POS and Gym POS. These are planned entries, not implemented checkout systems.
 
