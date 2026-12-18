@@ -45,7 +45,15 @@ Use Node.js 20 or later. Open a terminal in this folder.
     npm run check
     npm test
 
-These checks validate JavaScript syntax, security helper behaviour, catalogue integrity and basic Worker request handling.
+These checks validate JavaScript syntax, security helper behaviour, catalogue integrity and basic Worker request handling. The database migrations can also be applied to a clean in-memory SQLite database with the migration checker:
+    
+    python3 scripts/check-migrations.py
+
+On Windows, use:
+
+    py -3 scripts/check-migrations.py
+
+The GitHub Actions workflow runs this migration check automatically alongside the JavaScript checks and tests.
 
 ## Create the D1 database
 
