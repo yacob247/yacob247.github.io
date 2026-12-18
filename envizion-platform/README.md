@@ -94,7 +94,7 @@ Replace the example email with the address of your own platform-owner account. D
 
 ## Important production boundary
 
-This foundation is not yet a production SaaS release. Before opening public registration or handling real business-critical records, complete email verification and password reset, MFA, account recovery, invitation workflows, custom role administration, per-application permissions, backup/restore drills, monitoring and a formal security review.
+This foundation is not yet a production SaaS release. Before opening public registration or handling real business-critical records, complete email verification and password reset, MFA, account recovery, invitation workflows, full per-application permission enforcement inside each application backend, ownership-transfer procedures, backup/restore drills, monitoring and a formal security review. Custom business roles and permission assignment exist in this foundation, but that does not automatically secure future application-specific endpoints.
 
 No payment processor, billing provider, email sender, SMS provider, AI provider, external integration or business application is connected in this stage. The marketplace disables installation until an application has been implemented, tested, marked production-ready and explicitly published. It does not display fake payment or installation success.
 
