@@ -20,7 +20,7 @@ def main() -> int:
     try:
         for migration in migration_files:
             sql = migration.read_text(encoding="utf-8")
-            if "PRAGMA foreign_keys = OFF" in sql.upper():
+            if "PRAGMA FOREIGN_KEYS = OFF" in sql.upper():
                 raise RuntimeError(
                     f"{migration.name}: D1 does not allow toggling foreign_keys inside a migration transaction."
                 )
