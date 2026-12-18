@@ -46,9 +46,11 @@ Every installed application belongs to a business. Its data and entitlements mus
 
 ## Role and permission model
 
-The foundation implements baseline built-in business roles. Application backends must add permission checks for the specific application and operation, for example inventory:stock.adjust or hr:employee.read. High-impact operations require explicit permission and an auditable confirmation.
+The foundation implements baseline built-in business roles, custom business roles, per-role permission grants and member-level allow/deny overrides. Role and member management is scoped to the current business. Business ownership cannot be changed through an ordinary role assignment; ownership transfer needs a separate future workflow.
 
-Custom roles and a per-application permission management interface remain in development. Until those features are complete, the built-in roles are only a baseline and must not be marketed as the full permission system.
+Application-scoped permission codes use the form app:<application-slug>:<operation>. The foundation can register these codes and attach them to roles or members, but each independent application backend must still enforce its own codes on every endpoint and data operation. A permission displayed in Team & Access is not a substitute for a server-side authorization check in that application's service. High-impact operations require explicit permission, confirmation and an audit record.
+
+The current role system is a functional foundation prototype, not a completed enterprise IAM system. Invitations, custom role templates across businesses, owner transfer, MFA, delegated administration and complete per-application enforcement remain future work.
 
 ## Future shared event flow
 
