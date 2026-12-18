@@ -1,5 +1,3 @@
-PRAGMA foreign_keys = OFF;
-
 ALTER TABLE business_memberships RENAME TO business_memberships_old;
 
 CREATE TABLE business_memberships (
@@ -72,5 +70,3 @@ INSERT OR IGNORE INTO permissions (code,description,scope) VALUES
 CREATE INDEX IF NOT EXISTS idx_business_roles ON business_roles(business_id, role_key);
 CREATE INDEX IF NOT EXISTS idx_role_permissions ON role_permissions(business_id, role_key);
 CREATE INDEX IF NOT EXISTS idx_permission_overrides ON membership_permission_overrides(business_id, user_id);
-
-PRAGMA foreign_keys = ON;
