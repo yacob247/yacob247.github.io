@@ -14,6 +14,7 @@
     appView: "grid",
     members: [],
     roles: [],
+    canManageRoles: false,
     editingRole: null,
     dashboardWidgets: loadJson("envizion_dashboard_widgets", { apps: true, notifications: true, recent: true }),
     favourites: loadJson("envizion_app_favourites", []),
@@ -239,16 +240,18 @@
     else {
       $("access-members").innerHTML = '<div class="empty-state panel">You do not have permission to view business members.</div>';
     }
-    if (results[1].status === "fulfilled") state.roles = results[1].value.roles || [];
-    else {
+    if (results[1].status === "fulfilled") {
+      state.roles = results[1].value.roles || [];
+      state.canManageRoles = results[1].value.canManage === true;
+    } else {
       state.roles = [];
+      state.canManageRoles = false;
       $("custom-role-list").innerHTML = '<div class="empty-state">Role management is restricted to authorised business administrators.</div>';
     }
     renderAccess();
   }
   function renderAccess() {
-    var canManage = state.roles.length > 0 && state.activeBusiness &&
-      ["owner", "business_admin"].indexOf(state.activeBusiness.role) >= 0;
+    var canManage = state.canManageRoles;
     var assignable = state.roles.filter(function (role) {
       if (role.role_key === "owner") return false;
       if (role.role_key === "business_admin" && (!state.activeBusiness || state.activeBusiness.role !== "owner")) return false;
