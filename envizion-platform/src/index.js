@@ -1,0 +1,704 @@
+import { APPLICATION_CATALOGUE, getApplicationBySlug } from "./catalogue.js";
+import {
+  canManageBusiness,
+  cookie,
+  createPasswordHash,
+  hasPermission,
+  isValidEmail,
+  isValidPassword,
+  normalizeEmail,
+  parseCookies,
+  randomToken,
+  sha256,
+  slugify,
+  verifyPassword
+} from "./security.js";
+
+const SESSION_TTL_SECONDS = 60 * 60 * 12;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 8;
+const APP_STATUS = ["planned", "in_development", "functional_prototype", "testing", "production_ready", "published", "suspended"];
+
+function isoNow() {
+  return new Date().toISOString();
+}
+
+function json(data, status, headers) {
+  const outputHeaders = new Headers(headers || {});
+  outputHeaders.set("Content-Type", "application/json; charset=utf-8");
+  outputHeaders.set("Cache-Control", "no-store");
+  outputHeaders.set("X-Content-Type-Options", "nosniff");
+  outputHeaders.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  return new Response(JSON.stringify(data), { status: status || 200, headers: outputHeaders });
+}
+
+function errorResponse(code, message, status, details) {
+  return json({ ok: false, error: { code: code, message: message, details: details || undefined } }, status || 400);
+}
+
+function addCookies(response, cookieValues) {
+  const headers = new Headers(response.headers);
+  (cookieValues || []).forEach(function (value) { headers.append("Set-Cookie", value); });
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers: headers });
+}
+
+function sessionCookies(sessionToken, csrfToken) {
+  return [
+    cookie("envizion_session", sessionToken, { httpOnly: true, maxAge: SESSION_TTL_SECONDS, sameSite: "Lax" }),
+    cookie("envizion_csrf", csrfToken, { httpOnly: false, maxAge: SESSION_TTL_SECONDS, sameSite: "Lax" })
+  ];
+}
+
+function clearSessionCookies() {
+  return [
+    cookie("envizion_session", "", { httpOnly: true, maxAge: 0, sameSite: "Lax" }),
+    cookie("envizion_csrf", "", { httpOnly: false, maxAge: 0, sameSite: "Lax" })
+  ];
+}
+
+function cookieValues(request) {
+  return parseCookies(request.headers.get("Cookie") || "");
+}
+
+function withSecurityHeaders(response) {
+  const headers = new Headers(response.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers: headers });
+}
+
+function checkOrigin(request, env) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return true;
+  const allowed = new Set([new URL(request.url).origin]);
+  String(env.APP_ORIGINS || "").split(",").map(function (item) { return item.trim(); }).filter(Boolean).forEach(function (item) {
+    allowed.add(item);
+  });
+  return allowed.has(origin);
+}
+
+function corsHeaders(request, env) {
+  const headers = new Headers();
+  const origin = request.headers.get("Origin");
+  if (origin && checkOrigin(request, env)) {
+    headers.set("Access-Control-Allow-Origin", origin);
+    headers.set("Access-Control-Allow-Credentials", "true");
+    headers.set("Vary", "Origin");
+  }
+  headers.set("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
+  headers.set("Access-Control-Allow-Headers", "Content-Type,X-CSRF-Token");
+  headers.set("Access-Control-Max-Age", "600");
+  return headers;
+}
+
+async function readJson(request, maximumBytes) {
+  const limit = maximumBytes || 16000;
+  const length = Number(request.headers.get("Content-Length") || 0);
+  if (length > limit) throw new Error("REQUEST_TOO_LARGE");
+  const text = await request.text();
+  if (new TextEncoder().encode(text).byteLength > limit) throw new Error("REQUEST_TOO_LARGE");
+  try {
+    const value = JSON.parse(text || "{}");
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("INVALID_JSON");
+    return value;
+  } catch {
+    throw new Error("INVALID_JSON");
+  }
+}
+
+function csrfValid(request) {
+  const cookies = cookieValues(request);
+  const cookieToken = cookies.envizion_csrf || "";
+  const headerToken = request.headers.get("X-CSRF-Token") || "";
+  if (!cookieToken || !headerToken || cookieToken.length !== headerToken.length) return false;
+  let result = 0;
+  for (let i = 0; i < cookieToken.length; i += 1) result |= cookieToken.charCodeAt(i) ^ headerToken.charCodeAt(i);
+  return result === 0;
+}
+
+async function requireCsrf(request) {
+  if (!csrfValid(request)) return errorResponse("CSRF_REJECTED", "The request could not be verified. Refresh the page and try again.", 403);
+  return null;
+}
+
+async function writeAudit(db, businessId, actorId, eventType, targetType, targetId, metadata) {
+  await db.prepare(
+    "INSERT INTO audit_events (id,business_id,actor_user_id,event_type,target_type,target_id,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?)"
+  ).bind(
+    crypto.randomUUID(),
+    businessId || null,
+    actorId || null,
+    eventType,
+    targetType,
+    targetId || null,
+    JSON.stringify(metadata || {}),
+    isoNow()
+  ).run();
+}
+
+async function issueSession(db, userId, activeBusinessId) {
+  const token = randomToken(32);
+  const csrf = randomToken(24);
+  const now = new Date();
+  const expires = new Date(now.getTime() + SESSION_TTL_SECONDS * 1000).toISOString();
+  await db.prepare(
+    "INSERT INTO sessions (id,user_id,token_hash,active_business_id,expires_at,created_at,last_seen_at) VALUES (?,?,?,?,?,?,?)"
+  ).bind(
+    crypto.randomUUID(),
+    userId,
+    await sha256(token),
+    activeBusinessId || null,
+    expires,
+    now.toISOString(),
+    now.toISOString()
+  ).run();
+  return { token: token, csrf: csrf };
+}
+
+async function authenticate(request, env) {
+  const token = cookieValues(request).envizion_session;
+  if (!token) return null;
+  const tokenHash = await sha256(decodeURIComponent(token));
+  const session = await env.DB.prepare(
+    "SELECT s.id AS session_id,s.user_id,s.token_hash,s.active_business_id,s.expires_at,u.email,u.display_name,u.status AS user_status,u.platform_role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? LIMIT 1"
+  ).bind(tokenHash, isoNow()).first();
+  if (!session || session.user_status !== "active") return null;
+
+  let membership = null;
+  let business = null;
+  if (session.active_business_id) {
+    membership = await env.DB.prepare(
+      "SELECT m.role_key,m.status AS membership_status,b.id AS business_id,b.name AS business_name,b.slug,b.status AS business_status,b.timezone,b.currency FROM business_memberships m JOIN businesses b ON b.id=m.business_id WHERE m.user_id=? AND m.business_id=? AND m.status='active' LIMIT 1"
+    ).bind(session.user_id, session.active_business_id).first();
+    if (membership && membership.business_status === "active") business = membership;
+  }
+  if (!business) {
+    const first = await env.DB.prepare(
+      "SELECT m.role_key,m.status AS membership_status,b.id AS business_id,b.name AS business_name,b.slug,b.status AS business_status,b.timezone,b.currency FROM business_memberships m JOIN businesses b ON b.id=m.business_id WHERE m.user_id=? AND m.status='active' AND b.status='active' ORDER BY m.created_at ASC LIMIT 1"
+    ).bind(session.user_id).first();
+    if (first) {
+      business = first;
+      membership = first;
+      session.active_business_id = first.business_id;
+      await env.DB.prepare("UPDATE sessions SET active_business_id=?,last_seen_at=? WHERE id=?")
+        .bind(first.business_id, isoNow(), session.session_id).run();
+    }
+  }
+  return { session: session, user: { id: session.user_id, email: session.email, displayName: session.display_name, platformRole: session.platform_role }, membership: membership, business: business };
+}
+
+function authRequired(context) {
+  if (context) return null;
+  return errorResponse("AUTH_REQUIRED", "Sign in to continue.", 401);
+}
+
+function businessRequired(context) {
+  if (context && context.business && context.membership) return null;
+  return errorResponse("BUSINESS_REQUIRED", "Create or select an active business to continue.", 409);
+}
+
+async function rateLimitKey(request, email) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  return sha256(normalizeEmail(email) + "|" + ip);
+}
+
+async function checkLoginLimit(db, key) {
+  const record = await db.prepare("SELECT window_started_at,attempts FROM auth_attempts WHERE identifier_hash=?").bind(key).first();
+  if (!record) return false;
+  if (Date.now() - Number(record.window_started_at) > LOGIN_WINDOW_MS) return false;
+  return Number(record.attempts) >= LOGIN_MAX_ATTEMPTS;
+}
+
+async function recordFailedLogin(db, key) {
+  const now = Date.now();
+  await db.prepare(
+    "INSERT INTO auth_attempts (identifier_hash,window_started_at,attempts) VALUES (?,?,1) " +
+    "ON CONFLICT(identifier_hash) DO UPDATE SET " +
+    "attempts=CASE WHEN ?-window_started_at>? THEN 1 ELSE attempts+1 END," +
+    "window_started_at=CASE WHEN ?-window_started_at>? THEN ? ELSE window_started_at END"
+  ).bind(key, now, now, LOGIN_WINDOW_MS, now, LOGIN_WINDOW_MS, now).run();
+}
+
+async function clearFailedLogin(db, key) {
+  await db.prepare("DELETE FROM auth_attempts WHERE identifier_hash=?").bind(key).run();
+}
+
+async function ensureCatalogue(db) {
+  const count = await db.prepare("SELECT COUNT(*) AS total FROM applications").first();
+  if (Number(count && count.total) >= APPLICATION_CATALOGUE.length + 1) return;
+  const now = isoNow();
+  const statements = APPLICATION_CATALOGUE.map(function (app) {
+    const id = "app_" + app.slug;
+    return db.prepare(
+      "INSERT OR IGNORE INTO applications (id,slug,name,description,category,version,status,frontend_status,backend_status,database_status,ai_status,tests_status,documentation_status,subscription_status,entrypoint,manifest_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    ).bind(
+      id, app.slug, app.name, app.description, app.category, app.version,
+      app.status, app.frontendStatus, app.backendStatus, app.databaseStatus,
+      app.aiStatus, app.testsStatus, app.documentationStatus, app.subscription,
+      app.entrypoint, JSON.stringify(app.manifest), now, now
+    );
+  });
+  for (let index = 0; index < statements.length; index += 40) {
+    await db.batch(statements.slice(index, index + 40));
+  }
+}
+
+async function createBusiness(db, userId, name) {
+  const id = crypto.randomUUID();
+  const slug = slugify(name) + "-" + id.slice(0, 6);
+  const now = isoNow();
+  await db.batch([
+    db.prepare("INSERT INTO businesses (id,name,slug,status,timezone,currency,created_at,updated_at) VALUES (?,?,?,'active','Australia/Sydney','AUD',?,?)")
+      .bind(id, name, slug, now, now),
+    db.prepare("INSERT INTO business_memberships (id,business_id,user_id,role_key,status,created_at) VALUES (?,?,?,'owner','active',?)")
+      .bind(crypto.randomUUID(), id, userId, now),
+    db.prepare("INSERT INTO business_settings (business_id,settings_json,updated_at) VALUES (?,'{}',?)")
+      .bind(id, now)
+  ]);
+  return { id: id, name: name, slug: slug, role: "owner", timezone: "Australia/Sydney", currency: "AUD" };
+}
+
+async function businessList(db, userId) {
+  const result = await db.prepare(
+    "SELECT b.id,b.name,b.slug,b.status,b.timezone,b.currency,m.role_key AS role FROM businesses b JOIN business_memberships m ON m.business_id=b.id WHERE m.user_id=? AND m.status='active' AND b.status='active' ORDER BY b.created_at ASC"
+  ).bind(userId).all();
+  return result.results || [];
+}
+
+async function getAppsForBusiness(db, businessId) {
+  await ensureCatalogue(db);
+  const results = await db.prepare(
+    "SELECT a.id,a.slug,a.name,a.description,a.category,a.version,a.status,a.frontend_status,a.backend_status,a.database_status,a.ai_status,a.tests_status,a.documentation_status,a.subscription_status,a.entrypoint,i.status AS installation_status,e.status AS entitlement_status " +
+    "FROM applications a " +
+    "LEFT JOIN business_app_installations i ON i.application_id=a.id AND i.business_id=? " +
+    "LEFT JOIN app_entitlements e ON e.application_id=a.id AND e.business_id=? " +
+    "WHERE a.slug<>'envizion-workspace' AND a.status<>'suspended' ORDER BY a.category ASC,a.name ASC"
+  ).bind(businessId, businessId).all();
+  return results.results || [];
+}
+
+function publicUser(context) {
+  return {
+    id: context.user.id,
+    email: context.user.email,
+    displayName: context.user.displayName,
+    platformRole: context.user.platformRole
+  };
+}
+
+async function handleRegister(request, env) {
+  let body;
+  try { body = await readJson(request); } catch (error) {
+    return errorResponse(error.message, "Please submit a valid registration form.", 400);
+  }
+  const name = String(body.name || "").trim();
+  const businessName = String(body.businessName || "").trim();
+  const email = normalizeEmail(body.email);
+  const password = body.password;
+  if (name.length < 2 || name.length > 80 || businessName.length < 2 || businessName.length > 100) {
+    return errorResponse("VALIDATION_ERROR", "Enter your name and a business name using the allowed lengths.", 422);
+  }
+  if (!isValidEmail(email)) return errorResponse("INVALID_EMAIL", "Enter a valid email address.", 422);
+  if (!isValidPassword(password)) return errorResponse("WEAK_PASSWORD", "Use a password between 12 and 128 characters.", 422);
+
+  const existing = await env.DB.prepare("SELECT id FROM users WHERE email=? COLLATE NOCASE LIMIT 1").bind(email).first();
+  if (existing) return errorResponse("EMAIL_IN_USE", "An account with that email already exists.", 409);
+
+  const passwordRecord = await createPasswordHash(password);
+  const userId = crypto.randomUUID();
+  const now = isoNow();
+  const business = await createBusiness(env.DB, userId, businessName);
+  await env.DB.prepare(
+    "INSERT INTO users (id,email,display_name,password_salt,password_hash,status,platform_role,created_at,updated_at) VALUES (?,?,?,?,?,'active','user',?,?)"
+  ).bind(userId, email, name, passwordRecord.salt, passwordRecord.hash, now, now).run();
+
+  // Attach the newly created user to the business after the user record exists.
+  await env.DB.prepare(
+    "INSERT INTO business_memberships (id,business_id,user_id,role_key,status,created_at) VALUES (?,?,?,'owner','active',?)"
+  ).bind(crypto.randomUUID(), business.id, userId, now).run();
+  const session = await issueSession(env.DB, userId, business.id);
+  await writeAudit(env.DB, business.id, userId, "account.registered", "user", userId, {});
+  const response = json({ ok: true, user: { id: userId, email: email, displayName: name, platformRole: "user" }, business: business });
+  return addCookies(response, sessionCookies(session.token, session.csrf));
+}
+
+async function handleLogin(request, env) {
+  let body;
+  try { body = await readJson(request); } catch (error) {
+    return errorResponse(error.message, "Please submit a valid sign-in form.", 400);
+  }
+  const email = normalizeEmail(body.email);
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!isValidEmail(email) || !password || password.length > 128) {
+    return errorResponse("INVALID_CREDENTIALS", "The email or password is incorrect.", 401);
+  }
+  const key = await rateLimitKey(request, email);
+  if (await checkLoginLimit(env.DB, key)) {
+    return errorResponse("LOGIN_RATE_LIMITED", "Too many sign-in attempts. Try again after the temporary limit resets.", 429);
+  }
+  const user = await env.DB.prepare(
+    "SELECT id,email,display_name,password_salt,password_hash,status,platform_role FROM users WHERE email=? COLLATE NOCASE LIMIT 1"
+  ).bind(email).first();
+  if (!user || user.status !== "active" || !(await verifyPassword(password, user.password_salt, user.password_hash))) {
+    await recordFailedLogin(env.DB, key);
+    return errorResponse("INVALID_CREDENTIALS", "The email or password is incorrect.", 401);
+  }
+  await clearFailedLogin(env.DB, key);
+  const businesses = await businessList(env.DB, user.id);
+  const session = await issueSession(env.DB, user.id, businesses.length ? businesses[0].id : null);
+  await env.DB.prepare("UPDATE users SET last_login_at=?,updated_at=? WHERE id=?").bind(isoNow(), isoNow(), user.id).run();
+  await writeAudit(env.DB, businesses.length ? businesses[0].id : null, user.id, "account.signed_in", "user", user.id, {});
+  const response = json({ ok: true, user: { id: user.id, email: user.email, displayName: user.display_name, platformRole: user.platform_role } });
+  return addCookies(response, sessionCookies(session.token, session.csrf));
+}
+
+async function handleLogout(request, env, context) {
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  await env.DB.prepare("DELETE FROM sessions WHERE id=?").bind(context.session.session_id).run();
+  return addCookies(json({ ok: true }), clearSessionCookies());
+}
+
+async function handleMe(env, context) {
+  const businesses = await businessList(env.DB, context.user.id);
+  return json({
+    ok: true,
+    user: publicUser(context),
+    businesses: businesses,
+    activeBusiness: context.business ? {
+      id: context.business.business_id,
+      name: context.business.business_name,
+      slug: context.business.slug,
+      role: context.membership.role_key,
+      timezone: context.business.timezone,
+      currency: context.business.currency
+    } : null
+  });
+}
+
+async function handleCreateBusiness(request, env, context) {
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  let body;
+  try { body = await readJson(request); } catch {
+    return errorResponse("INVALID_JSON", "Please submit a valid business name.", 400);
+  }
+  const name = String(body.name || "").trim();
+  if (name.length < 2 || name.length > 100) return errorResponse("INVALID_NAME", "Business name must be between 2 and 100 characters.", 422);
+  const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM business_memberships WHERE user_id=? AND status='active'").bind(context.user.id).first();
+  if (Number(count.total) >= 25) return errorResponse("BUSINESS_LIMIT", "This account has reached the current business workspace limit.", 409);
+  const business = await createBusiness(env.DB, context.user.id, name);
+  await env.DB.prepare("UPDATE sessions SET active_business_id=? WHERE id=?").bind(business.id, context.session.session_id).run();
+  await writeAudit(env.DB, business.id, context.user.id, "business.created", "business", business.id, {});
+  return json({ ok: true, business: business });
+}
+
+async function handleSwitchBusiness(request, env, context) {
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  let body;
+  try { body = await readJson(request); } catch {
+    return errorResponse("INVALID_JSON", "Please select a valid business.", 400);
+  }
+  const businessId = String(body.businessId || "");
+  const membership = await env.DB.prepare(
+    "SELECT b.id,b.name,b.slug,b.timezone,b.currency,m.role_key FROM business_memberships m JOIN businesses b ON b.id=m.business_id WHERE m.user_id=? AND m.business_id=? AND m.status='active' AND b.status='active' LIMIT 1"
+  ).bind(context.user.id, businessId).first();
+  if (!membership) return errorResponse("BUSINESS_ACCESS_DENIED", "You do not have access to that business.", 403);
+  await env.DB.prepare("UPDATE sessions SET active_business_id=? WHERE id=?").bind(businessId, context.session.session_id).run();
+  await writeAudit(env.DB, businessId, context.user.id, "business.context_switched", "business", businessId, {});
+  return json({ ok: true, business: membership });
+}
+
+async function handleUpdateBusiness(request, env, context) {
+  if (!hasPermission(context.membership.role_key, "business:update")) {
+    return errorResponse("PERMISSION_DENIED", "Your business role cannot change these settings.", 403);
+  }
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  let body;
+  try { body = await readJson(request); } catch {
+    return errorResponse("INVALID_JSON", "Please submit valid business settings.", 400);
+  }
+  const name = String(body.name || "").trim();
+  const currency = String(body.currency || "").trim().toUpperCase();
+  const timezone = String(body.timezone || "").trim();
+  if (name.length < 2 || name.length > 100) return errorResponse("INVALID_NAME", "Business name must be between 2 and 100 characters.", 422);
+  if (!/^[A-Z]{3}$/.test(currency)) return errorResponse("INVALID_CURRENCY", "Currency must be a three-letter ISO-style code.", 422);
+  try { new Intl.DateTimeFormat("en-AU", { timeZone: timezone }); } catch {
+    return errorResponse("INVALID_TIMEZONE", "Choose a supported timezone.", 422);
+  }
+  await env.DB.prepare("UPDATE businesses SET name=?,currency=?,timezone=?,updated_at=? WHERE id=?")
+    .bind(name, currency, timezone, isoNow(), context.business.business_id).run();
+  await writeAudit(env.DB, context.business.business_id, context.user.id, "business.settings_updated", "business", context.business.business_id, { currency: currency, timezone: timezone });
+  return json({ ok: true, business: { id: context.business.business_id, name: name, currency: currency, timezone: timezone } });
+}
+
+async function handleApps(env, context) {
+  const businessId = context.business ? context.business.business_id : "";
+  if (!businessId) return json({ ok: true, applications: [] });
+  const applications = await getAppsForBusiness(env.DB, businessId);
+  return json({
+    ok: true,
+    applications: applications.map(function (app) {
+      return {
+        id: app.id,
+        slug: app.slug,
+        name: app.name,
+        description: app.description,
+        category: app.category,
+        version: app.version,
+        status: app.status,
+        frontendStatus: app.frontend_status,
+        backendStatus: app.backend_status,
+        databaseStatus: app.database_status,
+        aiStatus: app.ai_status,
+        testsStatus: app.tests_status,
+        documentationStatus: app.documentation_status,
+        subscriptionStatus: app.subscription_status,
+        entrypoint: app.entrypoint,
+        installationStatus: app.installation_status || "not_installed",
+        entitlementStatus: app.entitlement_status || "not_entitled",
+        canInstall: app.status === "published" && !app.installation_status
+      };
+    })
+  });
+}
+
+async function handleInstallApp(request, env, context, slug) {
+  if (!hasPermission(context.membership.role_key, "apps:install")) {
+    return errorResponse("PERMISSION_DENIED", "Only a business owner or administrator can install applications.", 403);
+  }
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  await ensureCatalogue(env.DB);
+  const app = await env.DB.prepare("SELECT id,slug,name,status,entrypoint FROM applications WHERE slug=? LIMIT 1").bind(slug).first();
+  if (!app) return errorResponse("APPLICATION_NOT_FOUND", "That application is not registered.", 404);
+  if (app.status !== "published" || !app.entrypoint) {
+    return errorResponse("APPLICATION_NOT_PUBLISHED", "This application is registered but is not published for installation yet.", 409);
+  }
+  const existing = await env.DB.prepare("SELECT id,status FROM business_app_installations WHERE business_id=? AND application_id=? LIMIT 1")
+    .bind(context.business.business_id, app.id).first();
+  if (existing && existing.status !== "uninstalled") return errorResponse("ALREADY_INSTALLED", "This application is already installed.", 409);
+  const now = isoNow();
+  if (existing) {
+    await env.DB.prepare("UPDATE business_app_installations SET status='installed',installed_by=?,installed_at=?,updated_at=? WHERE id=?")
+      .bind(context.user.id, now, now, existing.id).run();
+  } else {
+    await env.DB.prepare("INSERT INTO business_app_installations (id,business_id,application_id,status,installed_by,configuration_json,installed_at,updated_at) VALUES (?,?,?,'installed',?,'{}',?,?)")
+      .bind(crypto.randomUUID(), context.business.business_id, app.id, context.user.id, now, now).run();
+  }
+  await writeAudit(env.DB, context.business.business_id, context.user.id, "application.installed", "application", app.id, { slug: app.slug });
+  return json({ ok: true, application: { slug: app.slug, name: app.name, entrypoint: app.entrypoint } });
+}
+
+async function handleMembers(env, context) {
+  if (!hasPermission(context.membership.role_key, "members:read")) {
+    return errorResponse("PERMISSION_DENIED", "Your business role cannot view the member directory.", 403);
+  }
+  const result = await env.DB.prepare(
+    "SELECT u.id,u.email,u.display_name,m.role_key,m.status,m.created_at FROM business_memberships m JOIN users u ON u.id=m.user_id WHERE m.business_id=? ORDER BY m.created_at ASC"
+  ).bind(context.business.business_id).all();
+  return json({ ok: true, members: result.results || [] });
+}
+
+async function handleNotifications(env, context) {
+  const result = await env.DB.prepare(
+    "SELECT id,category,title,body,read_at,created_at FROM notifications WHERE business_id=? AND user_id=? ORDER BY created_at DESC LIMIT 50"
+  ).bind(context.business.business_id, context.user.id).all();
+  return json({ ok: true, notifications: result.results || [] });
+}
+
+async function handleAudit(env, context) {
+  if (!hasPermission(context.membership.role_key, "audit:read")) {
+    return errorResponse("PERMISSION_DENIED", "Only a business owner or administrator can inspect the audit history.", 403);
+  }
+  const result = await env.DB.prepare(
+    "SELECT id,event_type,target_type,target_id,metadata_json,created_at FROM audit_events WHERE business_id=? ORDER BY created_at DESC LIMIT 100"
+  ).bind(context.business.business_id).all();
+  return json({ ok: true, events: result.results || [] });
+}
+
+async function handleOverview(env, context) {
+  const businessId = context.business.business_id;
+  const counts = await env.DB.prepare(
+    "SELECT COUNT(*) AS total FROM business_app_installations WHERE business_id=? AND status IN ('installed','active')"
+  ).bind(businessId).first();
+  const unread = await env.DB.prepare(
+    "SELECT COUNT(*) AS total FROM notifications WHERE business_id=? AND user_id=? AND read_at IS NULL"
+  ).bind(businessId, context.user.id).first();
+  const recent = await env.DB.prepare(
+    "SELECT event_type,target_type,created_at FROM audit_events WHERE business_id=? ORDER BY created_at DESC LIMIT 6"
+  ).bind(businessId).all();
+  return json({
+    ok: true,
+    summary: {
+      installedApplications: Number(counts.total || 0),
+      unreadNotifications: Number(unread.total || 0),
+      memberRole: context.membership.role_key
+    },
+    recentActivity: recent.results || []
+  });
+}
+
+async function handleGlobalSearch(request, env, context) {
+  const url = new URL(request.url);
+  const query = String(url.searchParams.get("q") || "").trim().slice(0, 80);
+  if (query.length < 2) return json({ ok: true, results: [] });
+  const pattern = "%" + query.replace(/[%_]/g, "") + "%";
+  const [apps, members] = await Promise.all([
+    env.DB.prepare("SELECT slug,name,description,category,status FROM applications WHERE name LIKE ? OR description LIKE ? LIMIT 12")
+      .bind(pattern, pattern).all(),
+    env.DB.prepare("SELECT u.id,u.display_name AS name,u.email,m.role_key AS role FROM business_memberships m JOIN users u ON u.id=m.user_id WHERE m.business_id=? AND m.status='active' AND (u.display_name LIKE ? OR u.email LIKE ?) LIMIT 10")
+      .bind(context.business.business_id, pattern, pattern).all()
+  ]);
+  const results = [];
+  (apps.results || []).forEach(function (app) {
+    results.push({ type: "application", id: app.slug, title: app.name, description: app.description, status: app.status, category: app.category });
+  });
+  if (hasPermission(context.membership.role_key, "members:read")) {
+    (members.results || []).forEach(function (member) {
+      results.push({ type: "business_member", id: member.id, title: member.name, description: member.email, role: member.role });
+    });
+  }
+  return json({ ok: true, results: results });
+}
+
+async function handleAdminOverview(env, context) {
+  if (context.user.platformRole !== "platform_admin") return errorResponse("PLATFORM_ADMIN_REQUIRED", "Platform administrator access is required.", 403);
+  const [users, businesses, apps, installations] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS total FROM users").first(),
+    env.DB.prepare("SELECT COUNT(*) AS total FROM businesses").first(),
+    env.DB.prepare("SELECT COUNT(*) AS total FROM applications").first(),
+    env.DB.prepare("SELECT COUNT(*) AS total FROM business_app_installations WHERE status IN ('installed','active')").first()
+  ]);
+  return json({ ok: true, totals: { users: Number(users.total), businesses: Number(businesses.total), registeredApplications: Number(apps.total), activeInstallations: Number(installations.total) } });
+}
+
+async function handleAdminUpdateApp(request, env, context, slug) {
+  if (context.user.platformRole !== "platform_admin") return errorResponse("PLATFORM_ADMIN_REQUIRED", "Platform administrator access is required.", 403);
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  let body;
+  try { body = await readJson(request); } catch { return errorResponse("INVALID_JSON", "Please submit a valid application update.", 400); }
+  const status = String(body.status || "");
+  if (!APP_STATUS.includes(status)) return errorResponse("INVALID_STATUS", "The requested application status is not supported.", 422);
+  const app = await env.DB.prepare("SELECT id,status,entrypoint FROM applications WHERE slug=? LIMIT 1").bind(slug).first();
+  if (!app) return errorResponse("APPLICATION_NOT_FOUND", "That application is not registered.", 404);
+  if (status === "published" && app.status !== "production_ready") {
+    return errorResponse("PRODUCTION_CHECK_REQUIRED", "An application must pass its production-readiness checks before it can be published.", 409);
+  }
+  const entrypoint = body.entrypoint === undefined ? app.entrypoint : String(body.entrypoint || "");
+  if (status === "published" && (!entrypoint || !entrypoint.startsWith("/"))) {
+    return errorResponse("ENTRYPOINT_REQUIRED", "A published application must have a valid internal entry point.", 422);
+  }
+  await env.DB.prepare("UPDATE applications SET status=?,entrypoint=?,updated_at=? WHERE id=?")
+    .bind(status, entrypoint || null, isoNow(), app.id).run();
+  await env.DB.prepare(
+    "INSERT INTO audit_events (id,business_id,actor_user_id,event_type,target_type,target_id,metadata_json,created_at) VALUES (?,NULL,?,'platform.application_status_changed','application',?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, app.id, JSON.stringify({ status: status }), isoNow()).run();
+  return json({ ok: true, application: { slug: slug, status: status, entrypoint: entrypoint || null } });
+}
+
+async function handleAdminUsers(env, context) {
+  if (context.user.platformRole !== "platform_admin") return errorResponse("PLATFORM_ADMIN_REQUIRED", "Platform administrator access is required.", 403);
+  const result = await env.DB.prepare(
+    "SELECT id,email,display_name,status,platform_role,created_at,last_login_at FROM users ORDER BY created_at DESC LIMIT 100"
+  ).all();
+  return json({ ok: true, users: result.results || [] });
+}
+
+async function handleAdminBusinesses(env, context) {
+  if (context.user.platformRole !== "platform_admin") return errorResponse("PLATFORM_ADMIN_REQUIRED", "Platform administrator access is required.", 403);
+  const result = await env.DB.prepare(
+    "SELECT b.id,b.name,b.slug,b.status,b.created_at,COUNT(m.id) AS member_count FROM businesses b LEFT JOIN business_memberships m ON m.business_id=b.id GROUP BY b.id ORDER BY b.created_at DESC LIMIT 100"
+  ).all();
+  return json({ ok: true, businesses: result.results || [] });
+}
+
+async function routeApi(request, env) {
+  if (!env.DB) return errorResponse("DATABASE_NOT_CONFIGURED", "The platform database is not configured. Follow the deployment setup in the project README.", 503);
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = request.method.toUpperCase();
+
+  if (method === "GET" && path === "/api/v1/health") {
+    try {
+      await env.DB.prepare("SELECT 1 AS ok").first();
+      return json({ ok: true, service: "envizion-platform", apiVersion: "v1", database: "connected" });
+    } catch {
+      return errorResponse("DATABASE_UNAVAILABLE", "The database could not be reached.", 503);
+    }
+  }
+
+  if (method === "POST" && path === "/api/v1/auth/register") return handleRegister(request, env);
+  if (method === "POST" && path === "/api/v1/auth/login") return handleLogin(request, env);
+
+  if (method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+
+  const context = await authenticate(request, env);
+  const authError = authRequired(context);
+  if (authError) return authError;
+
+  if (method === "POST" && path === "/api/v1/auth/logout") return handleLogout(request, env, context);
+  if (method === "GET" && path === "/api/v1/me") return handleMe(env, context);
+  if (method === "GET" && path === "/api/v1/businesses") return json({ ok: true, businesses: await businessList(env.DB, context.user.id) });
+  if (method === "POST" && path === "/api/v1/businesses") return handleCreateBusiness(request, env, context);
+  if (method === "POST" && path === "/api/v1/businesses/switch") return handleSwitchBusiness(request, env, context);
+
+  const businessError = businessRequired(context);
+  if (businessError && !path.startsWith("/api/v1/admin/")) return businessError;
+
+  if (method === "GET" && path === "/api/v1/overview") return handleOverview(env, context);
+  if (method === "GET" && path === "/api/v1/apps") return handleApps(env, context);
+  if (method === "POST" && path.indexOf("/api/v1/apps/") === 0 && path.endsWith("/install")) {
+    const slug = path.slice("/api/v1/apps/".length, -"/install".length);
+    return handleInstallApp(request, env, context, slug);
+  }
+  if (method === "GET" && path === "/api/v1/members") return handleMembers(env, context);
+  if (method === "GET" && path === "/api/v1/notifications") return handleNotifications(env, context);
+  if (method === "GET" && path === "/api/v1/audit") return handleAudit(env, context);
+  if (method === "GET" && path === "/api/v1/settings/business") {
+    return json({ ok: true, business: { id: context.business.business_id, name: context.business.business_name, slug: context.business.slug, timezone: context.business.timezone, currency: context.business.currency }, role: context.membership.role_key });
+  }
+  if (method === "PATCH" && path === "/api/v1/settings/business") return handleUpdateBusiness(request, env, context);
+  if (method === "GET" && path === "/api/v1/search") return handleGlobalSearch(request, env, context);
+
+  if (method === "GET" && path === "/api/v1/admin/overview") return handleAdminOverview(env, context);
+  if (method === "GET" && path === "/api/v1/admin/users") return handleAdminUsers(env, context);
+  if (method === "GET" && path === "/api/v1/admin/businesses") return handleAdminBusinesses(env, context);
+  if (method === "PATCH" && path.indexOf("/api/v1/admin/applications/") === 0) {
+    const slug = path.slice("/api/v1/admin/applications/".length);
+    return handleAdminUpdateApp(request, env, context, slug);
+  }
+
+  return errorResponse("NOT_FOUND", "The requested API endpoint does not exist.", 404);
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      if (!checkOrigin(request, env)) return errorResponse("ORIGIN_REJECTED", "This origin is not authorised to access the platform API.", 403);
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+      try {
+        const response = await routeApi(request, env);
+        const headers = new Headers(response.headers);
+        const cors = corsHeaders(request, env);
+        cors.forEach(function (value, key) { headers.set(key, value); });
+        return withSecurityHeaders(new Response(response.body, { status: response.status, statusText: response.statusText, headers: headers }));
+      } catch (error) {
+        const message = error && error.message ? error.message : "Unknown platform error";
+        const id = crypto.randomUUID();
+        if (env.LOG_ERRORS !== "false") console.error(JSON.stringify({ id: id, route: url.pathname, message: message }));
+        return withSecurityHeaders(errorResponse("INTERNAL_ERROR", "The platform could not complete this request. Reference: " + id, 500));
+      }
+    }
+
+    if (!env.ASSETS) return new Response("ENVIZION platform assets are not configured.", { status: 503 });
+    const assetResponse = await env.ASSETS.fetch(request);
+    return withSecurityHeaders(assetResponse);
+  }
+};
