@@ -106,7 +106,6 @@ The application catalogue is a registry and roadmap. A catalogue entry is not a 
 - src: Worker API, registry and security helpers.
 - migrations: D1 schema and initial seed.
 - tests: automated checks.
-- scripts: application scaffold generator.
-- templates: reusable application manifest and prompt configuration.
+- scripts: application scaffold generator and reusable application template.
 - services: planned shared mathematics and modular AI service contracts.
 - docs: architecture and development guidance.
