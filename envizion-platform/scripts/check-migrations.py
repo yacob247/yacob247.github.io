@@ -20,9 +20,9 @@ def main() -> int:
     try:
         for migration in migration_files:
             sql = migration.read_text(encoding="utf-8")
-            if "PRAGMA FOREIGN_KEYS = OFF" in sql.upper():
+            if "PRAGMA FOREIGN_KEYS =" in sql.upper():
                 raise RuntimeError(
-                    f"{migration.name}: D1 does not allow toggling foreign_keys inside a migration transaction."
+                    f"{migration.name}: leave foreign-key enforcement at D1's default; do not toggle it inside a migration."
                 )
             connection.executescript(sql)
             print(f"PASS  applied {migration.name}")
