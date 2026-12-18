@@ -66,6 +66,7 @@ function withSecurityHeaders(response) {
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  headers.set("Content-Security-Policy", "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers: headers });
 }
 
@@ -293,6 +294,9 @@ async function handleRegister(request, env) {
   try { body = await readJson(request); } catch (error) {
     return errorResponse(error.message, "Please submit a valid registration form.", 400);
   }
+  if (String(env.REGISTRATION_ENABLED || "true").toLowerCase() === "false") {
+    return errorResponse("REGISTRATION_DISABLED", "New account registration is currently disabled.", 403);
+  }
   const name = String(body.name || "").trim();
   const businessName = String(body.businessName || "").trim();
   const email = normalizeEmail(body.email);
@@ -309,15 +313,14 @@ async function handleRegister(request, env) {
   const passwordRecord = await createPasswordHash(password);
   const userId = crypto.randomUUID();
   const now = isoNow();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO users (id,email,display_name,password_salt,password_hash,status,platform_role,created_at,updated_at) VALUES (?,?,?,?,?,'active','user',?,?)"
+    ).bind(userId, email, name, passwordRecord.salt, passwordRecord.hash, now, now).run();
+  } catch {
+    return errorResponse("EMAIL_IN_USE", "An account with that email already exists.", 409);
+  }
   const business = await createBusiness(env.DB, userId, businessName);
-  await env.DB.prepare(
-    "INSERT INTO users (id,email,display_name,password_salt,password_hash,status,platform_role,created_at,updated_at) VALUES (?,?,?,?,?,'active','user',?,?)"
-  ).bind(userId, email, name, passwordRecord.salt, passwordRecord.hash, now, now).run();
-
-  // Attach the newly created user to the business after the user record exists.
-  await env.DB.prepare(
-    "INSERT INTO business_memberships (id,business_id,user_id,role_key,status,created_at) VALUES (?,?,?,'owner','active',?)"
-  ).bind(crypto.randomUUID(), business.id, userId, now).run();
   const session = await issueSession(env.DB, userId, business.id);
   await writeAudit(env.DB, business.id, userId, "account.registered", "user", userId, {});
   const response = json({ ok: true, user: { id: userId, email: email, displayName: name, platformRole: "user" }, business: business });
