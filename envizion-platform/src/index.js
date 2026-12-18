@@ -521,7 +521,7 @@ async function handleApps(env, context) {
         entrypoint: app.entrypoint,
         installationStatus: app.installation_status || "not_installed",
         entitlementStatus: app.entitlement_status || "not_entitled",
-        canInstall: app.status === "published" && !app.installation_status
+        canInstall: app.status === "published" && (!app.installation_status || app.installation_status === "uninstalled")
       };
     })
   });
@@ -567,9 +567,10 @@ async function handleMembers(env, context) {
 
 
 async function handleRoles(env, context) {
-  if (!(await hasBusinessPermission(env.DB, context, "members:manage"))) {
-    return errorResponse("PERMISSION_DENIED", "Only authorised business administrators can manage roles.", 403);
+  if (!(await hasBusinessPermission(env.DB, context, "members:read"))) {
+    return errorResponse("PERMISSION_DENIED", "Your business role cannot view role information.", 403);
   }
+  const canManage = await hasBusinessPermission(env.DB, context, "members:manage");
   const roles = await env.DB.prepare(
     "SELECT id,role_key,name,description,is_system,created_at,updated_at FROM business_roles WHERE business_id=? ORDER BY is_system DESC,name ASC"
   ).bind(context.business.business_id).all();
@@ -580,7 +581,7 @@ async function handleRoles(env, context) {
     ).bind(context.business.business_id, role.role_key).all();
     output.push({ ...role, permissions: (permissions.results || []).map(function (item) { return item.permission_code; }) });
   }
-  return json({ ok: true, roles: output });
+  return json({ ok: true, roles: output, canManage: canManage });
 }
 
 async function validateRolePermissions(db, permissions) {
@@ -824,10 +825,31 @@ async function handleAdminUpdateApp(request, env, context, slug) {
   try { body = await readJson(request); } catch { return errorResponse("INVALID_JSON", "Please submit a valid application update.", 400); }
   const status = String(body.status || "");
   if (!APP_STATUS.includes(status)) return errorResponse("INVALID_STATUS", "The requested application status is not supported.", 422);
-  const app = await env.DB.prepare("SELECT id,status,entrypoint FROM applications WHERE slug=? LIMIT 1").bind(slug).first();
+  const app = await env.DB.prepare(
+    "SELECT id,status,entrypoint,frontend_status,backend_status,database_status,ai_status,tests_status,documentation_status FROM applications WHERE slug=? LIMIT 1"
+  ).bind(slug).first();
   if (!app) return errorResponse("APPLICATION_NOT_FOUND", "That application is not registered.", 404);
-  if (status === "published" && app.status !== "production_ready") {
-    return errorResponse("PRODUCTION_CHECK_REQUIRED", "An application must pass its production-readiness checks before it can be published.", 409);
+  if (status === "production_ready" || status === "published") {
+    const requiredChecks = {
+      frontend: app.frontend_status === "complete",
+      backend: app.backend_status === "complete",
+      database: app.database_status === "complete",
+      tests: app.tests_status === "passed",
+      documentation: app.documentation_status === "complete",
+      ai: app.ai_status === "complete" || app.ai_status === "not_required"
+    };
+    const failedChecks = Object.keys(requiredChecks).filter(function (key) { return !requiredChecks[key]; });
+    if (failedChecks.length) {
+      return errorResponse(
+        "PRODUCTION_CHECK_REQUIRED",
+        "The application has not passed all required completion checks.",
+        409,
+        { incomplete: failedChecks }
+      );
+    }
+    if (status === "published" && app.status !== "production_ready") {
+      return errorResponse("PRODUCTION_CHECK_REQUIRED", "An application must first be marked production ready before publication.", 409);
+    }
   }
   const entrypoint = body.entrypoint === undefined ? app.entrypoint : String(body.entrypoint || "");
   if (status === "published" && (!entrypoint || !entrypoint.startsWith("/"))) {
