@@ -28,3 +28,11 @@ test("ENVIZION account access uses the envizionwork Firebase project", function 
   assert.match(html, /api\/v1\/auth\/firebase-session/);
   assert.match(html, /Forgot password\?/);
 });
+
+test("ENVIZION auth uses the envizionwork Firebase project", function () {
+  assert.match(html, /projectId:\s*"envizionwork"/);
+  assert.doesNotMatch(html, /puzzlesapp/);
+  assert.match(html, /firebase-auth\.js/);
+  assert.match(html, /api\/v1\/auth\/firebase-session/);
+  assert.match(html, /Forgot password\?/);
+});
