@@ -23,7 +23,11 @@ This folder is an isolated full-stack ENVIZION workspace. It does not replace th
 - A database-backed application registry populated from the source catalogue.
 - Independent application catalogue entries and per-business installation records.
 - Application lifecycle statuses and server-side production-readiness gates.
-- A responsive workspace dashboard, launcher, marketplace and Team & Access screen.
+- A redesigned responsive workspace shell, single-page navigation, dashboard, launcher and marketplace.
+- Editable personal display name and business profile.
+- Business-scoped notification read/unread actions and an audit-history screen gated by the audit permission.
+- Platform-admin application lifecycle controls backed by server-side readiness gates.
+- Workspace integration, billing, employee and customer pages that show accurate connection/readiness states rather than fabricated records.
 - A progress register, application scaffold generator and automated GitHub Actions validation workflow.
 
 The catalogue deliberately does not contain a universal all-industries POS product. Industry workflows are separate entries such as Restaurant POS, Retail POS, Salon POS and Gym POS. These are planned entries, not implemented checkout systems.
@@ -45,7 +49,7 @@ Use Node.js 20 or later. Open a terminal in this folder.
     npm run check
     npm test
 
-These checks validate JavaScript syntax, security helper behaviour, catalogue integrity and basic Worker request handling. The database migrations can also be applied to a clean in-memory SQLite database with the migration checker:
+These checks validate JavaScript syntax, security helper behaviour, catalogue integrity, the single-page inline CSS/JS rule, required responsive workspace controls, and unauthenticated access rejection for account and notification write routes. The database migrations can also be applied to a clean in-memory SQLite database with the migration checker:
     
     python3 check-migrations.py
 
