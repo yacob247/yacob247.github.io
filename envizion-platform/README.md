@@ -42,6 +42,18 @@ The catalogue deliberately does not contain a universal all-industries POS produ
 
 The repository root has an existing CommonJS package configuration and existing website projects. This folder uses its own ES-module package configuration so the foundation does not change root package behaviour.
 
+## Deployment path and URL mapping
+
+This project is intentionally isolated from the existing repository-root website.
+
+For Cloudflare Workers Builds, use the `main` production branch, set the root directory to `envizion-platform`, leave the build command empty, and use `npm run deploy` as the deploy command. Keep builds enabled. The deploy command runs Wrangler from this folder, so it reads this folder's `wrangler.jsonc` and its `public/` asset directory.
+
+The `assets.directory` setting in `wrangler.jsonc` is `./public`. Therefore, `public/index.html` is served at the Worker URL root (`/`). Do not append `/envizion-platform/public` to the URL; that is a repository filesystem path, not a public URL path.
+
+First verify the application using the Worker-specific `workers.dev` URL, for example `https://envizion-platform.<your-workers-subdomain>.workers.dev/`. The existing repository-root `index.html` belongs to the existing main website and must remain unchanged. Opening the existing root domain (currently `https://envizion.work/`) will continue to show that main website unless you deliberately configure a Cloudflare custom-domain route for the Worker.
+
+Do not attach the Worker to the existing apex/root domain if the intention is to preserve the current website. If a branded hostname is desired later, use a separate subdomain such as `platform.envizion.work` and configure that hostname manually in Cloudflare after the `workers.dev` deployment has been verified. This repository does not create or change DNS records, Worker custom domains, or routes.
+
 ## Run checks on your PC
 
 Use Node.js 20 or later. Open a terminal in this folder.
