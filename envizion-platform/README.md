@@ -30,8 +30,8 @@ The catalogue deliberately does not contain a universal all-industries POS produ
 
 ## Technology boundary
 
-- Frontend: static HTML, CSS and JavaScript in the public directory.
-- Backend: Cloudflare Worker in src/index.js.
+- Frontend: one page at public/index.html. All browser CSS and JavaScript are inline in that page.
+- Backend: Cloudflare Worker in worker.js.
 - Database: Cloudflare D1, schema migrations in migrations.
 - Static delivery: Workers Static Assets, served by the same Worker as the API.
 - Tests: Node's built-in test runner. No extra runtime framework is required.
@@ -47,11 +47,11 @@ Use Node.js 20 or later. Open a terminal in this folder.
 
 These checks validate JavaScript syntax, security helper behaviour, catalogue integrity and basic Worker request handling. The database migrations can also be applied to a clean in-memory SQLite database with the migration checker:
     
-    python3 scripts/check-migrations.py
+    python3 check-migrations.py
 
 On Windows, use:
 
-    py -3 scripts/check-migrations.py
+    py -3 check-migrations.py
 
 The GitHub Actions workflow runs this migration check automatically alongside the JavaScript checks and tests.
 
@@ -110,10 +110,8 @@ The application catalogue is a registry and roadmap. A catalogue entry is not a 
 
 ## Folder map
 
-- public: workspace frontend.
-- src: Worker API, registry and security helpers.
-- migrations: D1 schema and initial seed.
-- tests: automated checks.
-- scripts: application scaffold generator and reusable application template.
-- services: planned shared mathematics and modular AI service contracts.
-- docs: architecture and development guidance.
+- public/index.html: the only ENVIZION frontend page; all browser CSS and JavaScript are inside this file.
+- worker.js: Cloudflare Worker API and static-asset delivery.
+- security.js and catalogue.js: server-side Worker modules, not browser scripts.
+- migrations/: the SQL migrations Wrangler requires.
+- Root-level test files and utility scripts: kept separate from the frontend.
