@@ -1,6 +1,6 @@
 # ENVIZION Development Register
 
-Last updated: 19 December 2026  
+Last updated: 20 December 2026  
 Current stage: Stage 1 — Foundation  
 Platform version: 0.1.0
 
@@ -18,8 +18,8 @@ Platform version: 0.1.0
 
 | Component | Status | Frontend | Backend | Database | Tests | Notes |
 |---|---|---|---|---|---|---|
-| Workspace shell | Functional Prototype | Yes | Partial | No | In progress | Single public/index.html with inline CSS and browser JavaScript |
-| Frontend layout regression | Testing | Yes | N/A | N/A | In progress | CI asserts no external CSS/JS files and checks inline script syntax |
+| Workspace shell | Functional Prototype | Yes | Partial | No | Testing | Redesigned single public/index.html with responsive navigation, mobile drawer, dashboard, marketplace and workspace pages |
+| Frontend layout regression | Testing | Yes | N/A | N/A | Testing | CI checks one inline stylesheet/script, responsive layout markers, required controls and browser-script syntax |
 | Account registration | Functional Prototype | Yes | Yes | Yes | In progress | Email verification and recovery remain |
 | Sign-in and sessions | Functional Prototype | Yes | Yes | Yes | In progress | PBKDF2, hashed sessions and rate-limited login |
 | Business accounts | Functional Prototype | Yes | Yes | Yes | In progress | Create and switch business contexts |
@@ -28,12 +28,12 @@ Platform version: 0.1.0
 | Application marketplace | Functional Prototype | Yes | Yes | Yes | In progress | Planned applications cannot be installed |
 | Application scaffold generator | Functional Prototype | CLI | N/A | N/A | In progress | Generates independent application folders |
 | Database migration validation | Testing | N/A | N/A | Yes | Passed | All 3 migrations applied; custom-role relations and foreign-key integrity passed in CI |
-| Platform administration | In Development | Partial | Partial | Yes | Not started | Read-only overview and user listing for platform admins |
+| Platform administration | Functional Prototype | Yes | Yes | Yes | In progress | Platform-admin overview, user listing and application lifecycle controls with server-side release gates |
 | Email verification and reset | Planned | No | No | Partial | No | Requires delivery provider and token lifecycle |
 | MFA and account recovery | Planned | No | No | No | No | Required before production public launch |
 | Application-specific permission enforcement | In Development | Partial | Partial | Partial | In progress | Codes can be registered and assigned; each app backend must enforce its own permissions |
-| Audit and notifications | Functional Prototype | Yes | Yes | Yes | In progress | Business-scoped reads and append-only events |
-| Billing and subscriptions | Planned | No | No | Partial | No | No payment provider connected |
+| Audit and notifications | Functional Prototype | Yes | Yes | Yes | In progress | Business-scoped audit history, per-notification read and mark-all-read operations |
+| Billing and subscriptions | Planned | Status page only | No | Partial | No | Explicitly reports that no payment provider, subscription plans or payment processing are connected |
 | Shared mathematics engine | Planned | No | No | No | No | See services/mathematics/README.md |
 | Modular AI engine | Planned | No | No | No | No | See services/ai/README.md |
 
@@ -44,6 +44,14 @@ All industry and business applications are currently registered as Planned. Thei
 The registry includes separate industry-specific point-of-sale products for restaurant, retail, salon and gym operations. There is no generic all-industries POS application.
 
 The registry is designed to accept 500+ independent manifests. Catalogue size is not a measure of implementation completion.
+
+## Workspace interactions added in this update
+
+- Account display-name editing with authenticated, CSRF-protected server-side validation.
+- Per-notification and bulk read-state actions restricted to the signed-in user and active business.
+- Audit history view protected by the `audit:read` permission.
+- Administrator application lifecycle editor that continues to rely on backend readiness gates before publication.
+- Responsive sidebar drawer and page styling for mobile/tablet layouts.
 
 ## Current blockers before production
 
