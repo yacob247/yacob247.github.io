@@ -82,25 +82,3 @@ test("legacy password-based account endpoints are disabled", async function () {
     assert.equal(response.status, 410);
   }
 });
-
-test("Firebase session exchange rejects requests without an ID token", async function () {
-  const response = await worker.fetch(new Request("https://platform.test/api/v1/auth/firebase-session", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({})
-  }), { DB: databaseStub(), FIREBASE_PROJECT_ID: "envizionwork" });
-  const body = await response.json();
-  assert.equal(response.status, 401);
-  assert.equal(body.error.code, "FIREBASE_TOKEN_REQUIRED");
-});
-
-test("legacy password-based account endpoints are disabled", async function () {
-  for (const path of ["/api/v1/auth/register", "/api/v1/auth/login"]) {
-    const response = await worker.fetch(new Request("https://platform.test" + path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({})
-    }), { DB: databaseStub() });
-    assert.equal(response.status, 410);
-  }
-});
