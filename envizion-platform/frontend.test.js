@@ -14,4 +14,9 @@ test("ENVIZION workspace has one inline stylesheet and one inline browser script
   assert.doesNotMatch(html, /<script[^>]+src=/i);
   assert.doesNotMatch(html, /styles\.css|app\.js|config\.js/);
   assert.doesNotThrow(function () { new vm.Script(scripts[0][1]); }, "Inline browser JavaScript must parse.");
+  for (const id of ["mobile-nav-toggle","sidebar-scrim","profile-form","account-name","mark-all-notifications","audit-list","admin-app-search","admin-applications"]) {
+    assert.match(html, new RegExp('id="' + id + '"'), "Required workspace control is missing: " + id);
+  }
+  assert.match(styles[0][1], /@media\s*\(max-width:\s*820px\)/, "The workspace must provide a mobile navigation layout.");
+  assert.doesNotMatch(html, /\\sstyle=["']/i, "Inline style attributes are blocked by the strict Content Security Policy.");
 });
