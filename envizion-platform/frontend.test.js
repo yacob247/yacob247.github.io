@@ -20,3 +20,21 @@ test("ENVIZION workspace has one inline stylesheet and one inline browser script
   assert.match(styles[0][1], /@media\s*\(max-width:\s*820px\)/, "The workspace must provide a mobile navigation layout.");
   assert.doesNotMatch(html, /\\sstyle=["']/i, "Inline style attributes are blocked by the strict Content Security Policy.");
 });
+
+test("profile and notification write APIs reject unauthenticated requests", async function () {
+  const cases = [
+    { path: "/api/v1/settings/account", method: "PATCH", payload: { displayName: "Updated User" } },
+    { path: "/api/v1/notifications/read-all", method: "POST", payload: {} },
+    { path: "/api/v1/notifications/not-a-real-id/read", method: "PATCH", payload: {} }
+  ];
+  for (const item of cases) {
+    const response = await worker.fetch(new Request("https://platform.test" + item.path, {
+      method: item.method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(item.payload)
+    }), { DB: databaseStub() });
+    const body = await response.json();
+    assert.equal(response.status, 401, item.path + " must require a signed-in session");
+    assert.equal(body.error.code, "AUTH_REQUIRED");
+  }
+});
