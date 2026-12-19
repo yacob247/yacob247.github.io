@@ -8,9 +8,9 @@ This folder is an isolated full-stack ENVIZION workspace. It does not replace th
 
 ## What exists in this stage
 
-- Account registration and sign-in.
-- PBKDF2 password hashing through the Web Crypto API.
-- Hashed, expiring server-side sessions.
+- Firebase Authentication for account registration, sign-in, sign-out and password-reset emails.
+- Firebase ID-token signature and claim validation in the Cloudflare Worker.
+- Hashed, expiring server-side ENVIZION sessions issued only after Firebase identity is verified.
 - HTTP-only, Secure, SameSite session cookies.
 - CSRF token checks on authenticated write requests.
 - Exact-origin checking and configurable origin allowlisting.
@@ -34,7 +34,8 @@ The catalogue deliberately does not contain a universal all-industries POS produ
 
 ## Technology boundary
 
-- Frontend: one page at public/index.html. All browser CSS and JavaScript are inline in that page.
+- Frontend: one page at public/index.html. Workspace CSS and browser application logic remain inline in that page.
+- Identity: Firebase Authentication using the existing `envizionwork` Firebase project.
 - Backend: Cloudflare Worker in worker.js.
 - Database: Cloudflare D1, schema migrations in migrations.
 - Static delivery: Workers Static Assets, served by the same Worker as the API.
@@ -53,6 +54,14 @@ The `assets.directory` setting in `wrangler.jsonc` is `./public`. Therefore, `pu
 First verify the application using the Worker-specific `workers.dev` URL, for example `https://envizion-platform.<your-workers-subdomain>.workers.dev/`. The existing repository-root `index.html` belongs to the existing main website and must remain unchanged. Opening the existing root domain (currently `https://envizion.work/`) will continue to show that main website unless you deliberately configure a Cloudflare custom-domain route for the Worker.
 
 Do not attach the Worker to the existing apex/root domain if the intention is to preserve the current website. If a branded hostname is desired later, use a separate subdomain such as `platform.envizion.work` and configure that hostname manually in Cloudflare after the `workers.dev` deployment has been verified. This repository does not create or change DNS records, Worker custom domains, or routes.
+
+## Firebase Authentication setup
+
+ENVIZION uses the existing shared Firebase Web project with project ID `envizionwork` (the same project used by ENVIZION Ads). The Firebase Web configuration is public client configuration and is embedded in the ENVIZION sign-in page. Enable the Email/Password provider in Firebase Authentication and add the deployed Worker hostname (and any final ENVIZION hostname) to Firebase Authentication's authorised domains.
+
+Firebase manages user passwords and password-reset emails. The browser sends a Firebase ID token to the Worker; the Worker verifies its signature and project claims against Google's signing keys, then issues the existing HTTP-only ENVIZION session cookie. The session continues to identify the D1 user and enforce the current business membership, role and permission model. New D1 user records use the Firebase UID as their user ID. The legacy D1 password columns remain for schema compatibility and contain non-credential marker values for Firebase-managed accounts. The old password-based Worker registration and login routes are disabled.
+
+Email verification is not yet enforced before workspace access. Do not treat that as a completed security control.
 
 ## Run checks on your PC
 
@@ -118,7 +127,7 @@ Replace the example email with the address of your own platform-owner account. D
 
 ## Important production boundary
 
-This foundation is not yet a production SaaS release. Before opening public registration or handling real business-critical records, complete email verification and password reset, MFA, account recovery, invitation workflows, full per-application permission enforcement inside each application backend, ownership-transfer procedures, backup/restore drills, monitoring and a formal security review. Custom business roles and permission assignment exist in this foundation, but that does not automatically secure future application-specific endpoints.
+This foundation is not yet a production SaaS release. Before handling real business-critical records, enforce email verification, add MFA and invitation workflows, complete full per-application permission enforcement inside each application backend, ownership-transfer procedures, backup/restore drills, monitoring and a formal security review. Custom business roles and permission assignment exist in this foundation, but that does not automatically secure future application-specific endpoints.
 
 No payment processor, billing provider, email sender, SMS provider, AI provider, external integration or business application is connected in this stage. The marketplace disables installation until an application has been implemented, tested, marked production-ready and explicitly published. It does not display fake payment or installation success.
 
