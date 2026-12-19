@@ -45,6 +45,7 @@
       <form id="login-form" class="form-stack">
         <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
         <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <button id="forgot-password" class="text-button" type="button">Forgot password?</button>
         <button class="button primary full" type="submit">Sign in</button>
       </form>
       <form id="register-form" class="form-stack" hidden>
@@ -379,6 +380,16 @@
   "use strict";
 
   var config = window.ENVIZION_CONFIG || { apiBaseUrl: "", productName: "ENVIZION", version: "0.1.0" };
+  var FIREBASE_CONFIG = {
+    apiKey: "AIzaSyDLeM4MrsA1Q8zq7_QcQfTJKk049vOVOO4",
+    authDomain: "envizionwork.firebaseapp.com",
+    databaseURL: "https://envizionwork-default-rtdb.firebaseio.com",
+    projectId: "envizionwork",
+    storageBucket: "envizionwork.firebasestorage.app",
+    messagingSenderId: "706251024837",
+    appId: "1:706251024837:web:4c931733d3a9f430a703ac",
+    measurementId: "G-9CL929H67Z"
+  };
   var API_BASE = String(config.apiBaseUrl || "").replace(/\/+$/, "");
   var state = {
     user: null,
@@ -395,7 +406,8 @@
     editingRole: null,
     dashboardWidgets: loadJson("envizion_dashboard_widgets", { apps: true, notifications: true, recent: true }),
     favourites: loadJson("envizion_app_favourites", []),
-    searchTimer: null
+    searchTimer: null,
+    firebase: null
   };
 
   var titles = {
@@ -834,6 +846,52 @@
     renderOverview();
     renderApps();
   }
+  async function initialiseFirebase() {
+    var base = "https://www.gstatic.com/firebasejs/10.13.0";
+    var modules = await Promise.all([
+      import(base + "/firebase-app.js"),
+      import(base + "/firebase-auth.js")
+    ]);
+    var appSdk = modules[0];
+    var authSdk = modules[1];
+    var app = appSdk.getApps().length ? appSdk.getApp() : appSdk.initializeApp(FIREBASE_CONFIG);
+    var auth = authSdk.getAuth(app);
+    state.firebase = { auth: auth, createUserWithEmailAndPassword: authSdk.createUserWithEmailAndPassword, signInWithEmailAndPassword: authSdk.signInWithEmailAndPassword, sendPasswordResetEmail: authSdk.sendPasswordResetEmail, signOut: authSdk.signOut, updateProfile: authSdk.updateProfile };
+    return new Promise(function (resolve, reject) {
+      var unsubscribe = authSdk.onAuthStateChanged(auth, function (user) { unsubscribe(); resolve(user); }, reject);
+    });
+  }
+
+  async function establishFirebaseSession(user, profile) {
+    var token = await user.getIdToken();
+    await api("/api/v1/auth/firebase-session", { method: "POST", headers: { Authorization: "Bearer " + token }, body: profile || {} });
+    await refreshWorkspace();
+  }
+
+  function firebaseErrorMessage(error) {
+    var code = error && error.code ? error.code : "";
+    var messages = {
+      "auth/email-already-in-use": "An account with this email already exists. Sign in instead.",
+      "auth/invalid-email": "Enter a valid email address.",
+      "auth/invalid-credential": "The email or password is incorrect.",
+      "auth/user-disabled": "This account has been disabled.",
+      "auth/weak-password": "Choose a stronger password.",
+      "auth/too-many-requests": "Too many attempts. Please try again later.",
+      "auth/network-request-failed": "Firebase could not connect. Check your internet connection.",
+      "auth/operation-not-allowed": "Email/Password sign-in is not enabled in the ENVIZION Firebase project."
+    };
+    return messages[code] || (error && error.message) || "Firebase Authentication could not be completed."; 
+  }
+
+  async function resetPassword() {
+    var email = $("login-form").elements.email.value.trim();
+    if (!email) { $("auth-message").textContent = "Enter your email address first, then choose Forgot password?"; return; }
+    try {
+      await state.firebase.sendPasswordResetEmail(state.firebase.auth, email);
+      $("auth-message").className = "form-message success";
+      $("auth-message").textContent = "Password reset instructions have been sent to your email."; 
+    } catch (error) { $("auth-message").textContent = firebaseErrorMessage(error); }
+  }
   async function handleAuth(event, type) {
     event.preventDefault();
     var form = event.currentTarget;
@@ -844,9 +902,16 @@
     $("auth-message").textContent = "";
     try {
       var values = Object.fromEntries(new FormData(form).entries());
-      await api(type === "register" ? "/api/v1/auth/register" : "/api/v1/auth/login", { method: "POST", body: values });
+      if (!state.firebase) throw new Error("Firebase Authentication is not available. Refresh and try again.");
+      if (type === "register") {
+        var created = await state.firebase.createUserWithEmailAndPassword(state.firebase.auth, values.email, values.password);
+        await state.firebase.updateProfile(created.user, { displayName: String(values.name || "").trim() });
+        await establishFirebaseSession(created.user, { name: values.name, businessName: values.businessName });
+      } else {
+        var signedIn = await state.firebase.signInWithEmailAndPassword(state.firebase.auth, values.email, values.password);
+        await establishFirebaseSession(signedIn.user, {});
+      }
       form.reset();
-      await refreshWorkspace();
       toast(type === "register" ? "Your ENVIZION workspace is ready." : "Signed in successfully.");
     } catch (error) {
       $("auth-message").textContent = error.message || "The request could not be completed.";
