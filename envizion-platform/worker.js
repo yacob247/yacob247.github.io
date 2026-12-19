@@ -15,6 +15,7 @@ import {
 } from "./security.js";
 
 const SESSION_TTL_SECONDS = 60 * 60 * 12;
+let firebaseJwksCache = null;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 8;
 const APP_STATUS = ["planned", "in_development", "functional_prototype", "testing", "production_ready", "published", "suspended"];
@@ -95,7 +96,7 @@ async function withSecurityHeaders(response) {
   headers.set(
     "Content-Security-Policy",
     "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; script-src " +
-      scriptSources + "; style-src " + styleSources + "; connect-src 'self'; object-src 'none'"
+      scriptSources + " https://www.gstatic.com; style-src " + styleSources + "; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com; object-src 'none'"
   );
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers: headers });
 }
@@ -436,6 +437,135 @@ async function handleLogin(request, env) {
   return addCookies(response, sessionCookies(session.token, session.csrf));
 }
 
+function decodeJwtJson(segment) {
+  const base64 = String(segment || "").replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function decodeJwtBytes(segment) {
+  const base64 = String(segment || "").replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function firebasePublicKeys(forceRefresh) {
+  if (!forceRefresh && firebaseJwksCache && firebaseJwksCache.expiresAt > Date.now()) return firebaseJwksCache.keys;
+  const response = await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com");
+  if (!response.ok) throw new Error("Firebase signing keys could not be retrieved.");
+  const data = await response.json();
+  if (!Array.isArray(data.keys) || !data.keys.length) throw new Error("Firebase signing keys were invalid.");
+  const cacheControl = response.headers.get("Cache-Control") || "";
+  const maxAge = Number((cacheControl.match(/max-age=(\d+)/i) || [])[1] || 3600);
+  firebaseJwksCache = { keys: data.keys, expiresAt: Date.now() + Math.max(60, Math.min(maxAge, 3600)) * 1000 };
+  return firebaseJwksCache.keys;
+}
+
+async function verifyFirebaseIdToken(token, env) {
+  if (typeof token !== "string" || token.length > 8192) throw new Error("Invalid Firebase token.");
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("Malformed Firebase token.");
+  const header = decodeJwtJson(parts[0]);
+  const claims = decodeJwtJson(parts[1]);
+  if (header.alg !== "RS256" || !header.kid) throw new Error("Unsupported Firebase token signature.");
+  const projectId = String(env.FIREBASE_PROJECT_ID || "").trim();
+  if (!projectId) throw new Error("Firebase project ID is not configured on the Worker.");
+  let keys = await firebasePublicKeys(false);
+  let jwk = keys.find(key => key.kid === header.kid);
+  if (!jwk) {
+    keys = await firebasePublicKeys(true);
+    jwk = keys.find(key => key.kid === header.kid);
+  }
+  if (!jwk) throw new Error("Unknown Firebase signing key.");
+  const publicKey = await crypto.subtle.importKey(
+    "jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]
+  );
+  const signatureValid = await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5", publicKey, decodeJwtBytes(parts[2]),
+    new TextEncoder().encode(parts[0] + "." + parts[1])
+  );
+  const now = Math.floor(Date.now() / 1000);
+  if (!signatureValid ||
+      claims.iss !== "https://securetoken.google.com/" + projectId ||
+      claims.aud !== projectId ||
+      !Number.isFinite(claims.exp) || claims.exp <= now ||
+      !Number.isFinite(claims.iat) || claims.iat > now + 60 ||
+      !Number.isFinite(claims.auth_time) || claims.auth_time > now + 60 ||
+      typeof claims.sub !== "string" || !claims.sub || claims.sub.length > 128 ||
+      !isValidEmail(claims.email)) {
+    throw new Error("Firebase token signature or claims are invalid.");
+  }
+  return claims;
+}
+
+async function handleFirebaseSession(request, env) {
+  const authorization = request.headers.get("Authorization") || "";
+  const match = authorization.match(/^Bearer\\s+(.+)$/i);
+  if (!match) return errorResponse("FIREBASE_TOKEN_REQUIRED", "Sign in with Firebase to continue.", 401);
+  let body;
+  try { body = await readJson(request); }
+  catch { return errorResponse("INVALID_JSON", "Please submit valid account details.", 400); }
+  let claims;
+  try { claims = await verifyFirebaseIdToken(match[1].trim(), env); }
+  catch { return errorResponse("FIREBASE_TOKEN_INVALID", "Firebase could not verify this sign-in. Refresh the page and try again.", 401); }
+  const email = normalizeEmail(claims.email);
+  const userId = claims.sub;
+  let user = await env.DB.prepare(
+    "SELECT id,email,display_name,status,platform_role FROM users WHERE id=? LIMIT 1"
+  ).bind(userId).first();
+  if (!user) {
+    const emailOwner = await env.DB.prepare(
+      "SELECT id FROM users WHERE email=? COLLATE NOCASE LIMIT 1"
+    ).bind(email).first();
+    if (emailOwner) {
+      return errorResponse("ACCOUNT_LINK_REQUIRED", "This email already belongs to an older ENVIZION account. Account linking is required before using Firebase sign-in.", 409);
+    }
+    if (String(env.REGISTRATION_ENABLED || "true").toLowerCase() === "false") {
+      return errorResponse("REGISTRATION_DISABLED", "New ENVIZION accounts are currently disabled.", 403);
+    }
+    const name = String(body.name || claims.name || email.split("@")[0] || "ENVIZION user").trim().slice(0, 80);
+    const businessName = String(body.businessName || (name + "'s workspace")).trim().slice(0, 100);
+    if (name.length < 2 || businessName.length < 2) {
+      return errorResponse("VALIDATION_ERROR", "Enter a name and business name to create your workspace.", 422);
+    }
+    const now = isoNow();
+    try {
+      await env.DB.prepare(
+        "INSERT INTO users (id,email,display_name,password_salt,password_hash,status,platform_role,created_at,updated_at) VALUES (?,?,?,'firebase-managed','firebase-managed','active','user',?,?)"
+      ).bind(userId, email, name, now, now).run();
+    } catch {
+      return errorResponse("ACCOUNT_CREATE_FAILED", "The ENVIZION account could not be created. Please try again.", 500);
+    }
+    user = { id: userId, email: email, display_name: name, status: "active", platform_role: "user" };
+    const business = await createBusiness(env.DB, userId, businessName);
+    await writeAudit(env.DB, business.id, userId, "account.registered", "user", userId, { provider: "firebase" });
+  }
+  if (String(user.email || "").toLowerCase() !== email || user.status !== "active") {
+    return errorResponse("ACCOUNT_UNAVAILABLE", "This ENVIZION account is unavailable.", 403);
+  }
+  let businesses = await businessList(env.DB, userId);
+  if (!businesses.length) {
+    const name = String(body.name || user.display_name || claims.name || email.split("@")[0] || "ENVIZION user").trim().slice(0, 80);
+    const businessName = String(body.businessName || (name + "'s workspace")).trim().slice(0, 100);
+    await createBusiness(env.DB, userId, businessName);
+    businesses = await businessList(env.DB, userId);
+  }
+  const activeBusinessId = businesses.length ? businesses[0].id : null;
+  const session = await issueSession(env.DB, userId, activeBusinessId);
+  const now = isoNow();
+  await env.DB.prepare("UPDATE users SET last_login_at=?,updated_at=? WHERE id=?").bind(now, now, userId).run();
+  await writeAudit(env.DB, activeBusinessId, userId, "account.signed_in", "user", userId, { provider: "firebase" });
+  return addCookies(json({
+    ok: true,
+    user: { id: user.id, email: user.email, displayName: user.display_name, platformRole: user.platform_role }
+  }), sessionCookies(session.token, session.csrf));
+}
 async function handleLogout(request, env, context) {
   const csrfError = await requireCsrf(request);
   if (csrfError) return csrfError;
@@ -965,8 +1095,10 @@ async function routeApi(request, env) {
     }
   }
 
-  if (method === "POST" && path === "/api/v1/auth/register") return handleRegister(request, env);
-  if (method === "POST" && path === "/api/v1/auth/login") return handleLogin(request, env);
+  if (method === "POST" && path === "/api/v1/auth/firebase-session") return handleFirebaseSession(request, env);
+  if (method === "POST" && (path === "/api/v1/auth/register" || path === "/api/v1/auth/login")) {
+    return errorResponse("FIREBASE_AUTH_REQUIRED", "Use Firebase Authentication for ENVIZION sign-up and sign-in.", 410);
+  }
 
   if (method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
 
