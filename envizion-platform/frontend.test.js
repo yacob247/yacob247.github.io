@@ -20,3 +20,11 @@ test("ENVIZION workspace has one inline stylesheet and one inline browser script
   assert.match(styles[0][1], /@media\s*\(max-width:\s*820px\)/, "The workspace must provide a mobile navigation layout.");
   assert.doesNotMatch(html, /style=/i, "Inline style attributes are blocked by the strict Content Security Policy.");
 });
+
+test("ENVIZION account access uses the envizionwork Firebase project", function () {
+  assert.match(html, /projectId:\s*"envizionwork"/);
+  assert.doesNotMatch(html, /puzzlesapp/);
+  assert.match(html, /firebase-auth\.js/);
+  assert.match(html, /api\/v1\/auth\/firebase-session/);
+  assert.match(html, /Forgot password\?/);
+});
