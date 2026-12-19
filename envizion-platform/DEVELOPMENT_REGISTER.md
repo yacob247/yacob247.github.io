@@ -18,7 +18,8 @@ Platform version: 0.1.0
 
 | Component | Status | Frontend | Backend | Database | Tests | Notes |
 |---|---|---|---|---|---|---|
-| Workspace shell | Functional Prototype | Yes | Partial | No | In progress | Responsive workspace navigation and views |
+| Workspace shell | Functional Prototype | Yes | Partial | No | In progress | Single public/index.html with inline CSS and browser JavaScript |
+| Frontend layout regression | Testing | Yes | N/A | N/A | In progress | CI asserts no external CSS/JS files and checks inline script syntax |
 | Account registration | Functional Prototype | Yes | Yes | Yes | In progress | Email verification and recovery remain |
 | Sign-in and sessions | Functional Prototype | Yes | Yes | Yes | In progress | PBKDF2, hashed sessions and rate-limited login |
 | Business accounts | Functional Prototype | Yes | Yes | Yes | In progress | Create and switch business contexts |
