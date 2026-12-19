@@ -502,7 +502,7 @@ async function handleUpdateAccount(request, env, context) {
   try { body = await readJson(request, 4000); } catch {
     return errorResponse("INVALID_JSON", "Please submit valid account details.", 400);
   }
-  const displayName = String(body.displayName || "").trim().replace(/\\s+/g, " ");
+  const displayName = String(body.displayName || "").trim().replace(/\s+/g, " ");
   if (displayName.length < 2 || displayName.length > 80) {
     return errorResponse("INVALID_NAME", "Your name must be between 2 and 80 characters.", 422);
   }
