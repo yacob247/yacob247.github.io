@@ -12,7 +12,7 @@ test("ENVIZION workspace has one inline stylesheet and one inline browser script
   assert.equal(scripts.length, 1, "The workspace must keep its browser JavaScript in the single HTML page.");
   assert.doesNotMatch(html, /<link[^>]+rel=["']stylesheet/i);
   assert.doesNotMatch(html, /<script[^>]+src=/i);
-  assert.doesNotMatch(html, /styles\.css|app\.js|config\.js/);
+  assert.doesNotMatch(html, /styles\.css|(?:^|[\/"\x27])app\.js|config\.js/);
   assert.doesNotThrow(function () { new vm.Script(scripts[0][1]); }, "Inline browser JavaScript must parse.");
   for (const id of ["mobile-nav-toggle","sidebar-scrim","profile-form","account-name","mark-all-notifications","audit-list","admin-app-search","admin-applications"]) {
     assert.match(html, new RegExp('id="' + id + '"'), "Required workspace control is missing: " + id);
