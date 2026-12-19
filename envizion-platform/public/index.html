@@ -922,8 +922,9 @@
   }
   async function signOut() {
     try { await api("/api/v1/auth/logout", { method: "POST", body: {} }); } catch (error) {
-      if (error.status !== 401) return showError(error);
+      if (error.status !== 401) showError(error);
     }
+    try { if (state.firebase) await state.firebase.signOut(state.firebase.auth); } catch (error) { showError(error); }
     state.user = null;
     state.businesses = [];
     state.activeBusiness = null;
@@ -1005,6 +1006,7 @@
     });
     $("login-form").addEventListener("submit", function (event) { handleAuth(event, "login"); });
     $("register-form").addEventListener("submit", function (event) { handleAuth(event, "register"); });
+    $("forgot-password").addEventListener("click", resetPassword);
     $("sign-out").addEventListener("click", signOut);
     $("business-switch").addEventListener("change", function (event) { switchBusiness(event.target.value); });
     $("new-business").addEventListener("click", function () { $("business-dialog").showModal(); });
@@ -1118,13 +1120,15 @@
   async function init() {
     bindEvents();
     try {
-      await refreshWorkspace();
-    } catch (error) {
-      if (error.status === 401) showAuth();
-      else {
-        showAuth("The ENVIZION API is not connected yet. Deploy the Worker and apply the database migrations before signing in.");
-        $("platform-status-text").textContent = "API not connected";
+      var firebaseUser = await initialiseFirebase();
+      if (firebaseUser) {
+        await establishFirebaseSession(firebaseUser, {});
+      } else {
+        showAuth();
       }
+    } catch (error) {
+      showAuth(error.message || "Firebase Authentication could not load. Check the project configuration and try again.");
+      $("platform-status-text").textContent = "Authentication unavailable";
     }
   }
   init();
