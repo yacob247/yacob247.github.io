@@ -506,7 +506,7 @@ async function verifyFirebaseIdToken(token, env) {
 
 async function handleFirebaseSession(request, env) {
   const authorization = request.headers.get("Authorization") || "";
-  const match = authorization.match(/^Bearer\\s+(.+)$/i);
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
   if (!match) return errorResponse("FIREBASE_TOKEN_REQUIRED", "Sign in with Firebase to continue.", 401);
   let body;
   try { body = await readJson(request); }
