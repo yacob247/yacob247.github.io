@@ -495,6 +495,33 @@ async function handleSwitchBusiness(request, env, context) {
 }
 
 async function handleUpdateBusiness(request, env, context) {
+async function handleUpdateAccount(request, env, context) {
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  let body;
+  try { body = await readJson(request, 4000); } catch {
+    return errorResponse("INVALID_JSON", "Please submit valid account details.", 400);
+  }
+  const displayName = String(body.displayName || "").trim().replace(/\\s+/g, " ");
+  if (displayName.length < 2 || displayName.length > 80) {
+    return errorResponse("INVALID_NAME", "Your name must be between 2 and 80 characters.", 422);
+  }
+  await env.DB.prepare("UPDATE users SET display_name=?,updated_at=? WHERE id=?")
+    .bind(displayName, isoNow(), context.user.id).run();
+  context.user.displayName = displayName;
+  await writeAudit(
+    env.DB,
+    context.business ? context.business.business_id : null,
+    context.user.id,
+    "account.profile_updated",
+    "user",
+    context.user.id,
+    {}
+  );
+  return json({ ok: true, user: publicUser(context) });
+}
+
+
   if (!(await hasBusinessPermission(env.DB, context, "business:update"))) {
     return errorResponse("PERMISSION_DENIED", "Your business role cannot change these settings.", 403);
   }
@@ -773,6 +800,28 @@ async function handleNotifications(env, context) {
   return json({ ok: true, notifications: result.results || [] });
 }
 
+async function handleMarkNotificationRead(request, env, context, notificationId) {
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  await env.DB.prepare(
+    "UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND business_id=? AND user_id=?"
+  ).bind(isoNow(), notificationId, context.business.business_id, context.user.id).run();
+  const item = await env.DB.prepare(
+    "SELECT id,read_at FROM notifications WHERE id=? AND business_id=? AND user_id=? LIMIT 1"
+  ).bind(notificationId, context.business.business_id, context.user.id).first();
+  if (!item) return errorResponse("NOTIFICATION_NOT_FOUND", "That notification could not be found.", 404);
+  return json({ ok: true, notification: item });
+}
+
+async function handleMarkAllNotificationsRead(request, env, context) {
+  const csrfError = await requireCsrf(request);
+  if (csrfError) return csrfError;
+  const result = await env.DB.prepare(
+    "UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE business_id=? AND user_id=? AND read_at IS NULL"
+  ).bind(isoNow(), context.business.business_id, context.user.id).run();
+  return json({ ok: true, updated: Number(result.meta && result.meta.changes || 0) });
+}
+
 async function handleAudit(env, context) {
   if (!(await hasBusinessPermission(env.DB, context, "audit:read"))) {
     return errorResponse("PERMISSION_DENIED", "Only a business owner or administrator can inspect the audit history.", 403);
@@ -930,6 +979,8 @@ async function routeApi(request, env) {
   if (method === "GET" && path === "/api/v1/businesses") return json({ ok: true, businesses: await businessList(env.DB, context.user.id) });
   if (method === "POST" && path === "/api/v1/businesses") return handleCreateBusiness(request, env, context);
   if (method === "POST" && path === "/api/v1/businesses/switch") return handleSwitchBusiness(request, env, context);
+  if (method === "PATCH" && path === "/api/v1/settings/account") return handleUpdateAccount(request, env, context);
+
 
   const businessError = businessRequired(context);
   if (businessError && !path.startsWith("/api/v1/admin/")) return businessError;
@@ -955,6 +1006,11 @@ async function routeApi(request, env) {
     if (parts[1] === "permissions" && method === "PATCH") return handleMemberPermissionOverrides(request, env, context, targetUserId);
   }
   if (method === "GET" && path === "/api/v1/notifications") return handleNotifications(env, context);
+  if (method === "POST" && path === "/api/v1/notifications/read-all") return handleMarkAllNotificationsRead(request, env, context);
+  if (path.indexOf("/api/v1/notifications/") === 0 && path.endsWith("/read") && method === "PATCH") {
+    const notificationId = decodeURIComponent(path.slice("/api/v1/notifications/".length, -"/read".length));
+    return handleMarkNotificationRead(request, env, context, notificationId);
+  }
   if (method === "GET" && path === "/api/v1/audit") return handleAudit(env, context);
   if (method === "GET" && path === "/api/v1/settings/business") {
     return json({ ok: true, business: { id: context.business.business_id, name: context.business.business_name, slug: context.business.slug, timezone: context.business.timezone, currency: context.business.currency }, role: context.membership.role_key, canEdit: await hasBusinessPermission(env.DB, context, "business:update") });
