@@ -707,10 +707,14 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
     catch(err){S=blank();toast('A local data file could not be read. Your previous browser backup was left untouched.',1);}
     H.length=0;driveFolderId=null;driveFileId=null;
   }
+  function mobileBrowser(){return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.maxTouchPoints>1&&/MacIntel/.test(navigator.platform));}
   async function signIn(){
     signInButton.disabled=true;setAuthMessage('Opening Google sign-in…');
-    try{const provider=new firebase.auth.GoogleAuthProvider();provider.setCustomParameters({prompt:'select_account'});await auth.signInWithPopup(provider);setAuthMessage('Signed in. Loading your LifeOS account…');}
-    catch(err){setAuthMessage('Sign-in failed: '+(err.message||String(err)));}
+    try{
+      const provider=new firebase.auth.GoogleAuthProvider();provider.setCustomParameters({prompt:'select_account'});
+      if(mobileBrowser()){await auth.signInWithRedirect(provider);return;}
+      await auth.signInWithPopup(provider);setAuthMessage('Signed in. Loading your LifeOS account…');
+    }catch(err){setAuthMessage('Sign-in failed: '+(err.message||String(err)));}
     finally{signInButton.disabled=false;}
   }
   async function signOut(){try{await auth.signOut();}catch(err){toast('Could not sign out: '+(err.message||String(err)),1);}}
@@ -794,6 +798,7 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
     setDriveStatus('Requesting permission to store LifeOS files in your Drive…');
     try{
       const provider=new firebase.auth.GoogleAuthProvider();provider.addScope(driveScope);provider.setCustomParameters({prompt:'consent',login_hint:auth.currentUser.email||''});
+      if(mobileBrowser()){sessionStorage.setItem('lifeos-drive-redirect','1');await auth.currentUser.reauthenticateWithRedirect(provider);return;}
       const result=await auth.currentUser.reauthenticateWithPopup(provider),credential=firebase.auth.GoogleAuthProvider.credentialFromResult(result);
       if(!credential||!credential.accessToken)throw new Error('Google did not return a Drive access token. Check that Google sign-in is enabled and the Drive API is enabled for this project.');
       driveAccessToken=credential.accessToken;driveTokenExpiresAt=Date.now()+3500*1000;driveFolderId=null;driveFileId=null;
@@ -821,6 +826,15 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
       if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();
       setTimeout(()=>{if(window.loadLifeOSModel)window.loadLifeOSModel();},300);
     });
+    auth.getRedirectResult().then(async result=>{
+      if(sessionStorage.getItem('lifeos-drive-redirect')!=='1'||!result||!result.user)return;
+      sessionStorage.removeItem('lifeos-drive-redirect');
+      if(activeUid!==result.user.uid){AUTH_USER=result.user;activeUid=result.user.uid;loadUserData(result.user);window.lifeOSAuthUser=result.user;accountChip.textContent=result.user.displayName||result.user.email||'Account';accountChip.hidden=false;gate.hidden=true;if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();}
+      const credential=result.credential||firebase.auth.GoogleAuthProvider.credentialFromResult(result);
+      if(!credential||!credential.accessToken)throw new Error('Google did not return the requested Drive access.');
+      driveAccessToken=credential.accessToken;driveTokenExpiresAt=Date.now()+3500*1000;driveFolderId=null;driveFileId=null;
+      await syncDrive(true);
+    }).catch(err=>{sessionStorage.removeItem('lifeos-drive-redirect');setDriveStatus('Drive connection was not completed: '+(err.message||String(err)));toast('Google Drive connection failed: '+(err.message||String(err)),1);});
   }catch(err){gate.hidden=false;signInButton.disabled=true;setAuthMessage('Firebase setup error: '+(err.message||String(err)));}
 })();
 </script>
