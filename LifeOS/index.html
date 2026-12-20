@@ -112,7 +112,7 @@ function toast(m,w){const t=document.createElement('div');t.className='to'+(w?' 
 const fmt=t=>{if(!t)return'Any time';let[h,m]=t.split(':').map(Number);return(h%12||12)+':'+String(m).padStart(2,'0')+(h<12?' am':' pm')};
 const day=d=>S.tasks.filter(t=>t.d===d).sort((a,b)=>(a.t||'99').localeCompare(b.t||'99'));
 /* wage rule: full rate up to thr hours, then rate x frac */
-const earn=h=>{const j=S.job;return j?Math.min(h,j.thr)*j.rate+Math.max(0,h-j.thr)*j.rate*j.frac:0};
+const earn=h=>{const j=S.job;if(!j)return 0;if(j.overtimeConfigured&&Number.isFinite(j.thr)&&Number.isFinite(j.frac))return Math.min(h,j.thr)*j.rate+Math.max(0,h-j.thr)*j.rate*j.frac;return h*j.rate};
 const tot=()=>{const e=S.shifts.reduce((a,s)=>a+(Number.isFinite(s.earned)?s.earned:earn(s.h)),0),r=S.pays.reduce((a,p)=>a+p.a,0);return{e,r,o:e-r}};
 const spent=()=>S.bud.ex.filter(x=>x.d.slice(0,7)===D().slice(0,7)).reduce((a,x)=>a+x.a,0);
 const gp=g=>g.target?Math.min(1,g.saved/g.target):g.ms.filter(m=>m.d).length/g.ms.length;
@@ -377,6 +377,103 @@ window.lifeOSChatMessages=()=>S.chat.slice(-12).map(c=>({role:c.w==='u'?'user':'
 drawChat();render();
 // Single-file GitHub publish: no manifest or service worker is referenced.
 </script>
+
+<script>
+(function(){
+const ensureFlex=()=>{if(!S.flex||!Array.isArray(S.flex.sections))S.flex={sections:[]};if(S.job){if(!Array.isArray(S.job.schedule))S.job.schedule=[];if(S.job.overtimeConfigured!==true){S.job.overtimeConfigured=false;S.job.thr=null;S.job.frac=null}}};
+ensureFlex();
+const sectionMatches=n=>{const q=String(n||'').trim().toLowerCase();return q?S.flex.sections.filter(s=>s.name.toLowerCase()===q||s.name.toLowerCase().includes(q)||q.includes(s.name.toLowerCase())):[]};
+const safeFields=x=>{if(typeof x==='string'){try{x=JSON.parse(x)}catch{return {}}}if(!x||typeof x!=='object'||Array.isArray(x))return {};const o={};Object.entries(x).slice(0,40).forEach(([k,v])=>{k=String(k).trim().slice(0,60);if(!k||['__proto__','constructor','prototype'].includes(k))return;if(v===null||['string','number','boolean'].includes(typeof v))o[k]=typeof v==='string'?v.slice(0,2000):v;else{try{o[k]=JSON.parse(JSON.stringify(v))}catch{}}});return o};
+const rowMatches=(s,q)=>{q=String(q||'').trim().toLowerCase();return q?s.rows.filter(r=>r.id===q||r.title.toLowerCase().includes(q)||Object.values(r.fields||{}).some(v=>String(v).toLowerCase().includes(q))):[]};
+const commonGroup=s=>['category','type','status','priority','day','month','project','area'].find(k=>s.rows.some(r=>Object.keys(r.fields||{}).some(x=>x.toLowerCase()===k)))||'';
+const weekdays={sunday:'Sunday',sun:'Sunday',monday:'Monday',mon:'Monday',tuesday:'Tuesday',tue:'Tuesday',tues:'Tuesday',wednesday:'Wednesday',wed:'Wednesday',thursday:'Thursday',thur:'Thursday',thurs:'Thursday',thu:'Thursday',friday:'Friday',fri:'Friday',saturday:'Saturday',sat:'Saturday'};
+window.LIFEOS_EXTRA_TOOLS=[
+{type:'function',function:{name:'set_recurring_work_schedule',description:'Save the repeating weekly work roster, not completed wage shifts. No calendar dates are needed. Overnight shifts are valid.',parameters:{type:'object',properties:{shifts:{type:'array',items:{type:'object',properties:{day:{type:'string'},start_time:{type:'string'},end_time:{type:'string'}},required:['day','start_time','end_time']}},replace_all:{type:'boolean'}},required:['shifts']}}},
+{type:'function',function:{name:'create_flexible_section',description:'Create an open-ended list, tracker or collection with no fixed columns.',parameters:{type:'object',properties:{name:{type:'string'},description:{type:'string'}},required:['name']}}},
+{type:'function',function:{name:'add_flexible_rows',description:'Create one or many rows in any flexible section. Create the section automatically if it does not exist. Rows may have any custom fields.',parameters:{type:'object',properties:{section:{type:'string'},rows:{type:'array',items:{type:'object',properties:{title:{type:'string'},fields:{type:'object',additionalProperties:true}}}}},required:['section','rows']}}},
+{type:'function',function:{name:'update_flexible_row',description:'Update the title or any custom fields on one matching row.',parameters:{type:'object',properties:{section:{type:'string'},query:{type:'string'},title:{type:'string'},fields:{type:'object',additionalProperties:true}},required:['section','query']}}},
+{type:'function',function:{name:'delete_flexible_row',description:'Remove one specifically identified flexible row.',parameters:{type:'object',properties:{section:{type:'string'},query:{type:'string'}},required:['section','query']}}},
+{type:'function',function:{name:'rename_flexible_section',description:'Rename a flexible section without changing its rows.',parameters:{type:'object',properties:{section:{type:'string'},new_name:{type:'string'}},required:['section','new_name']}}},
+{type:'function',function:{name:'delete_flexible_section',description:'Remove a flexible section and all its rows only when explicitly requested.',parameters:{type:'object',properties:{section:{type:'string'}},required:['section']}}},
+{type:'function',function:{name:'organize_flexible_section',description:'Group and sort a flexible section. Use group_by auto to detect category, type, status or day fields.',parameters:{type:'object',properties:{section:{type:'string'},group_by:{type:'string'},sort_by:{type:'string'},direction:{type:'string',enum:['asc','desc']}},required:['section']}}},
+{type:'function',function:{name:'auto_organize_workspace',description:'Automatically organise every flexible section using available grouping fields and sensible title sorting.',parameters:{type:'object',properties:{}}}},
+{type:'function',function:{name:'expand_flexible_content',description:'Expand or collapse a flexible section or matching row to show full details.',parameters:{type:'object',properties:{section:{type:'string'},query:{type:'string'},expanded:{type:'boolean'}},required:['section']}}},
+{type:'function',function:{name:'move_flexible_row',description:'Move one matching row into another section, creating the target section if needed.',parameters:{type:'object',properties:{section:{type:'string'},query:{type:'string'},target_section:{type:'string'}},required:['section','query','target_section']}}},
+{type:'function',function:{name:'delete_record',description:'Remove one specific task, shift, payment, expense, goal, note or shopping item.',parameters:{type:'object',properties:{collection:{type:'string',enum:['tasks','shifts','payments','expenses','goals','notes','shopping']},query:{type:'string'}},required:['collection','query']}}}
+];
+const oldRun=window.lifeOSRunTool;
+window.lifeOSRunTool=(name,a={})=>{
+ensureFlex();
+if(name==='set_work_details'){
+const employer=String(a.employer||'').trim(),rate=Number(a.hourly_rate),manager=String(a.manager||S.job?.manager||'').trim();if(!employer||!Number.isFinite(rate)||rate<=0)return'Employer and a positive hourly rate are required.';
+const hasH=a.full_rate_hours_until!=null,hasF=a.overtime_rate_fraction!=null;if(hasH!==hasF)return'Provide both overtime fields or leave overtime unspecified.';
+const configured=hasH&&hasF,thr=configured?Number(a.full_rate_hours_until):null,frac=configured?Number(a.overtime_rate_fraction):null;if(configured&&(!Number.isFinite(thr)||thr<0||!Number.isFinite(frac)||frac<0||frac>2))return'Invalid overtime settings.';
+go(()=>S.job={...(S.job||{}),name:employer,manager,rate,thr,frac,overtimeConfigured:configured,schedule:S.job?.schedule||[]});
+return'Saved '+employer+(manager?' · manager '+manager:'')+' at '+$(rate)+' per hour. '+(configured?'Overtime rule saved.':'No overtime rule supplied; estimates use the base hourly rate.');
+}
+if(name==='set_recurring_work_schedule'){
+if(!S.job)return'Save the employer and hourly rate first.';if(!Array.isArray(a.shifts)||!a.shifts.length)return'Provide at least one weekday shift.';
+const entries=[];for(const x of a.shifts){const day=weekdays[String(x.day||'').trim().toLowerCase()],start=validTime(x.start_time||x.start),end=validTime(x.end_time||x.end);if(!day||!start||!end||start===end)return'One schedule entry has an unclear day or time.';let n=(+end.slice(0,2)*60+ +end.slice(3))-(+start.slice(0,2)*60+ +start.slice(3));if(n<0)n+=1440;entries.push({day,start,end,hours:n/60})}
+const order=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'],next=a.replace_all===false?[...(S.job.schedule||[])]:[];entries.forEach(x=>{const i=next.findIndex(y=>y.day===x.day&&y.start===x.start);if(i>=0)next[i]=x;else next.push(x)});next.sort((x,y)=>order.indexOf(x.day)-order.indexOf(y.day)||x.start.localeCompare(y.start));go(()=>S.job.schedule=next);return'Saved '+entries.length+' recurring weekly shifts. These are roster times, not completed work or wages.';
+}
+if(name==='create_flexible_section'){
+const n=String(a.name||'').trim();if(!n)return'A section name is required.';const m=sectionMatches(n);if(m.length>1)return'More than one section matches; give me its full name.';if(m.length)return'The section “'+m[0].name+'” already exists.';
+go(()=>S.flex.sections.push({id:uid(),name:n.slice(0,80),description:String(a.description||'').slice(0,500),rows:[],expanded:true,groupBy:'',sortBy:'',sortDirection:'asc'}));view='workspace';render();return'Created the “'+n+'” section.';
+}
+if(name==='add_flexible_rows'){
+const n=String(a.section||'').trim();if(!n)return'A section name is required.';const m=sectionMatches(n);if(m.length>1)return'More than one section matches; use the full name.';const rows=Array.isArray(a.rows)?a.rows:(a.row?[a.row]:[]);if(!rows.length)return'Provide at least one row.';
+const s=m[0]||{id:uid(),name:n.slice(0,80),description:'',rows:[],expanded:true,groupBy:'',sortBy:'',sortDirection:'asc'},added=[];
+go(()=>{if(!m.length)S.flex.sections.push(s);rows.slice(0,100).forEach(r=>{const fields=safeFields(r.fields||{}),title=String(r.title||fields.name||fields.title||fields.item||('Record '+(s.rows.length+1))).trim().slice(0,160);['name','title','item'].forEach(k=>{if(fields[k]!=null&&String(fields[k])===title)delete fields[k]});s.rows.push({id:uid(),title,fields,createdAt:D(),expanded:false});added.push(title)})});return'Added '+added.length+' row(s) to “'+s.name+'”: '+added.slice(0,8).join(', ')+'.';
+}
+if(name==='update_flexible_row'||name==='delete_flexible_row'){
+const m=sectionMatches(a.section);if(m.length!==1)return m.length?'More than one section matches.':'I could not find that section.';const rows=rowMatches(m[0],a.query);if(rows.length!==1)return rows.length?'More than one row matches.':'I could not find that row.';const r=rows[0];
+if(name==='delete_flexible_row'){go(()=>m[0].rows=m[0].rows.filter(x=>x.id!==r.id));return'Removed “'+r.title+'”.'}
+const fields=safeFields(a.fields||{}),title=a.title==null?'':String(a.title).trim();go(()=>{Object.assign(r.fields,fields);if(title)r.title=title.slice(0,160)});return'Updated “'+r.title+'”.';
+}
+if(name==='rename_flexible_section'||name==='delete_flexible_section'){
+const m=sectionMatches(a.section);if(m.length!==1)return m.length?'More than one section matches.':'I could not find that section.';
+if(name==='rename_flexible_section'){const nn=String(a.new_name||'').trim();if(!nn)return'Provide a new name.';if(sectionMatches(nn).some(x=>x.id!==m[0].id))return'A section with that name already exists.';go(()=>m[0].name=nn.slice(0,80));return'Renamed the section to “'+m[0].name+'”.'}
+const old=m[0].name;go(()=>S.flex.sections=S.flex.sections.filter(x=>x.id!==m[0].id));return'Removed “'+old+'” and its rows.';
+}
+if(name==='organize_flexible_section'||name==='expand_flexible_content'){
+const m=sectionMatches(a.section);if(m.length!==1)return m.length?'More than one section matches.':'I could not find that section.';const s=m[0];
+if(name==='expand_flexible_content'){const ex=a.expanded!==false;if(a.query){const rs=rowMatches(s,a.query);if(rs.length!==1)return rs.length?'More than one row matches.':'I could not find that row.';go(()=>rs[0].expanded=ex);return(ex?'Expanded ':'Collapsed ')+rs[0].title+'.'}go(()=>s.expanded=ex);return(ex?'Expanded ':'Collapsed ')+s.name+'.'}
+const group=String(a.group_by||'').trim(),sort=String(a.sort_by||'title').trim()||'title',dir=a.direction==='desc'?-1:1;go(()=>{s.groupBy=group.toLowerCase()==='auto'?commonGroup(s):group;s.sortBy=sort;s.sortDirection=dir<0?'desc':'asc';s.rows.sort((x,y)=>String((x.fields||{})[sort]??(sort==='title'?x.title:'')).localeCompare(String((y.fields||{})[sort]??(sort==='title'?y.title:'')),undefined,{numeric:true,sensitivity:'base'})*dir)});return'Organised “'+s.name+'”'+(s.groupBy?' by '+s.groupBy:'')+'.';
+}
+if(name==='auto_organize_workspace'){if(!S.flex.sections.length)return'No flexible sections to organise yet.';go(()=>S.flex.sections.forEach(s=>{s.groupBy=commonGroup(s);s.sortBy='title';s.sortDirection='asc';s.rows.sort((x,y)=>x.title.localeCompare(y.title))}));return'Auto-organised '+S.flex.sections.length+' flexible sections.'}
+if(name==='move_flexible_row'){
+const m=sectionMatches(a.section),tn=String(a.target_section||'').trim();if(m.length!==1||!tn)return'Specify the source and target sections.';const rs=rowMatches(m[0],a.query);if(rs.length!==1)return rs.length?'More than one row matches.':'I could not find that row.';const tm=sectionMatches(tn);if(tm.length>1)return'More than one target section matches.';const target=tm[0]||{id:uid(),name:tn,description:'',rows:[],expanded:true,groupBy:'',sortBy:'',sortDirection:'asc'},r=rs[0];go(()=>{if(!tm.length)S.flex.sections.push(target);m[0].rows=m[0].rows.filter(x=>x.id!==r.id);target.rows.push(r)});return'Moved “'+r.title+'” to “'+target.name+'”.';
+}
+if(name==='delete_record'){
+const col=String(a.collection||'').toLowerCase(),q=String(a.query||'').toLowerCase(),st={tasks:S.tasks,shifts:S.shifts,payments:S.pays,expenses:S.bud.ex,goals:S.goals,notes:S.notes,shopping:S.shop}[col];if(!st||!q)return'Specify the record type and record to remove.';const m=st.filter(x=>x.id===a.query||Object.values(x).some(v=>String(v).toLowerCase().includes(q)));if(m.length!==1)return m.length?'More than one record matches.':'No matching record was found.';const r=m[0],label=r.tx||r.ti||r.title||r.name||r.d||'record';go(()=>{const i=st.findIndex(x=>x.id===r.id);if(i>=0)st.splice(i,1)});return'Removed '+col+' record “'+label+'”.';
+}
+return oldRun(name,a);
+};
+const oldContext=window.lifeOSGetContext;window.lifeOSGetContext=()=>{ensureFlex();const x=oldContext();x.work=x.work?{...x.work,manager:S.job?.manager||null,overtimeConfigured:!!S.job?.overtimeConfigured,recurringSchedule:S.job?.schedule||[]}:null;x.flexibleWorkspace=S.flex.sections.map(s=>({id:s.id,name:s.name,description:s.description,groupBy:s.groupBy||null,rows:s.rows.map(r=>({id:r.id,title:r.title,fields:r.fields}))}));return x};
+VW.workspace=function(){
+ensureFlex();const rowHtml=(s,r)=>{const fields=Object.entries(r.fields||{});let more='';if(r.expanded)more=fields.length?'<div class="flex-fields">'+fields.map(([k,v])=>'<div><small>'+E(k)+'</small><span>'+E(typeof v==='string'?v:JSON.stringify(v))+'</span></div>').join('')+'</div>':'<small class="note">No extra fields yet.</small>';else if(fields.length)more='<small class="note">'+fields.slice(0,3).map(([k,v])=>E(k)+': '+E(typeof v==='string'?v:JSON.stringify(v))).join(' · ')+'</small>';return '<div class="flex-row"><div class="flex-row-head"><b>'+E(r.title)+'</b><span class="flex-row-actions"><button class="s" data-flex="rowToggle" data-sid="'+s.id+'" data-id="'+r.id+'">'+(r.expanded?'Collapse':'Expand')+'</button><button class="s" data-flex="rowDelete" data-sid="'+s.id+'" data-id="'+r.id+'">Remove</button></span></div>'+more+'</div>'};
+let h='<div class="card"><div class="dash-title"><strong>Flexible workspace</strong><span class="dash-pill">'+S.flex.sections.length+' sections</span></div><p class="note">Ask LifeOS to create any list or tracker, add rows with custom fields, update or move records, group and sort them, expand details or remove items.</p><div class="f"><input class="w" id="flexSectionName" placeholder="New section, e.g. University or Projects"><button class="bt" data-flex="createSection">Create section</button><button class="s" data-flex="organizeAll">Auto-organise</button></div></div>';
+if(!S.flex.sections.length)return h+'<div class="card"><p class="note">No custom sections yet. Try: “Create a University section with rows for my degree, subjects and deadlines.”</p></div>';
+S.flex.sections.forEach(s=>{let rows=s.rows.slice();if(s.sortBy){const k=s.sortBy;rows.sort((a,b)=>String((a.fields||{})[k]??(k==='title'?a.title:'')).localeCompare(String((b.fields||{})[k]??(k==='title'?b.title:'')),undefined,{numeric:true,sensitivity:'base'})*(s.sortDirection==='desc'?-1:1))}
+let body='';if(s.groupBy){const groups={};rows.forEach(r=>{const k=String((r.fields||{})[s.groupBy]??'Other');if(!groups[k])groups[k]=[];groups[k].push(r)});body=Object.entries(groups).map(([k,rs])=>'<div class="flex-group-title">'+E(k)+'</div>'+rs.map(r=>rowHtml(s,r)).join('')).join('')}else body=rows.map(r=>rowHtml(s,r)).join('');
+h+='<section class="card flex-section"><div class="dash-title"><span><strong>'+E(s.name)+'</strong><small class="note" style="display:block">'+s.rows.length+' rows'+(s.groupBy?' · grouped by '+E(s.groupBy):'')+'</small></span><span class="flex-row-actions"><button class="s" data-flex="sectionToggle" data-id="'+s.id+'">'+(s.expanded?'Collapse':'Expand')+'</button><button class="s" data-flex="sectionDelete" data-id="'+s.id+'">Remove section</button></span></div>'+(s.description?'<p class="note">'+E(s.description)+'</p>':'')+(s.expanded?(body||'<p class="note">No rows yet.</p>')+'<div class="f"><input class="w" id="flexRow_'+s.id+'" placeholder="Add a row to '+E(s.name)+'"><button class="bt" data-flex="addRow" data-id="'+s.id+'">＋ Add row</button></div>':'')+'</section>'});return h;
+};
+V.push(['workspace','Workspace']);$('nav').insertAdjacentHTML('beforeend','<button data-k="workspace">Workspace</button>');
+const css=document.createElement('style');css.textContent='.flex-row{padding:10px 0;border-bottom:1px solid var(--ln)}.flex-row-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.flex-row-actions{display:flex;gap:6px;flex-wrap:wrap}.flex-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:10px 0}.flex-fields>div{background:var(--bg);border:1px solid var(--ln);border-radius:8px;padding:8px;min-width:0}.flex-fields small{display:block;color:var(--mut);font-size:11px;text-transform:capitalize}.flex-fields span{display:block;overflow-wrap:anywhere}.flex-group-title{font-size:12px;font-weight:700;color:var(--ac);padding:9px 0 4px}';document.head.appendChild(css);
+const oldMoney=VW.money;VW.money=function(){let h=oldMoney();if(S.job){let extra=S.job.manager?'<p class="note">Manager: '+E(S.job.manager)+'</p>':'';extra+=S.job.schedule?.length?'<h3>Recurring weekly schedule</h3>'+S.job.schedule.map(x=>'<div class="row"><span class="tm">'+E(x.day.slice(0,3))+'</span><span class="gr">'+fmt(x.start)+' – '+fmt(x.end)+(x.end<x.start?' (+1 day)':'')+'</span><small class="note">'+x.hours+' hrs</small></div>').join(''):'<p class="note">No recurring weekly roster saved yet.</p>';h=h.replace('</h2>','</h2>'+extra);h=h.replace('value="null"','value=""')}return h};
+$('v').addEventListener('click',e=>{const b=e.target.closest('[data-flex]');if(!b)return;const a=b.dataset.flex,id=b.dataset.id,sid=b.dataset.sid;
+if(a==='createSection'){const n=$('flexSectionName')?.value.trim();if(n)go(()=>S.flex.sections.push({id:uid(),name:n,description:'',rows:[],expanded:true,groupBy:'',sortBy:'',sortDirection:'asc'}))}
+if(a==='addRow'){const s=S.flex.sections.find(x=>x.id===id),t=$('flexRow_'+id)?.value.trim();if(s&&t)go(()=>s.rows.push({id:uid(),title:t,fields:{},createdAt:D(),expanded:false}))}
+if(a==='sectionToggle'){const s=S.flex.sections.find(x=>x.id===id);if(s)go(()=>s.expanded=!s.expanded)}
+if(a==='rowToggle'){const s=S.flex.sections.find(x=>x.id===sid),r=s?.rows.find(x=>x.id===id);if(r)go(()=>r.expanded=!r.expanded)}
+if(a==='rowDelete'){const s=S.flex.sections.find(x=>x.id===sid);if(s)go(()=>s.rows=s.rows.filter(x=>x.id!==id))}
+if(a==='sectionDelete'){const s=S.flex.sections.find(x=>x.id===id);if(s&&confirm('Remove '+s.name+' and all its rows?'))go(()=>S.flex.sections=S.flex.sections.filter(x=>x.id!==id))}
+if(a==='organizeAll'&&S.flex.sections.length)go(()=>S.flex.sections.forEach(s=>{s.groupBy=commonGroup(s);s.sortBy='title';s.sortDirection='asc';s.rows.sort((x,y)=>x.title.localeCompare(y.title))}))
+});
+render();
+})();
+</script>
+
 <script type="module">
 // R2 has the same model-root layout as the Hugging Face repository:
 // images4-ai/LFM3-1.7B/{config,tokenizer,...} and images4-ai/LFM3-1.7B/onnx/*
@@ -385,13 +482,13 @@ const MODEL_ID='LFM3-1.7B';
 let generator=null,loading=null;
 window.lifeOSGenerator=()=>generator;
 
-const LIFEOS_TOOLS=[
+const LIFEOS_TOOLS=[...(window.LIFEOS_EXTRA_TOOLS||[]),
  {type:'function',function:{name:'create_task',description:'Create a personal task or calendar item. Use date today, tomorrow, or YYYY-MM-DD. Use 24-hour HH:MM for time, or omit if no time was specified.',parameters:{type:'object',properties:{title:{type:'string'},date:{type:'string'},time:{type:'string'}},required:['title']}}},
  {type:'function',function:{name:'complete_task',description:'Mark one existing task as completed. Query should uniquely identify its title.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}},
  {type:'function',function:{name:'mark_task_missed',description:'Mark one existing task as missed or skipped. Query should uniquely identify its title.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}},
  {type:'function',function:{name:'reschedule_tasks',description:'Move missed tasks to a new date. Optionally set a start time. Only include pending tasks when explicitly requested.',parameters:{type:'object',properties:{date:{type:'string'},start_time:{type:'string'},include_pending:{type:'boolean'}}}}},
- {type:'function',function:{name:'set_work_details',description:'Save or update the user’s employer and hourly pay settings. Only use rates the user explicitly provided. Overtime fraction is 0.5 for half-rate overtime, 1 for full-rate.',parameters:{type:'object',properties:{employer:{type:'string'},hourly_rate:{type:'number'},full_rate_hours_until:{type:'number'},overtime_rate_fraction:{type:'number'}},required:['employer','hourly_rate']}}},
- {type:'function',function:{name:'log_work_shift',description:'Record a completed work shift and calculate earned wages from saved pay settings. Date can be today, tomorrow, or YYYY-MM-DD.',parameters:{type:'object',properties:{hours:{type:'number'},date:{type:'string'}},required:['hours']}}},
+ {type:'function',function:{name:'set_work_details',description:'Save or update the user’s employer and hourly pay settings. Only use rates the user explicitly provided. Overtime fraction is 0.5 for half-rate overtime, 1 for full-rate.',parameters:{type:'object',properties:{employer:{type:'string'},manager:{type:'string'},hourly_rate:{type:'number'},full_rate_hours_until:{type:'number'},overtime_rate_fraction:{type:'number'}},required:['employer','hourly_rate']}}},
+ {type:'function',function:{name:'log_work_shift',description:'Record a shift already completed. Do not use for recurring weekly rosters; use set_recurring_work_schedule instead.',parameters:{type:'object',properties:{hours:{type:'number'},date:{type:'string'}},required:['hours']}}},
  {type:'function',function:{name:'log_payment',description:'Record money the user says they have received from work. Do not use for wages merely earned.',parameters:{type:'object',properties:{amount:{type:'number'},date:{type:'string'}},required:['amount']}}},
  {type:'function',function:{name:'add_expense',description:'Record an expense the user says they have spent.',parameters:{type:'object',properties:{amount:{type:'number'},description:{type:'string'},date:{type:'string'}},required:['amount','description']}}},
  {type:'function',function:{name:'set_monthly_budget',description:'Set the monthly spending budget to the amount the user specified.',parameters:{type:'object',properties:{monthly_limit:{type:'number'}},required:['monthly_limit']}}},
