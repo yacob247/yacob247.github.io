@@ -89,23 +89,33 @@ body:not(.chat-mode) .chatp{display:none}
  .ms{padding:14px 16px}
  .sd{padding:10px 12px}
 }
+#authGate{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:20px;background:rgba(10,18,38,.78);backdrop-filter:blur(8px)}
+#authGate[hidden]{display:none}
+.auth-card{width:min(440px,100%);padding:30px;background:var(--sf);color:var(--ink);border:1px solid var(--ln);border-radius:20px;box-shadow:0 24px 80px #0005;text-align:center}
+.auth-card .life-mark{margin:0 auto 16px}.auth-card h1{font-size:27px}.auth-card p{color:var(--mut);line-height:1.6;margin:12px 0 20px}.auth-card #googleSignInBtn{width:100%;min-height:46px}.auth-card #authMessage{font-size:12px;margin-bottom:0}
+.account-chip{max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#f4f6fc;color:#24365e;border-color:#d9e1f4}
+@media(max-width:1000px){.account-chip{max-width:145px;font-size:11px;padding:6px 8px}}
 </style></head><body class="chat-mode">
-<header class="life-header"><div class="life-brand"><div class="life-mark">✦</div><div><b>LifeOS</b><small>Your personal life assistant.</small></div></div><div class="life-divider"></div><div class="life-tagline"><b>Your day, in one conversation.</b><small>Plans, goals, work, money and everyday life.</small></div><div class="life-feature"><span>💬 Personal AI</span><span>✓ Smart Planning</span><span>▥ Track Progress</span><span>🔒 Private local data</span></div></header>
+<header class="life-header"><div class="life-brand"><div class="life-mark">✦</div><div><b>LifeOS</b><small>Your personal life assistant.</small></div></div><div class="life-divider"></div><div class="life-tagline"><b>Your day, in one conversation.</b><small>Plans, goals, work, money and everyday life.</small></div><div class="life-feature"><span>💬 Personal AI</span><span>✓ Smart Planning</span><span>▥ Track Progress</span><span>🔒 Private local data</span></div><button class="s account-chip" id="accountChip" type="button" hidden>Account</button></header>
 <div class="app"><nav id="nav"><b>LifeOS</b></nav>
 <main><div class="top"><div><h2 id="ttl"></h2><small id="dt"></small></div><span><button class="bt mob" id="oc">Chat</button></span></div><div id="v"></div></main>
 <aside class="chatp" id="cp"><h2>LifeOS <small style="display:block;font:12px system-ui;color:var(--mut);margin-top:2px">Your personal AI · private local chat</small><button class="s mob" id="cc" style="float:right">Close</button></h2><div class="modelbar"><div><b id="modelstatus">Preparing your local AI</b><small id="modeldetail">LFM3-1.7B Q4F16 · WebGPU · runs on this device</small></div><button class="bt" type="button" id="loadai">Load local AI</button></div><div class="ms" id="ms" aria-live="polite"></div><div class="hs" id="hs" hidden></div>
 <form class="sd" id="fm"><textarea id="in" rows="1" autocomplete="off" placeholder="Message LifeOS…" aria-label="Message LifeOS"></textarea><button type="submit">Send</button></form></aside></div>
 <div id="toasts" aria-live="polite"></div>
+<div id="authGate"><div class="auth-card"><div class="life-mark">✦</div><h1>Welcome to LifeOS</h1><p>Sign in with Google to create or open your personal LifeOS account. Your records stay local until you connect your own Google Drive.</p><button class="bt" id="googleSignInBtn" type="button">Continue with Google</button><p class="note" id="authMessage" aria-live="polite">Checking your sign-in…</p></div></div>
 
+<script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
 <script>
 const KEY='lifeos-v2',$=i=>document.getElementById(i),uid=()=>Math.random().toString(36).slice(2,9);
+let AUTH_USER=null;
 const E=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const D=(n=0)=>{const d=new Date();d.setDate(d.getDate()+n);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const $$=n=>'$'+(Math.round(n*100)/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
 const blank=()=>({tasks:[],job:null,shifts:[],pays:[],goals:[],notes:[],shop:[],meals:{},bud:{limit:1500,ex:[]},auto:{rs:1,rm:1,pay:1,ov:0},chat:[],seen:D()});
 let S=blank(),H=[],view='chat',sel=D(),cm=0;
 try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(blank(),JSON.parse(r))}catch(e){}
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const save=()=>{try{S._updatedAt=new Date().toISOString();localStorage.setItem(AUTH_USER?KEY+':'+AUTH_USER.uid:KEY,JSON.stringify(S))}catch(e){}if(AUTH_USER&&window.lifeOSScheduleDriveSync)window.lifeOSScheduleDriveSync()};
 const go=fn=>{H.push(JSON.stringify(S));if(H.length>30)H.shift();fn();save();render()};
 const undo=()=>{if(!H.length)return 0;S=JSON.parse(H.pop());save();render();return 1};
 function toast(m,w){const t=document.createElement('div');t.className='to'+(w?' w':'');t.textContent=m;$('toasts').append(t);setTimeout(()=>t.remove(),5500)}
@@ -348,7 +358,7 @@ life(){return`<div class="g2"><div class="card"><h2>Shopping list</h2><div class
 rep(){const ds=[...Array(7)].map((_,i)=>D(i-6)),v=ds.map(d=>S.tasks.filter(t=>t.d===d&&t.s==='done').length),mx=Math.max(1,...v),all=S.tasks.length,dn=S.tasks.filter(t=>t.s==='done').length,ms=S.tasks.filter(t=>t.s==='missed').length;
 return`<div class="card"><h2>Completion rate</h2><div class="nums"><div><small>Done</small><b>${all?Math.round(dn/all*100):0}%</b></div><div><small>Missed</small><b>${ms}</b></div><div><small>Earned</small><b>${$$(tot().e)}</b></div></div><h3>Tasks done, last 7 days</h3><svg viewBox="0 0 280 110" width="100%" role="img" aria-label="Tasks done per day">${v.map((x,i)=>`<rect x="${i*40+8}" y="${90-x/mx*80}" width="26" height="${x/mx*80}" rx="3" fill="var(--ac)"/><text x="${i*40+21}" y="104" font-size="9" text-anchor="middle" fill="var(--mut)">${ds[i].slice(8)}</text><text x="${i*40+21}" y="${84-x/mx*80}" font-size="9" text-anchor="middle" fill="var(--ink)">${x||''}</text>`).join('')}</svg></div>`},
 auto(){const L=[['rs','Auto-reschedule tasks','Unfinished tasks from earlier days move to today.'],['rm','Remind me at task time','Shows an alert while LifeOS is open.'],['pay','Track work payments','Nudges you when wages are still owed.'],['ov','Adjust budget if overspend','Warns you when spending passes your limit.']];return`<div class="card">${L.map(([k,a,b])=>`<label class="tg"><span><b>${a}</b><br><small class="note">${b}</small></span><input type="checkbox" data-a="au" data-k="${k}" ${S.auto[k]?'checked':''}></label>`).join('')}</div>`},
-data(){return`<div class="card"><h2>Offline and backup</h2><p><b>${navigator.onLine?'Online':'Offline'}</b>. Your records are saved on this device. The local AI model needs internet for its first download; after it is cached, it can be reused without downloading it again. Export a backup to keep a separate copy.</p><div class="f"><button class="bt" data-a="ex">Export backup</button><button class="bt gh" data-a="im">Import backup</button><button class="bt gh" data-a="rs">Erase everything</button></div><input type="file" id="fi" accept=".json" hidden><p class="note" id="dm"></p></div>`}};
+data(){const u=window.lifeOSAuthUser||{},st=window.lifeOSDriveStatusText||'Google Drive is not connected.';return '<div class="card"><h2>Account</h2><p>Signed in as <b>'+E(u.email||u.displayName||'Google account')+'</b>.</p><div class="f"><button class="bt gh" data-a="signout">Sign out</button></div><h2>Google Drive storage</h2><p>LifeOS keeps a local copy for offline use and can sync a copy into a visible <b>LifeOS</b> folder in your Google Drive. It only requests permission to manage files created or opened by LifeOS, not your entire Drive.</p><div class="tip"><b>Drive status</b><br>'+E(st)+'</div><div class="f"><button class="bt" data-a="connectdrive">Connect Google Drive</button><button class="bt gh" data-a="syncdrive">Sync now</button><button class="s" data-a="pausedrive">Pause Drive sync</button></div><p class="note">Google Drive access is requested separately from sign-in. The access token stays in memory and is not saved in browser storage; reconnect after reopening LifeOS or when Google expires the token.</p></div><div class="card"><h2>Offline and backup</h2><p><b>'+(navigator.onLine?'Online':'Offline')+'</b>. Your records are saved on this device for offline use. Export a separate backup whenever you need one.</p><div class="f"><button class="bt" data-a="ex">Export backup</button><button class="bt gh" data-a="im">Import backup</button><button class="bt gh" data-a="rs">Erase everything</button></div><input type="file" id="fi" accept=".json" hidden><p class="note" id="dm"></p></div>'}}
 function render(){document.body.classList.toggle('chat-mode',view==='chat');document.querySelectorAll('#nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.k===view));$('ttl').textContent=(V.find(x=>x[0]===view)||[])[1];$('dt').textContent=new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'});
 $('v').innerHTML=view==='chat'?'':(VW[view]?VW[view]():'');
 const hw=$('hw');if(hw)hw.oninput=()=>$('hp').textContent=hw.value?'= '+$$(earn(+hw.value)):''}
@@ -367,7 +377,7 @@ addn:()=>{const b=val('nb').trim();if(b)go(()=>S.notes.push({id:uid(),ti:val('nt
 addsh:()=>{const x=val('si').trim();if(x)go(()=>S.shop.push({id:uid(),tx:x,c:0}))},delsh:()=>go(()=>S.shop=S.shop.filter(x=>x.id!==id)),
 addms:()=>{const x=val('m'+id).trim();if(x)go(()=>S.goals.find(g=>g.id===id).ms.push({t:x,d:0}))},delg:()=>go(()=>S.goals=S.goals.filter(x=>x.id!==id)),
 ex:()=>{const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:'application/json'}));l.download='lifeos-backup.json';l.click()},
-im:()=>$('fi').click(),rs:()=>{if(e.target.dataset.c){go(()=>S=blank());drawChat()}else{e.target.dataset.c=1;e.target.textContent='Click again to confirm'}}}[a]||(()=>{}))()};
+im:()=>$('fi').click(),connectdrive:()=>window.lifeOSConnectDrive&&window.lifeOSConnectDrive(),syncdrive:()=>window.lifeOSSyncDrive&&window.lifeOSSyncDrive(true),pausedrive:()=>window.lifeOSPauseDrive&&window.lifeOSPauseDrive(),signout:()=>window.lifeOSSignOut&&window.lifeOSSignOut(),rs:()=>{if(e.target.dataset.c){go(()=>S=blank());drawChat()}else{e.target.dataset.c=1;e.target.textContent='Click again to confirm'}}}[a]||(()=>{}))()};
 $('v').onchange=e=>{const t=e.target,d=t.dataset,v=+t.value;
 if(d.a==='ms')go(()=>S.goals.find(g=>g.id===d.id).ms[+d.i].d=t.checked?1:0);else if(d.a==='shc')go(()=>S.shop.find(s=>s.id===d.id).c=t.checked?1:0);else if(d.a==='au')go(()=>S.auto[d.k]=t.checked?1:0);
 else if(d.meal){S.meals[d.meal]=t.value;save()}else if(t.id==='bl'&&v>0)go(()=>S.bud.limit=v);
@@ -648,6 +658,170 @@ window.loadLifeOSModel=async()=>{
   })();return loading;
 };
 
-// Load automatically. The button remains available for a manual retry.
-window.loadLifeOSModel();
-</script></body></html>
+// The authentication layer starts the local model after sign-in.
+if(window.lifeOSAuthUser)window.loadLifeOSModel();
+</script><script>
+(function(){
+  const firebaseConfig={
+    apiKey:"AIzaSyDLeM4MrsA1Q8zq7_QcQfTJKk049vOVOO4",
+    authDomain:"envizionwork.firebaseapp.com",
+    databaseURL:"https://envizionwork-default-rtdb.firebaseio.com",
+    projectId:"envizionwork",
+    storageBucket:"envizionwork.firebasestorage.app",
+    messagingSenderId:"706251024837",
+    appId:"1:706251024837:web:4c931733d3a9f430a703ac",
+    measurementId:"G-9CL929H67Z"
+  };
+  const gate=document.getElementById('authGate');
+  const authMessage=document.getElementById('authMessage');
+  const signInButton=document.getElementById('googleSignInBtn');
+  const accountChip=document.getElementById('accountChip');
+  const driveScope='https://www.googleapis.com/auth/drive.file';
+  const legacyMarker='lifeos-v2-legacy-migrated';
+  let auth=null,activeUid=null,driveAccessToken=null,driveTokenExpiresAt=0;
+  let driveFolderId=null,driveFileId=null,driveSyncTimer=null,driveSyncBusy=false,driveSyncPending=false;
+  let driveStatusText='Google Drive is not connected.';
+  function setDriveStatus(value){
+    driveStatusText=value;window.lifeOSDriveStatusText=value;
+    if(typeof view!=='undefined'&&view==='data'&&typeof render==='function')render();
+  }
+  function setAuthMessage(value){if(authMessage)authMessage.textContent=value;}
+  function normaliseData(value){
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('The saved data is not a valid LifeOS backup.');
+    const out=Object.assign(blank(),value);
+    ['tasks','shifts','pays','goals','notes','shop','chat'].forEach(k=>{if(!Array.isArray(out[k]))out[k]=[];});
+    if(!out.meals||typeof out.meals!=='object'||Array.isArray(out.meals))out.meals={};
+    if(!out.bud||typeof out.bud!=='object')out.bud={limit:1500,ex:[]};
+    if(!Array.isArray(out.bud.ex))out.bud.ex=[];
+    if(!out.auto||typeof out.auto!=='object')out.auto={rs:1,rm:1,pay:1,ov:0};
+    if(!out.flex||!Array.isArray(out.flex.sections))out.flex={sections:[]};
+    if(out.job){if(!Array.isArray(out.job.schedule))out.job.schedule=[];if(out.job.overtimeConfigured===undefined){out.job.overtimeConfigured=false;out.job.thr=null;out.job.frac=null;}}
+    return out;
+  }
+  function hasLocalRecords(data){return !!(data.tasks?.length||data.shifts?.length||data.pays?.length||data.goals?.length||data.notes?.length||data.shop?.length||data.bud?.ex?.length||data.flex?.sections?.length);}
+  function persistForCurrentUser(){if(!AUTH_USER)return;try{localStorage.setItem('lifeos-v2:'+AUTH_USER.uid,JSON.stringify(S));}catch(e){}}
+  function loadUserData(user){
+    const key='lifeos-v2:'+user.uid;let raw=localStorage.getItem(key),migrated=false;
+    if(!raw&&localStorage.getItem(legacyMarker)!=='1'){raw=localStorage.getItem('lifeos-v2');if(raw)migrated=true;localStorage.setItem(legacyMarker,'1');}
+    try{S=normaliseData(raw?JSON.parse(raw):blank());if(migrated&&!S._updatedAt)S._updatedAt=new Date().toISOString();if(migrated)persistForCurrentUser();}
+    catch(err){S=blank();toast('A local data file could not be read. Your previous browser backup was left untouched.',1);}
+    H.length=0;driveFolderId=null;driveFileId=null;
+  }
+  async function signIn(){
+    signInButton.disabled=true;setAuthMessage('Opening Google sign-in…');
+    try{const provider=new firebase.auth.GoogleAuthProvider();provider.setCustomParameters({prompt:'select_account'});await auth.signInWithPopup(provider);setAuthMessage('Signed in. Loading your LifeOS account…');}
+    catch(err){setAuthMessage('Sign-in failed: '+(err.message||String(err)));}
+    finally{signInButton.disabled=false;}
+  }
+  async function signOut(){try{await auth.signOut();}catch(err){toast('Could not sign out: '+(err.message||String(err)),1);}}
+  function pauseDrive(){driveAccessToken=null;driveTokenExpiresAt=0;setDriveStatus('Drive sync is paused on this device. Your local records are unchanged.');toast('Drive sync paused. Your data remains on this device.');}
+  function scheduleDriveSync(){
+    if(!AUTH_USER||!driveAccessToken)return;
+    if(Date.now()>=driveTokenExpiresAt){driveAccessToken=null;setDriveStatus('Google Drive permission expired. Reconnect Drive to sync again.');return;}
+    clearTimeout(driveSyncTimer);driveSyncTimer=setTimeout(()=>syncDrive(false),1400);
+  }
+  async function driveApi(url,options){
+    if(!driveAccessToken||Date.now()>=driveTokenExpiresAt)throw new Error('Google Drive access has expired. Reconnect Google Drive.');
+    const opts=options||{},response=await fetch(url,Object.assign({},opts,{headers:Object.assign({'Authorization':'Bearer '+driveAccessToken},opts.headers||{})}));
+    const text=await response.text();
+    if(!response.ok){let message=text;try{const parsed=JSON.parse(text);message=parsed.error?.message||message;}catch(e){}throw new Error('Google Drive '+response.status+': '+message.slice(0,260));}
+    if(!text)return null;
+    try{return JSON.parse(text);}catch(e){throw new Error('Google Drive returned an unreadable response.');}
+  }
+  async function ensureDriveFolder(){
+    if(driveFolderId)return driveFolderId;
+    const q="name='LifeOS' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+    const found=await driveApi('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&spaces=drive&pageSize=100&fields=files(id,name)');
+    if(found.files&&found.files.length){driveFolderId=found.files[0].id;return driveFolderId;}
+    const created=await driveApi('https://www.googleapis.com/drive/v3/files?fields=id,name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'LifeOS',mimeType:'application/vnd.google-apps.folder'})});
+    if(!created?.id)throw new Error('Google Drive did not create the LifeOS folder.');
+    driveFolderId=created.id;return driveFolderId;
+  }
+  async function findDriveDataFile(folderId){
+    if(driveFileId)return {id:driveFileId};
+    const q="'"+folderId+"' in parents and name='LifeOS Data.json' and trashed=false";
+    const result=await driveApi('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&spaces=drive&pageSize=100&fields=files(id,name,modifiedTime)');
+    if(result.files&&result.files.length){driveFileId=result.files[0].id;return result.files[0];}
+    return null;
+  }
+  async function downloadDriveData(fileId){
+    const response=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?alt=media',{headers:{'Authorization':'Bearer '+driveAccessToken},cache:'no-store'});
+    const text=await response.text();if(!response.ok)throw new Error('Could not read the LifeOS Drive file ('+response.status+').');
+    let parsed;try{parsed=JSON.parse(text);}catch(e){throw new Error('The LifeOS Drive file is not valid JSON. Your local copy was not changed.');}
+    return normaliseData(parsed);
+  }
+  async function createDriveDataFile(folderId,payload){
+    const boundary='lifeos_'+Math.random().toString(16).slice(2);
+    const metadata=JSON.stringify({name:'LifeOS Data.json',mimeType:'application/json',parents:[folderId]});
+    const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+metadata+'\r\n--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+payload+'\r\n--'+boundary+'--';
+    const response=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime',{method:'POST',headers:{'Authorization':'Bearer '+driveAccessToken,'Content-Type':'multipart/related; boundary='+boundary},body});
+    const text=await response.text();if(!response.ok)throw new Error('Could not create the LifeOS Drive backup ('+response.status+').');
+    const result=JSON.parse(text);driveFileId=result.id||null;return result;
+  }
+  async function updateDriveDataFile(fileId,payload){
+    const response=await fetch('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(fileId)+'?uploadType=media&fields=id,name,modifiedTime',{method:'PATCH',headers:{'Authorization':'Bearer '+driveAccessToken,'Content-Type':'application/json'},body:payload});
+    const text=await response.text();if(!response.ok)throw new Error('Could not update the LifeOS Drive backup ('+response.status+').');
+    return text?JSON.parse(text):null;
+  }
+  async function syncDrive(manual){
+    if(!AUTH_USER){toast('Sign in before connecting Google Drive.',1);return;}
+    if(!driveAccessToken||Date.now()>=driveTokenExpiresAt){driveAccessToken=null;setDriveStatus('Google Drive is not connected or its permission has expired.');if(manual)toast('Connect Google Drive first.',1);return;}
+    if(driveSyncBusy){driveSyncPending=true;return;}
+    driveSyncBusy=true;setDriveStatus('Syncing your LifeOS data with Google Drive…');
+    try{
+      const folderId=await ensureDriveFolder(),file=await findDriveDataFile(folderId);let resultType='uploaded';
+      if(file){
+        const remote=await downloadDriveData(file.id),localTime=Date.parse(S._updatedAt||'')||0,remoteTime=Date.parse(remote._updatedAt||'')||0;
+        if(remoteTime>localTime||(!hasLocalRecords(S)&&!localTime)){
+          S=remote;persistForCurrentUser();H.length=0;if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();resultType='restored';
+        }else{
+          if(!S._updatedAt)S._updatedAt=new Date().toISOString();
+          await updateDriveDataFile(file.id,JSON.stringify(Object.assign({},S,{_driveSchemaVersion:1})));persistForCurrentUser();
+        }
+      }else{
+        if(!S._updatedAt)S._updatedAt=new Date().toISOString();
+        const created=await createDriveDataFile(folderId,JSON.stringify(Object.assign({},S,{_driveSchemaVersion:1})));
+        if(!created?.id)throw new Error('LifeOS could not confirm that the Drive file was created.');
+        persistForCurrentUser();
+      }
+      setDriveStatus('Connected · last synced '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+' · LifeOS folder in your Drive.');
+      if(manual)toast(resultType==='restored'?'Restored the newer Drive copy to this device.':'LifeOS data synced with Google Drive.');
+    }catch(err){const message=err.message||String(err);setDriveStatus('Sync issue: '+message);toast('Drive sync failed: '+message,1);}
+    finally{driveSyncBusy=false;if(driveSyncPending){driveSyncPending=false;scheduleDriveSync();}}
+  }
+  async function connectDrive(){
+    if(!auth.currentUser){toast('Sign in before connecting Google Drive.',1);return;}
+    setDriveStatus('Requesting permission to store LifeOS files in your Drive…');
+    try{
+      const provider=new firebase.auth.GoogleAuthProvider();provider.addScope(driveScope);provider.setCustomParameters({prompt:'consent',login_hint:auth.currentUser.email||''});
+      const result=await auth.currentUser.reauthenticateWithPopup(provider),credential=firebase.auth.GoogleAuthProvider.credentialFromResult(result);
+      if(!credential||!credential.accessToken)throw new Error('Google did not return a Drive access token. Check that Google sign-in is enabled and the Drive API is enabled for this project.');
+      driveAccessToken=credential.accessToken;driveTokenExpiresAt=Date.now()+3500*1000;driveFolderId=null;driveFileId=null;
+      await syncDrive(true);
+    }catch(err){setDriveStatus('Drive connection was not completed: '+(err.message||String(err)));toast('Google Drive connection failed: '+(err.message||String(err)),1);}
+  }
+  window.lifeOSAuthUser=null;window.lifeOSDriveStatusText=driveStatusText;
+  window.lifeOSScheduleDriveSync=scheduleDriveSync;window.lifeOSConnectDrive=connectDrive;
+  window.lifeOSSyncDrive=syncDrive;window.lifeOSPauseDrive=pauseDrive;window.lifeOSSignOut=signOut;
+  accountChip.addEventListener('click',()=>{view='data';render();});
+  signInButton.addEventListener('click',signIn);
+  try{
+    if(!window.firebase)throw new Error('Firebase did not load. Check your internet connection and refresh LifeOS.');
+    if(!firebase.apps.length)firebase.initializeApp(firebaseConfig);
+    auth=firebase.auth();auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(err=>setAuthMessage('Could not save your sign-in session: '+(err.message||String(err))));
+    auth.onAuthStateChanged(user=>{
+      if(!user){
+        if(activeUid){AUTH_USER=null;S=blank();H.length=0;driveAccessToken=null;driveTokenExpiresAt=0;driveFolderId=null;driveFileId=null;activeUid=null;}
+        window.lifeOSAuthUser=null;accountChip.hidden=true;gate.hidden=false;signInButton.disabled=false;setAuthMessage('Sign in with Google to open your LifeOS account.');return;
+      }
+      if(activeUid===user.uid){AUTH_USER=user;window.lifeOSAuthUser=user;accountChip.textContent=user.displayName||user.email||'Account';accountChip.hidden=false;gate.hidden=true;return;}
+      AUTH_USER=user;activeUid=user.uid;loadUserData(user);window.lifeOSAuthUser=user;
+      accountChip.textContent=user.displayName||user.email||'Account';accountChip.hidden=false;gate.hidden=true;
+      setDriveStatus('Not connected. Your data is saved locally on this device.');
+      if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();
+      setTimeout(()=>{if(window.loadLifeOSModel)window.loadLifeOSModel();},300);
+    });
+  }catch(err){gate.hidden=false;signInButton.disabled=true;setAuthMessage('Firebase setup error: '+(err.message||String(err)));}
+})();
+</script>
+</body></html>
