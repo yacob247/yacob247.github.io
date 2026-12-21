@@ -96,18 +96,15 @@ body:not(.chat-mode) .chatp{display:none}
 .account-chip{max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#f4f6fc;color:#24365e;border-color:#d9e1f4}
 @media(max-width:1000px){.account-chip{max-width:145px;font-size:11px;padding:6px 8px}}
 </style><style id="lifeos-rich-chat">
-/* Safe, responsive rich-text rendering for LifeOS chat. */
+/* Rich text for assistant messages. Output markup is generated only by the renderer below. */
 .ms .m.a{white-space:normal;overflow-wrap:anywhere}
 .md-content{min-width:0;line-height:1.65}
-.md-content>:first-child{margin-top:0}
-.md-content>:last-child{margin-bottom:0}
-.md-content p{margin:.15em 0 .85em}
+.md-content>:first-child{margin-top:0}.md-content>:last-child{margin-bottom:0}
+.md-content p{margin:.15em 0 .8em}
 .md-content h1,.md-content h2,.md-content h3,.md-content h4{font-family:inherit;color:inherit;font-weight:750;line-height:1.25;letter-spacing:-.02em;margin:1em 0 .45em}
 .md-content h1{font-size:1.55em}.md-content h2{font-size:1.3em}.md-content h3{font-size:1.12em}.md-content h4{font-size:1em}
-.md-content ul,.md-content ol{padding-left:1.5em;margin:.45em 0 .9em}
-.md-content li{padding-left:.15em;margin:.2em 0}
+.md-content ul,.md-content ol{padding-left:1.5em;margin:.45em 0 .9em}.md-content li{padding-left:.15em;margin:.2em 0}
 .md-content blockquote{margin:.65em 0;padding:.25em .9em;border-left:3px solid var(--ac);color:var(--mut);background:var(--bg);border-radius:0 9px 9px 0}
-.md-content blockquote p{margin:.25em 0}
 .md-content a{color:var(--ac);text-decoration:underline;text-underline-offset:2px}
 .md-content code{font:.88em/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--bg);border:1px solid var(--ln);border-radius:5px;padding:.12em .35em}
 .md-content pre{max-width:100%;overflow:auto;margin:.65em 0;padding:12px 14px;background:#071329;color:#e7efff;border:1px solid #29416d;border-radius:10px;white-space:pre}
@@ -115,11 +112,8 @@ body:not(.chat-mode) .chatp{display:none}
 .md-content .md-table-wrap{max-width:100%;overflow-x:auto;margin:.7em 0;border:1px solid var(--ln);border-radius:9px}
 .md-content table{border-collapse:collapse;width:100%;font-size:.92em}
 .md-content th,.md-content td{padding:7px 10px;border-bottom:1px solid var(--ln);text-align:left;vertical-align:top}
-.md-content th{background:var(--bg);font-weight:750}
-.md-content tr:last-child td{border-bottom:0}
+.md-content th{background:var(--bg);font-weight:750}.md-content tr:last-child td{border-bottom:0}
 .md-content hr{border:0;border-top:1px solid var(--ln);margin:1em 0}
-.md-content .md-task{display:inline-flex;align-items:flex-start;gap:7px}
-.md-content .md-task input{margin:.35em 0 0;accent-color:var(--ac)}
 </style><style id="lx">
 .life-header,.account-chip{background:var(--sf);color:var(--ink);border-color:var(--ln)}
 .life-feature{display:flex;gap:6px}.life-feature span{color:var(--ink);background:var(--bg);border:1px solid var(--ln);border-radius:99px;padding:6px 12px;font-size:12px;white-space:nowrap}
@@ -364,17 +358,16 @@ function renderLifeOSInlineMarkdown(value){
   let s=String(value??'');
   s=s.replace(/\x60([^\x60]+)\x60/g,(_,code)=>hold('<code>'+E(code)+'</code>'));
   s=s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi,(_,label,url)=>{
-    try{const u=new URL(url);if(!['http:','https:'].includes(u.protocol))return label;return hold('<a href="'+E(u.href)+'" target="_blank" rel="noopener noreferrer">'+renderLifeOSInlineMarkdown(label)+'</a>')}
+    try{const u=new URL(url);if(u.protocol!=='https:'&&u.protocol!=='http:')return label;return hold('<a href="'+E(u.href)+'" target="_blank" rel="noopener noreferrer">'+renderLifeOSInlineMarkdown(label)+'</a>')}
     catch{return label}
   });
-  s=s.replace(/<u>([\s\S]*?)<\/u>/gi,(_,text)=>hold('<u>'+renderLifeOSInlineMarkdown(text)+'</u>'));
   s=E(s);
   s=s.replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
   s=s.replace(/~~(.+?)~~/g,'<del>$1</del>');
   s=s.replace(/\+\+(.+?)\+\+/g,'<u>$1</u>');
   s=s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g,'$1<em>$2</em>');
   s=s.replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,!?:;])/g,'$1<em>$2</em>');
-  return s.replace(/\u0000(\d+)\u0000/g,(_,i)=>saved[Number(i)]??'');
+  return s.replace(/\u0000(\d+)\u0000/g,(_,i)=>saved[Number(i)]||'');
 }
 function renderLifeOSMarkdown(source){
   const lines=String(source??'').replace(/\r/g,'').split('\n'),out=[];
@@ -410,25 +403,14 @@ function renderLifeOSMarkdown(source){
     const bullet=/^\s*[-+*]\s+(.+)$/.exec(line),ordered=/^\s*\d+[.)]\s+(.+)$/.exec(line);
     if(bullet||ordered){
       flushParagraph();const type=ordered?'ol':'ul';if(listType&&listType!==type)flushList();if(!listType)listType=type;
-      let item=(bullet||ordered)[1],task=/^\[([ xX])\]\s*(.*)$/.exec(item);
-      listItems.push('<li>'+(task?'<label class="md-task"><input type="checkbox" disabled '+(/[xX]/.test(task[1])?'checked':'')+'>'+renderLifeOSInlineMarkdown(task[2])+'</label>':renderLifeOSInlineMarkdown(item))+'</li>');continue;
+      listItems.push('<li>'+renderLifeOSInlineMarkdown((bullet||ordered)[1])+'</li>');continue;
     }
     flushList();paragraph.push(trim);
   }
   flush();return out.join('');
 }
-function lifeOSRenderStreamingText(value){
-  const box=$('ms');if(!box)return;
-  let node=$('lifeos-live-response');
-  if(!node){node=document.createElement('div');node.id='lifeos-live-response';node.className='m a';box.append(node)}
-  node.innerHTML='<div class="md-content">'+renderLifeOSMarkdown(value)+'</div>';
-  box.scrollTop=box.scrollHeight;
-}
-function lifeOSClearStreamingText(){document.getElementById('lifeos-live-response')?.remove()}
-window.lifeOSRenderStream=lifeOSRenderStreamingText;
-window.lifeOSClearStream=lifeOSClearStreamingText;
 
-function drawChat(){if(!S.chat.length)S.chat=[{w:'a',t:'Hi, I’m LifeOS. Tell me what’s happening or what you want to achieve. I can organise your plans, keep your records up to date and help you follow through.'}];$('ms').innerHTML=S.chat.map(c=>`<div class="m ${c.w}"><div class="md-content">${renderLifeOSMarkdown(c.t)}</div></div>`).join('');$('ms').scrollTop=1e9}
+function drawChat(){if(!S.chat.length)S.chat=[{w:'a',t:'Hi, I’m LifeOS. Tell me what’s happening or what you want to achieve. I can organise your plans, keep your records up to date and help you follow through.'}];$('ms').innerHTML=S.chat.map(c=>`<div class="m ${c.w}"><div class="md-content">${c.w==='a'?renderLifeOSMarkdown(c.t):E(c.t)}</div></div>`).join('');$('ms').scrollTop=1e9}
 let queuedMessages=[],chatProcessing=false;
 async function handleChat(v){
   queuedMessages.push(v);
@@ -670,94 +652,46 @@ const LIFEOS_TOOLS=[...(window.LIFEOS_EXTRA_TOOLS||[]),
  {type:'function',function:{name:'add_expense',description:'Record an expense the user says they have spent.',parameters:{type:'object',properties:{amount:{type:'number'},description:{type:'string'},date:{type:'string'}},required:['amount','description']}}},
  {type:'function',function:{name:'set_monthly_budget',description:'Set the monthly spending budget to the amount the user specified.',parameters:{type:'object',properties:{monthly_limit:{type:'number'}},required:['monthly_limit']}}},
  {type:'function',function:{name:'create_goal',description:'Create a personal goal. For a savings goal, include target_amount. Do not invent a due date.',parameters:{type:'object',properties:{title:{type:'string'},target_amount:{type:'number'},due_date:{type:'string'}},required:['title']}}},
- {type:'function',function:{name:'log_savings',description:'Add money the user says they have saved to an existing savings goal.',parameters:{type:'object',properties:{amount:{type:'number'},goal:
-function buildLifeOSPromptContext(ctx,userText){
-  const q=String(userText||'').toLowerCase();
-  const academic=/\b(university|uni|college|degree|course|study|education|academic|semester|enrol|enroll|application|computer science|unsw|uts)\b/.test(q);
-  const tasksIntent=academic||/\b(task|plan|schedule|timetable|routine|calendar|today|tomorrow|deadline|focus|priority)\b/.test(q);
-  const workIntent=tasksIntent||/\b(work|shift|job|wage|pay|payment|roster|employer|hours)\b/.test(q);
-  const moneyIntent=/\b(money|budget|spend|expense|saving|savings|earned|owed|payment|wage|pay|income)\b/.test(q);
-  const goalIntent=academic||/\b(goal|progress|target|milestone|project|focus|priority)\b/.test(q);
-  const notesIntent=academic||/\b(note|remember|saved|previous|details|idea|university|study)\b/.test(q);
-  const mealsIntent=/\b(meal|food|shopping|groceries|dinner)\b/.test(q);
-  const today=ctx.today;
-  const upcoming=(ctx.tasks||[]).filter(t=>!t.date||t.date>=today).sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||String(a.time||'').localeCompare(String(b.time||''))).slice(0,18);
-  const out={today,overview:{totalTasks:(ctx.tasks||[]).length,pendingTasks:(ctx.tasks||[]).filter(t=>t.status==='pending').length,missedTasks:(ctx.tasks||[]).filter(t=>t.status==='missed').length,goalsCount:(ctx.goals||[]).length,savedNotesCount:(ctx.notes||[]).length}};
-  if(tasksIntent)out.upcomingTasks=upcoming;
-  if(workIntent&&ctx.work)out.work={employer:ctx.work.employer,manager:ctx.work.manager||null,hourlyRate:ctx.work.hourlyRate,recurringSchedule:(ctx.work.recurringSchedule||[]).slice(0,7)};
-  if(goalIntent)out.goals=(ctx.goals||[]).slice(0,10).map(g=>({...g,milestones:(g.milestones||[]).slice(0,6)}));
-  if(moneyIntent){out.wages=ctx.wages?{earned:ctx.wages.earned,received:ctx.wages.received,owed:ctx.wages.owed,shifts:(ctx.wages.shifts||[]).slice(-8),payments:(ctx.wages.payments||[]).slice(-8)}:undefined;out.budget=ctx.budget?{monthlyLimit:ctx.budget.monthlyLimit,monthToDateSpent:ctx.budget.monthToDateSpent,recentExpenses:(ctx.budget.recentExpenses||[]).slice(-8)}:undefined;}
-  if(notesIntent){const terms=q.match(/[a-z0-9]{4,}/g)||[];const notes=(ctx.notes||[]).filter(n=>academic?/university|study|degree|course|application|unsw|uts|computer science|school|college/i.test((n.title||'')+' '+(n.text||'')):terms.some(w=>((n.title||'')+' '+(n.text||'')).toLowerCase().includes(w)));out.relevantNotes=notes.slice(-5).map(n=>({title:n.title,text:String(n.text||'').slice(0,650),date:n.date}));}
-  if(academic||/\b(workspace|section|tracker|records|project)\b/.test(q)){const sections=ctx.flexibleWorkspace||[];const filtered=sections.filter(s=>{const hay=[s.name,s.description,...(s.rows||[]).map(r=>r.title+' '+JSON.stringify(r.fields||{}))].join(' ').toLowerCase();if(academic)return /university|study|education|degree|course|school|application|career|program|subject|semester|academic|computer science|unsw|uts/i.test(hay);const terms=q.match(/[a-z0-9]{4,}/g)||[];return terms.some(w=>hay.includes(w));}).slice(0,4);out.relevantWorkspace=filtered.map(s=>({name:s.name,description:String(s.description||'').slice(0,250),rows:(s.rows||[]).slice(0,12).map(r=>({title:r.title,fields:Object.fromEntries(Object.entries(r.fields||{}).slice(0,8))}))}));}
-  if(mealsIntent){out.shopping=(ctx.shopping||[]).slice(0,25);out.meals=ctx.meals||{};}
-  return out;
+ {type:'function',function:{name:'log_savings',description:'Add money the user says they have saved to an existing savings goal.',parameters:{type:'object',properties:{amount:{type:'number'},goal:{type:'string'}},required:['amount']}}},
+ {type:'function',function:{name:'save_note',description:'Save a note or idea supplied by the user.',parameters:{type:'object',properties:{text:{type:'string'},title:{type:'string'}},required:['text']}}},
+ {type:'function',function:{name:'add_shopping_items',description:'Add one or more items to the shopping list.',parameters:{type:'object',properties:{items:{type:'array',items:{type:'string'}}},required:['items']}}},
+ {type:'function',function:{name:'mark_shopping_item',description:'Mark a matching shopping list item as bought or not bought.',parameters:{type:'object',properties:{item:{type:'string'},bought:{type:'boolean'}},required:['item']}}},
+ {type:'function',function:{name:'set_meal',description:'Set a meal for one weekday in the weekly meal planner.',parameters:{type:'object',properties:{day:{type:'string'},meal:{type:'string'}},required:['day','meal']}}},
+ {type:'function',function:{name:'get_schedule',description:'Read the tasks for a date. Omit date for today.',parameters:{type:'object',properties:{date:{type:'string'}}}}},
+ {type:'function',function:{name:'get_life_summary',description:'Read a summary of tasks, goal progress, earnings, payments, amounts owed and monthly spending.',parameters:{type:'object',properties:{}}}},
+ {type:'function',function:{name:'undo_last_change',description:'Undo the most recent LifeOS data change when the user explicitly requests undo.',parameters:{type:'object',properties:{}}}}
+];
+
+// Large model assets are cached as Blobs in IndexedDB. Cache Storage is used only
+// as a fallback if the browser refuses an IndexedDB write (for example, quota limits).
+let modelDbPromise=null;
+function openModelDb(){
+  if(modelDbPromise)return modelDbPromise;
+  modelDbPromise=new Promise((resolve,reject)=>{
+    if(!('indexedDB' in window)){reject(new Error('IndexedDB is unavailable'));return;}
+    const req=indexedDB.open('lifeos-lfm3-model-cache',1);
+    req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains('assets'))db.createObjectStore('assets',{keyPath:'url'});};
+    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error||new Error('Could not open IndexedDB'));
+  });
+  return modelDbPromise;
 }
-window.lifeOSAgentTurn=async(userText)=>{
-  const fullContext=window.lifeOSGetContext();
-  const ctx=buildLifeOSPromptContext(fullContext,userText);
-  const system=[
-    "You are LifeOS, the user's private personal AI assistant. Speak naturally, empathetically and concisely. The user should never need to learn command phrases. Understand ordinary language and use relevant saved context rather than asking the user to repeat it.",
-    "",
-    "CORE RULES:",
-    "- For any change to tasks, schedule, work records, wages, payments, spending, budget, goals, savings, notes, shopping, meals or workspace records, use the matching tool. Never claim a change happened unless a tool returned success.",
-    "- Complete multiple clearly requested actions in the same turn when safe.",
-    "- Do not invent dates, times, wage rates, overtime rules, amounts or personal facts. Ask one concise clarification only when essential information is missing.",
-    "- A repeating weekly roster is different from a completed shift: use set_recurring_work_schedule for regular weekdays and start/end times. Use log_work_shift only for work already completed.",
-    "- Never invent overtime rules. Distinguish wages earned, payments received and amounts outstanding.",
-    "- For existing records, use update_record to edit and delete_record to remove; preserve fields the user did not ask to change.",
-    "- The flexible workspace is open-ended: create sections and rows with any fields needed, create missing sections automatically, update rather than duplicate, and remove only the specific content the user asks to delete.",
-    "- Do not mark tasks done/missed or delete/reset records unless the user clearly requests it.",
-    "- There is no live web search, external messaging, connected calendar account or background integration in this build. Do not claim otherwise.",
-    "- If no tool is needed, answer conversationally. Do not display tool names or command syntax.",
-    "",
-    "Current LifeOS context (only the parts relevant to this request):",
-    JSON.stringify(ctx)
-  ].join("\n");
-  const recent=(window.lifeOSChatMessages?.()||[]).slice(isLifeOSMobile?-6:-8);
-  const messages=[{role:'system',content:system},...recent];
-  const needsAction=/\b(add|create|save|record|log|mark|complete|delete|remove|update|set|reschedule|move|change|cancel)\b/i.test(userText);
-  const isDetailed=/\b(plan|schedule|roadmap|routine|timetable|step[- ]by[- ]step|comprehensive|detailed|full|organis[ez])\b/i.test(userText);
-  const maxNewTokens=/\b(comprehensive|extensive|full|step[- ]by[- ]step|roadmap)\b/i.test(userText)?1024:(isDetailed?704:320);
-  const generationOptions=allowStream=>{
-    const options={max_new_tokens:maxNewTokens,do_sample:false,repetition_penalty:1.08,tokenizer_encode_kwargs:{enable_thinking:false},tools:LIFEOS_TOOLS};
-    if(allowStream&&typeof TextStreamer==='function'&&generator.tokenizer){
-      let streamed='';
-      options.streamer=new TextStreamer(generator.tokenizer,{skip_prompt:true,skip_special_tokens:true,callback_function:chunk=>{
-        streamed+=chunk;
-        if(/<tool_call>|<function=|<parameter=|<think>|<\|/i.test(streamed)){window.lifeOSClearStream?.();return;}
-        window.lifeOSRenderStream?.(cleanAssistantText(streamed));
-      }});
-    }
-    return options;
-  };
-  const generate=async allowStream=>{
-    try{return await generator(messages,generationOptions(allowStream))}
-    catch(error){window.lifeOSClearStream?.();throw error}
-  };
-  let out=await generate(!needsAction);
-  for(let round=0;round<3;round++){
-    const assistant=getLastMessage(out);
-    const calls=parseLooseToolCalls(assistant).map(normaliseToolCall).filter(c=>c.function.name);
-    if(!calls.length){
-      const answer=cleanAssistantText(assistant.content);
-      window.lifeOSClearStream?.();
-      return answer||'I’m here. Tell me a little more about what you need.';
-    }
-    window.lifeOSClearStream?.();
-    const assistantForHistory={role:'assistant',content:cleanAssistantText(assistant.content),tool_calls:calls};
-    messages.push(assistantForHistory);
-    for(const call of calls){
-      let result;
-      try{result=window.lifeOSRunTool(call.function.name,call.function.arguments)}
-      catch(err){result='The action failed: '+(err?.message||String(err))}
-      messages.push({role:'tool',tool_call_id:call.id,content:String(result)});
-    }
-    out=await generate(true);
-  }
-  const last=getLastMessage(out),answer=cleanAssistantText(last.content)||'I have processed the available updates.';
-  window.lifeOSClearStream?.();
-  return answer;
-};ModelCacheFallback=true;}
+function idbRead(url){return openModelDb().then(db=>new Promise((resolve,reject)=>{const tx=db.transaction('assets','readonly'),r=tx.objectStore('assets').get(url);r.onsuccess=()=>resolve(r.result||null);r.onerror=()=>reject(r.error);}));}
+function idbWrite(row){return openModelDb().then(db=>new Promise((resolve,reject)=>{const tx=db.transaction('assets','readwrite');tx.objectStore('assets').put(row);tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error||new Error('IndexedDB write failed'));tx.onabort=()=>reject(tx.error||new Error('IndexedDB write aborted'));}));}
+const lifeOSModelCache={
+  async match(url){
+    const key=typeof url==='string'?url:url?.url;if(!key||!key.startsWith(R2_MODEL_HOST))return undefined;
+    try{const row=await idbRead(key);if(row?.blob)return new Response(row.blob,{status:row.status||200,headers:row.headers||[]});}catch(e){console.warn('LifeOS IndexedDB cache read failed',e);}
+    try{if('caches' in window){const c=await caches.open('lifeos-lfm3-fallback-v1');return await c.match(key)||undefined;}}catch(e){console.warn('LifeOS fallback cache read failed',e);}
+    return undefined;
+  },
+  async put(url,response){
+    const key=typeof url==='string'?url:url?.url;if(!key||!key.startsWith(R2_MODEL_HOST))return;
+    try{
+      const copy=response.clone(),blob=await copy.blob();
+      await idbWrite({url:key,blob,headers:Array.from(copy.headers.entries()),status:copy.status||200,storedAt:Date.now()});
+    }catch(e){
+      window.lifeOSModelCacheFallback=true;console.warn('LifeOS IndexedDB write failed; using Cache Storage fallback',e);
+      try{if('caches' in window){const c=await caches.open('lifeos-lfm3-fallback-v1');await c.put(key,response.clone());}else{window.lifeOSModelCacheFallback=true;}}catch(f){console.warn('LifeOS cache fallback failed',f);window.lifeOSModelCacheFallback=true;}
     }
   }
 };
@@ -800,6 +734,48 @@ function normaliseToolCall(call){
 function cleanAssistantText(value){return String(value||'').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi,'').replace(/<tool_call>[\s\S]*?<\/tool_call>/gi,'').replace(/<\|im_(?:end|start)\|>/g,'').trim();}
 function escapeHtml(v){return String(v).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 
+function compactLifeOSContext(ctx,userText){
+  const q=String(userText||'').toLowerCase();
+  const academic=/\b(university|uni|college|degree|course|study|education|academic|semester|enrol|enroll|application|computer science|unsw|uts)\b/.test(q);
+  const wantsTasks=academic||/\b(task|plan|schedule|timetable|routine|calendar|today|tomorrow|deadline|focus|priority)\b/.test(q);
+  const wantsMoney=/\b(money|budget|spend|expense|saving|savings|earned|owed|payment|wage|pay|income|work|shift|job|roster)\b/.test(q);
+  const wantsGoals=academic||/\b(goal|progress|target|milestone|project|focus|priority)\b/.test(q);
+  const wantsNotes=academic||/\b(note|remember|saved|previous|details|idea|university|study)\b/.test(q);
+  const out={today:ctx.today,counts:{tasks:(ctx.tasks||[]).length,goals:(ctx.goals||[]).length,notes:(ctx.notes||[]).length}};
+  if(wantsTasks)out.tasks=(ctx.tasks||[]).filter(t=>!t.date||t.date>=ctx.today).slice(-18);
+  if(wantsGoals)out.goals=(ctx.goals||[]).slice(-8).map(g=>({...g,milestones:(g.milestones||[]).slice(0,8)}));
+  if(wantsMoney){out.work=ctx.work||null;out.wages=ctx.wages?{earned:ctx.wages.earned,received:ctx.wages.received,owed:ctx.wages.owed,shifts:(ctx.wages.shifts||[]).slice(-8),payments:(ctx.wages.payments||[]).slice(-8)}:null;out.budget=ctx.budget?{monthlyLimit:ctx.budget.monthlyLimit,monthToDateSpent:ctx.budget.monthToDateSpent,recentExpenses:(ctx.budget.recentExpenses||[]).slice(-8)}:null;}
+  if(wantsNotes){const terms=q.match(/[a-z0-9]{4,}/g)||[];const ns=(ctx.notes||[]).filter(n=>academic?/university|study|degree|course|application|unsw|uts|computer science|school|college/i.test((n.title||'')+' '+(n.text||'')):terms.some(w=>((n.title||'')+' '+(n.text||'')).toLowerCase().includes(w)));out.relevantNotes=ns.slice(-6).map(n=>({title:n.title,text:String(n.text||'').slice(0,600),date:n.date}));}
+  if(academic||/\b(workspace|section|tracker|records|project)\b/.test(q)){const sections=ctx.flexibleWorkspace||[];out.relevantWorkspace=sections.filter(s=>{const text=[s.name,s.description,...(s.rows||[]).map(r=>r.title+' '+JSON.stringify(r.fields||{}))].join(' ').toLowerCase();return academic?/university|study|education|degree|course|school|application|career|program|subject|semester|academic|computer science|unsw|uts/i.test(text):(q.match(/[a-z0-9]{4,}/g)||[]).some(w=>text.includes(w));}).slice(0,4).map(s=>({name:s.name,description:s.description,rows:(s.rows||[]).slice(0,10).map(r=>({title:r.title,fields:Object.fromEntries(Object.entries(r.fields||{}).slice(0,8))}))}));}
+  if(/\b(meal|food|shopping|groceries|dinner)\b/.test(q)){out.shopping=(ctx.shopping||[]).slice(0,20);out.meals=ctx.meals||{};}
+  return out;
+}
+
+window.lifeOSAgentTurn=async(userText)=>{
+  const ctx=compactLifeOSContext(window.lifeOSGetContext(),userText);
+  const system=`You are LifeOS, the user's private personal AI assistant. Speak naturally like a helpful ChatGPT conversation, not like a command parser. The user should never need to learn command phrases or navigate modules to ask for normal tasks. Understand ordinary language, ask one concise clarification only when essential information is missing, and use the available tools to update or retrieve LifeOS records.\n\nCORE RULES:\n- For any change to tasks, schedule, work records, wages, payments, spending, budget, goals, savings, notes, shopping, or meals, use the matching tool. Never claim a change happened unless a tool returned success.\n- When the user asks for more than one clear thing, complete each relevant action in the same turn when safe.\n- Do not invent dates, times, wage rates, overtime rules, amounts, expenses, or personal facts. Ask if essential details are missing.\n- A repeating weekly roster is different from a completed shift: use set_recurring_work_schedule for regular weekdays and start/end times. No exact dates are needed for recurring schedules. Use log_work_shift only for work already completed; overnight shifts such as 8 pm to 2 am are valid.\n- Never invent overtime rules. If the user has not supplied them, leave overtime unconfigured and use the base hourly rate for estimates. Save manager names when supplied.\n- For existing built-in records (tasks, shifts, payments, expenses, goals, notes and shopping), use update_record to edit and delete_record to remove; preserve fields the user did not ask to change.\\n- The flexible workspace is open-ended: create sections and rows with any fields needed, create missing sections automatically, update existing rows rather than duplicate them, organise/group/sort when asked, expand details on request, and remove only the specific content the user asks to delete.\n- Do not mark tasks done/missed unless the user clearly says so. Do not silently delete or reset records.\n- Distinguish wages earned, payments received, and amounts outstanding. Calculate only from saved pay settings.\n- You can only use the tools listed. There is no live web search, external messaging, calendar account, or background system integration connected in this build. Do not claim otherwise; answer honestly and keep the conversation natural.\n- If no tool is needed, answer conversationally and concisely. Do not display tool names, command syntax, or an example command list.\n\nCurrent local date: ${ctx.today}.\nCurrent LifeOS data (private browser data): ${JSON.stringify(ctx)}`;
+  const recent=(window.lifeOSChatMessages?.()||[]).slice(isLifeOSMobile?-6:-12);
+  let messages=[{role:'system',content:system},...recent];
+ let out=await generator(messages,{max_new_tokens:(/\b(comprehensive|extensive|full|step[- ]by[- ]step|roadmap)\b/i.test(userText)?1024:512),do_sample:false,repetition_penalty:1.1,tokenizer_encode_kwargs:{enable_thinking:false},tools:LIFEOS_TOOLS});
+  for(let round=0;round<3;round++){
+    const assistant=getLastMessage(out);
+    const calls=parseLooseToolCalls(assistant).map(normaliseToolCall).filter(c=>c.function.name);
+    if(!calls.length){
+      let answer=cleanAssistantText(assistant.content);
+      return answer||'I’m here. Tell me a little more about what you need.';
+    }
+    const assistantForHistory={role:'assistant',content:cleanAssistantText(assistant.content),tool_calls:calls};
+    messages.push(assistantForHistory);
+    for(const call of calls){
+      let result;
+      try{result=window.lifeOSRunTool(call.function.name,call.function.arguments)}
+      catch(err){result='The action failed: '+(err?.message||String(err))}
+      messages.push({role:'tool',tool_call_id:call.id,content:String(result)});
+    }
+  out=await generator(messages,{max_new_tokens:(/\b(comprehensive|extensive|full|step[- ]by[- ]step|roadmap)\b/i.test(userText)?1024:512),do_sample:false,repetition_penalty:1.1,tokenizer_encode_kwargs:{enable_thinking:false},tools:LIFEOS_TOOLS});
+  }
+  const last=getLastMessage(out);return cleanAssistantText(last.content)||'I have processed the available updates.';
+};
 
 window.loadLifeOSModel=async(userInitiated=false)=>{
   const status=document.getElementById('modelstatus'),detail=document.getElementById('modeldetail'),button=document.getElementById('loadai'),bar=document.querySelector('.modelbar');
@@ -819,7 +795,7 @@ window.loadLifeOSModel=async(userInitiated=false)=>{
       if(isLifeOSMobile&&navigator.deviceMemory&&navigator.deviceMemory<=3){detail.textContent='This phone reports limited memory. The model may fail to load or the browser may close the tab. Proceeding with a manual load attempt.';}
       const adapter=await navigator.gpu.requestAdapter();
       if(!adapter)throw new Error('No compatible WebGPU adapter was found on this device.');
-      const {pipeline,env,TextStreamer}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2');
+      const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2');
       env.remoteHost=R2_MODEL_HOST;env.remotePathTemplate='{model}/{file}';
       // Some Transformers.js builds have emitted a literal "{file}" segment
       // before appending the requested filename. Normalise that one known URL
