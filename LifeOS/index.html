@@ -362,7 +362,7 @@ data(){const u=window.lifeOSAuthUser||{},st=window.lifeOSDriveStatusText||'Googl
 function render(){document.body.classList.toggle('chat-mode',view==='chat');document.querySelectorAll('#nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.k===view));$('ttl').textContent=(V.find(x=>x[0]===view)||[])[1];$('dt').textContent=new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'});
 $('v').innerHTML=view==='chat'?'':(VW[view]?VW[view]():'');
 const hw=$('hw');if(hw)hw.oninput=()=>$('hp').textContent=hw.value?'= '+$$(earn(+hw.value)):''}
-addEventListener('online',()=>{toast('Back online');render()});addEventListener('offline',()=>{toast('You’re offline. Changes stay on this device.',1);render()});
+addEventListener('online',()=>{toast('Back online');render();if(window.lifeOSScheduleDriveSync)window.lifeOSScheduleDriveSync()});addEventListener('offline',()=>{toast('You’re offline. Changes stay on this device.',1);render()});
 $('v').onclick=e=>{const d=e.target.dataset,a=d.a,id=d.id,val=i=>$(i)?$(i).value:'';if(d.k){view=d.k;render();return}if(!a||a==='ms'||a==='shc'||a==='au')return;
 const T=()=>S.tasks.find(t=>t.id===id);
 ({done:()=>go(()=>T().s='done'),missed:()=>go(()=>T().s='missed'),del:()=>go(()=>S.tasks=S.tasks.filter(t=>t.id!==id)),
@@ -796,7 +796,7 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
           localStorage.setItem(legacyMarker,'1');
         }
         S=normaliseData(raw?JSON.parse(raw):blank());
-        if(migrated&&!S._updatedAt)S._updatedAt=new Date().toISOString();
+        if(hasLocalRecords(S)&&!S._updatedAt)S._updatedAt=new Date().toISOString();
       }catch(err){S=blank();toast('A local data file could not be read. Your previous browser backup was left untouched.',1);}
       dataRecord=null;
       await persistLifeOSData(hasLocalRecords(S),S).catch(err=>console.warn('Could not migrate LifeOS data to IndexedDB:',err));
@@ -888,9 +888,9 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
     try{
       await dataWriteChain.catch(()=>{});
       const localSnapshot=normaliseData(JSON.parse(JSON.stringify(S)));
+      const localTime=Date.parse(localSnapshot._updatedAt||'')||0;
       if(!localSnapshot._updatedAt)localSnapshot._updatedAt=new Date().toISOString();
       const snapshotUpdatedAt=localSnapshot._updatedAt;
-      const localTime=Date.parse(snapshotUpdatedAt)||0;
       const folderId=await ensureDriveFolder(),file=await findDriveDataFile(folderId);let resultType='uploaded';
       if(file){
         const remote=await downloadDriveData(file.id),remoteTime=Date.parse(remote._updatedAt||'')||0;
@@ -908,6 +908,7 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
           await markLifeOSDataSynced(snapshotUpdatedAt);
         }
       }else{
+        if(!S._updatedAt){S._updatedAt=snapshotUpdatedAt;await persistForCurrentUser(true);}
         const created=await createDriveDataFile(folderId,JSON.stringify(Object.assign({},localSnapshot,{_driveSchemaVersion:1})));
         if(!created?.id)throw new Error('LifeOS could not confirm that the Drive file was created.');
         await markLifeOSDataSynced(snapshotUpdatedAt);
