@@ -102,7 +102,7 @@ body:not(.chat-mode) .chatp{display:none}
 <aside class="chatp" id="cp"><h2>LifeOS <small style="display:block;font:12px system-ui;color:var(--mut);margin-top:2px">Your personal AI · private local chat</small><button class="s mob" id="cc" style="float:right">Close</button></h2><div class="modelbar"><div><b id="modelstatus">Preparing your local AI</b><small id="modeldetail">LFM3-1.7B Q4F16 · WebGPU · runs on this device</small></div><button class="bt" type="button" id="loadai">Load local AI</button></div><div class="ms" id="ms" aria-live="polite"></div><div class="hs" id="hs" hidden></div>
 <form class="sd" id="fm"><textarea id="in" rows="1" autocomplete="off" placeholder="Message LifeOS…" aria-label="Message LifeOS"></textarea><button type="submit">Send</button></form></aside></div>
 <div id="toasts" aria-live="polite"></div>
-<div id="authGate"><div class="auth-card"><div class="life-mark">✦</div><h1>Welcome to LifeOS</h1><p>Sign in with Google to create or open your personal LifeOS account. Your records stay local until you connect your own Google Drive.</p><button class="bt" id="googleSignInBtn" type="button">Continue with Google</button><p class="note" id="authMessage" aria-live="polite">Checking your sign-in…</p></div></div>
+<div id="authGate"><div class="auth-card"><div class="life-mark">✦</div><h1>Welcome to LifeOS</h1><p>Sign in with Google to open your personal LifeOS account. LifeOS saves your data in this browser first, then syncs it to your Google Drive when you connect it.</p><button class="bt" id="googleSignInBtn" type="button">Continue with Google</button><p class="note" id="authMessage" aria-live="polite">Checking your sign-in…</p></div></div>
 
 <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
@@ -115,7 +115,7 @@ const $$=n=>'$'+(Math.round(n*100)/100).toLocaleString(undefined,{minimumFractio
 const blank=()=>({tasks:[],job:null,shifts:[],pays:[],goals:[],notes:[],shop:[],meals:{},bud:{limit:1500,ex:[]},auto:{rs:1,rm:1,pay:1,ov:0},chat:[],seen:D()});
 let S=blank(),H=[],view='chat',sel=D(),cm=0;
 try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(blank(),JSON.parse(r))}catch(e){}
-const save=()=>{try{S._updatedAt=new Date().toISOString();localStorage.setItem(AUTH_USER?KEY+':'+AUTH_USER.uid:KEY,JSON.stringify(S))}catch(e){}if(AUTH_USER&&window.lifeOSScheduleDriveSync)window.lifeOSScheduleDriveSync()};
+const save=()=>{try{S._updatedAt=new Date().toISOString();localStorage.setItem(AUTH_USER?KEY+':'+AUTH_USER.uid:KEY,JSON.stringify(S))}catch(e){}if(AUTH_USER&&window.lifeOSPersistUserData){window.lifeOSPersistUserData().then(()=>{if(window.lifeOSScheduleDriveSync)window.lifeOSScheduleDriveSync()}).catch(e=>console.warn('LifeOS local save failed:',e))}};
 const go=fn=>{H.push(JSON.stringify(S));if(H.length>30)H.shift();fn();save();render()};
 const undo=()=>{if(!H.length)return 0;S=JSON.parse(H.pop());save();render();return 1};
 function toast(m,w){const t=document.createElement('div');t.className='to'+(w?' w':'');t.textContent=m;$('toasts').append(t);setTimeout(()=>t.remove(),5500)}
@@ -358,7 +358,7 @@ life(){return`<div class="g2"><div class="card"><h2>Shopping list</h2><div class
 rep(){const ds=[...Array(7)].map((_,i)=>D(i-6)),v=ds.map(d=>S.tasks.filter(t=>t.d===d&&t.s==='done').length),mx=Math.max(1,...v),all=S.tasks.length,dn=S.tasks.filter(t=>t.s==='done').length,ms=S.tasks.filter(t=>t.s==='missed').length;
 return`<div class="card"><h2>Completion rate</h2><div class="nums"><div><small>Done</small><b>${all?Math.round(dn/all*100):0}%</b></div><div><small>Missed</small><b>${ms}</b></div><div><small>Earned</small><b>${$$(tot().e)}</b></div></div><h3>Tasks done, last 7 days</h3><svg viewBox="0 0 280 110" width="100%" role="img" aria-label="Tasks done per day">${v.map((x,i)=>`<rect x="${i*40+8}" y="${90-x/mx*80}" width="26" height="${x/mx*80}" rx="3" fill="var(--ac)"/><text x="${i*40+21}" y="104" font-size="9" text-anchor="middle" fill="var(--mut)">${ds[i].slice(8)}</text><text x="${i*40+21}" y="${84-x/mx*80}" font-size="9" text-anchor="middle" fill="var(--ink)">${x||''}</text>`).join('')}</svg></div>`},
 auto(){const L=[['rs','Auto-reschedule tasks','Unfinished tasks from earlier days move to today.'],['rm','Remind me at task time','Shows an alert while LifeOS is open.'],['pay','Track work payments','Nudges you when wages are still owed.'],['ov','Adjust budget if overspend','Warns you when spending passes your limit.']];return`<div class="card">${L.map(([k,a,b])=>`<label class="tg"><span><b>${a}</b><br><small class="note">${b}</small></span><input type="checkbox" data-a="au" data-k="${k}" ${S.auto[k]?'checked':''}></label>`).join('')}</div>`},
-data(){const u=window.lifeOSAuthUser||{},st=window.lifeOSDriveStatusText||'Google Drive is not connected.';return '<div class="card"><h2>Account</h2><p>Signed in as <b>'+E(u.email||u.displayName||'Google account')+'</b>.</p><div class="f"><button class="bt gh" data-a="signout">Sign out</button></div><h2>Google Drive storage</h2><p>LifeOS keeps a local copy for offline use and can sync a copy into a visible <b>LifeOS</b> folder in your Google Drive. It only requests permission to manage files created or opened by LifeOS, not your entire Drive.</p><div class="tip"><b>Drive status</b><br>'+E(st)+'</div><div class="f"><button class="bt" data-a="connectdrive">Connect Google Drive</button><button class="bt gh" data-a="syncdrive">Sync now</button><button class="s" data-a="pausedrive">Pause Drive sync</button></div><p class="note">Google Drive access is requested separately from sign-in. The access token stays in memory and is not saved in browser storage; reconnect after reopening LifeOS or when Google expires the token.</p></div><div class="card"><h2>Offline and backup</h2><p><b>'+(navigator.onLine?'Online':'Offline')+'</b>. Your records are saved on this device for offline use. Export a separate backup whenever you need one.</p><div class="f"><button class="bt" data-a="ex">Export backup</button><button class="bt gh" data-a="im">Import backup</button><button class="bt gh" data-a="rs">Erase everything</button></div><input type="file" id="fi" accept=".json" hidden><p class="note" id="dm"></p></div>'}}
+data(){const u=window.lifeOSAuthUser||{},st=window.lifeOSDriveStatusText||'Google Drive is not connected.';return '<div class="card"><h2>Account</h2><p>Signed in as <b>'+E(u.email||u.displayName||'Google account')+'</b>.</p><div class="f"><button class="bt gh" data-a="signout">Sign out</button></div><h2>Google Drive storage</h2><p>LifeOS saves every change in <b>IndexedDB</b> on this device first. When Google Drive is connected, a background sync queue uploads the latest data into a visible <b>LifeOS</b> folder. Opening LifeOS loads local data and does not call the Drive API.</p><div class="tip"><b>Drive status</b><br>'+E(st)+'</div><div class="f"><button class="bt" data-a="connectdrive">Connect / reconnect Google Drive</button><button class="bt gh" data-a="syncdrive">Sync now</button><button class="s" data-a="pausedrive">Pause Drive sync</button></div><p class="note">Unsynced changes remain in IndexedDB until Drive access is available. If Google requires permission again, reconnect once and LifeOS automatically uploads the queued data. A browser closed before upload is safe because the local copy is already stored.</p></div><div class="card"><h2>Offline and backup</h2><p><b>'+(navigator.onLine?'Online':'Offline')+'</b>. Your records are saved in IndexedDB on this device for offline use. Pending changes stay here until the next successful Drive sync. Export a separate backup whenever you need one.</p><div class="f"><button class="bt" data-a="ex">Export backup</button><button class="bt gh" data-a="im">Import backup</button><button class="bt gh" data-a="rs">Erase everything</button></div><input type="file" id="fi" accept=".json" hidden><p class="note" id="dm"></p></div>'}}
 function render(){document.body.classList.toggle('chat-mode',view==='chat');document.querySelectorAll('#nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.k===view));$('ttl').textContent=(V.find(x=>x[0]===view)||[])[1];$('dt').textContent=new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'});
 $('v').innerHTML=view==='chat'?'':(VW[view]?VW[view]():'');
 const hw=$('hw');if(hw)hw.oninput=()=>$('hp').textContent=hw.value?'= '+$$(earn(+hw.value)):''}
@@ -679,16 +679,75 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
   const driveScope='https://www.googleapis.com/auth/drive.file';
   const DRIVE_SESSION_KEY='lifeos-drive-session-v1';
   const legacyMarker='lifeos-v2-legacy-migrated';
+  const DATA_DB_NAME='lifeos-user-data-v1',DATA_STORE='records';
+  const DRIVE_SYNC_DEBOUNCE_MS=1800,DRIVE_SYNC_MIN_INTERVAL_MS=60000;
   let auth=null,activeUid=null,driveAccessToken=null,driveTokenExpiresAt=0;
   let driveFolderId=null,driveFileId=null,driveSyncTimer=null,driveSyncBusy=false,driveSyncPending=false;
+  let driveRetryCount=0,lastDriveSyncAt=0,dataDbPromise=null,dataWriteChain=Promise.resolve(),dataRecord=null;
   let driveStatusText='Google Drive is not connected.';
   function setDriveStatus(value){
     driveStatusText=value;window.lifeOSDriveStatusText=value;
     if(typeof view!=='undefined'&&view==='data'&&typeof render==='function')render();
   }
   function setAuthMessage(value){if(authMessage)authMessage.textContent=value;}
-  // Keep the short-lived Drive token only for this browser tab, so page refreshes do not force reconnection.
-  // It is deliberately not written to localStorage and is cleared when the tab session ends.
+  function openLifeOSDataDb(){
+    if(!('indexedDB' in window))return Promise.reject(new Error('IndexedDB is not available in this browser.'));
+    if(dataDbPromise)return dataDbPromise;
+    dataDbPromise=new Promise((resolve,reject)=>{
+      const req=indexedDB.open(DATA_DB_NAME,1);
+      req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains(DATA_STORE))db.createObjectStore(DATA_STORE,{keyPath:'uid'});};
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=()=>reject(req.error||new Error('Could not open LifeOS IndexedDB.'));
+      req.onblocked=()=>reject(new Error('LifeOS IndexedDB upgrade is blocked by another open tab.'));
+    }).catch(err=>{dataDbPromise=null;throw err;});
+    return dataDbPromise;
+  }
+  function readLifeOSRecord(userId){
+    return openLifeOSDataDb().then(db=>new Promise((resolve,reject)=>{
+      const tx=db.transaction(DATA_STORE,'readonly'),req=tx.objectStore(DATA_STORE).get(userId);
+      req.onsuccess=()=>resolve(req.result||null);req.onerror=()=>reject(req.error||new Error('Could not read local LifeOS data.'));
+    }));
+  }
+  function writeLifeOSRecord(row){
+    return openLifeOSDataDb().then(db=>new Promise((resolve,reject)=>{
+      const tx=db.transaction(DATA_STORE,'readwrite');
+      tx.objectStore(DATA_STORE).put(row);
+      tx.oncomplete=()=>resolve();
+      tx.onerror=()=>reject(tx.error||new Error('IndexedDB save failed.'));
+      tx.onabort=()=>reject(tx.error||new Error('IndexedDB save was interrupted.'));
+    }));
+  }
+  function enqueueLifeOSRecord(row){
+    dataRecord=row;
+    dataWriteChain=dataWriteChain.catch(()=>{}).then(()=>writeLifeOSRecord(row));
+    return dataWriteChain;
+  }
+  function persistLifeOSData(dirty=true,snapshot=S){
+    if(!AUTH_USER)return Promise.resolve();
+    const copy=JSON.parse(JSON.stringify(snapshot));
+    const updatedAt=copy._updatedAt||new Date().toISOString();
+    copy._updatedAt=updatedAt;
+    const row={
+      uid:AUTH_USER.uid,
+      data:copy,
+      updatedAt,
+      dirty:!!dirty,
+      lastSyncedAt:dirty?(dataRecord?.lastSyncedAt||null):Date.now()
+    };
+    try{localStorage.setItem('lifeos-v2:'+AUTH_USER.uid,JSON.stringify(copy));}catch(e){}
+    return enqueueLifeOSRecord(row);
+  }
+  async function markLifeOSDataSynced(snapshotUpdatedAt){
+    await dataWriteChain.catch(()=>{});
+    const row=await readLifeOSRecord(AUTH_USER.uid);
+    if(!row)return false;
+    if(row.updatedAt!==snapshotUpdatedAt){dataRecord=row;return false;}
+    row.dirty=false;row.lastSyncedAt=Date.now();
+    await enqueueLifeOSRecord(row);
+    return true;
+  }
+  window.lifeOSPersistUserData=()=>persistLifeOSData(true);
+  // The short-lived OAuth token is kept only for this browser tab. LifeOS data itself is never stored in the token session.
   function clearDriveSession(){try{sessionStorage.removeItem(DRIVE_SESSION_KEY);}catch(e){}}
   function saveDriveSession(){
     if(!AUTH_USER||!driveAccessToken)return;
@@ -714,13 +773,34 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
     if(out.job){if(!Array.isArray(out.job.schedule))out.job.schedule=[];if(out.job.overtimeConfigured===undefined){out.job.overtimeConfigured=false;out.job.thr=null;out.job.frac=null;}}
     return out;
   }
-  function hasLocalRecords(data){return !!(data.tasks?.length||data.shifts?.length||data.pays?.length||data.goals?.length||data.notes?.length||data.shop?.length||data.bud?.ex?.length||data.flex?.sections?.length);}
-  function persistForCurrentUser(){if(!AUTH_USER)return;try{localStorage.setItem('lifeos-v2:'+AUTH_USER.uid,JSON.stringify(S));}catch(e){}}
-  function loadUserData(user){
-    const key='lifeos-v2:'+user.uid;let raw=localStorage.getItem(key),migrated=false;
-    if(!raw&&localStorage.getItem(legacyMarker)!=='1'){raw=localStorage.getItem('lifeos-v2');if(raw)migrated=true;localStorage.setItem(legacyMarker,'1');}
-    try{S=normaliseData(raw?JSON.parse(raw):blank());if(migrated&&!S._updatedAt)S._updatedAt=new Date().toISOString();if(migrated)persistForCurrentUser();}
-    catch(err){S=blank();toast('A local data file could not be read. Your previous browser backup was left untouched.',1);}
+  function hasLocalRecords(data){return !!(data.tasks?.length||data.shifts?.length||data.pays?.length||data.goals?.length||data.notes?.length||data.shop?.length||data.bud?.ex?.length||data.flex?.sections?.length||data.chat?.length);}
+  async function persistForCurrentUser(dirty=false){
+    if(!AUTH_USER)return;
+    await persistLifeOSData(dirty,S);
+  }
+  async function loadUserData(user){
+    const key='lifeos-v2:'+user.uid;
+    let stored=null;
+    try{stored=await readLifeOSRecord(user.uid);}catch(err){console.warn('LifeOS IndexedDB could not be read; using the browser backup:',err);}
+    if(stored&&stored.data){
+      dataRecord=stored;
+      S=normaliseData(stored.data);
+      try{localStorage.setItem(key,JSON.stringify(S));}catch(e){}
+    }else{
+      let raw=null,migrated=false;
+      try{
+        raw=localStorage.getItem(key);
+        if(!raw&&localStorage.getItem(legacyMarker)!=='1'){
+          raw=localStorage.getItem('lifeos-v2');
+          if(raw)migrated=true;
+          localStorage.setItem(legacyMarker,'1');
+        }
+        S=normaliseData(raw?JSON.parse(raw):blank());
+        if(migrated&&!S._updatedAt)S._updatedAt=new Date().toISOString();
+      }catch(err){S=blank();toast('A local data file could not be read. Your previous browser backup was left untouched.',1);}
+      dataRecord=null;
+      await persistLifeOSData(hasLocalRecords(S),S).catch(err=>console.warn('Could not migrate LifeOS data to IndexedDB:',err));
+    }
     H.length=0;driveFolderId=null;driveFileId=null;
   }
   function mobileBrowser(){return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.maxTouchPoints>1&&/MacIntel/.test(navigator.platform));}
@@ -733,12 +813,24 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
     }catch(err){setAuthMessage('Sign-in failed: '+(err.message||String(err)));}
     finally{signInButton.disabled=false;}
   }
-  async function signOut(){clearDriveSession();driveAccessToken=null;driveTokenExpiresAt=0;try{await auth.signOut();}catch(err){toast('Could not sign out: '+(err.message||String(err)),1);}}
-  function pauseDrive(){driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();setDriveStatus('Drive sync is paused on this device. Your local records are unchanged.');toast('Drive sync paused. Your data remains on this device.');}
+  async function signOut(){try{await dataWriteChain.catch(()=>{});clearDriveSession();driveAccessToken=null;driveTokenExpiresAt=0;await auth.signOut();}catch(err){toast('Could not sign out: '+(err.message||String(err)),1);}}
+  function pauseDrive(){driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();clearTimeout(driveSyncTimer);setDriveStatus(dataRecord?.dirty?'Drive sync paused · pending changes remain saved in IndexedDB.':'Drive sync paused on this device. Your local records are unchanged.');toast('Drive sync paused. Your data remains in IndexedDB.');}
   function scheduleDriveSync(){
+    if(!AUTH_USER)return;
+    if(!driveAccessToken||Date.now()>=driveTokenExpiresAt){
+      if(driveAccessToken){driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();}
+      if(dataRecord?.dirty)setDriveStatus('Pending Drive sync · your latest changes are safely saved in IndexedDB. Connect Google Drive to upload them.');
+      return;
+    }
+    clearTimeout(driveSyncTimer);
+    const wait=Math.max(DRIVE_SYNC_DEBOUNCE_MS,DRIVE_SYNC_MIN_INTERVAL_MS-(Date.now()-lastDriveSyncAt));
+    driveSyncTimer=setTimeout(()=>syncDrive(false),wait);
+  }
+  function scheduleDriveRetry(){
     if(!AUTH_USER||!driveAccessToken)return;
-    if(Date.now()>=driveTokenExpiresAt){driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();setDriveStatus('Google Drive permission expired. Reconnect Drive to sync again.');return;}
-    clearTimeout(driveSyncTimer);driveSyncTimer=setTimeout(()=>syncDrive(false),1400);
+    const delays=[10000,30000,60000,180000];
+    const wait=delays[Math.min(driveRetryCount++,delays.length-1)];
+    clearTimeout(driveSyncTimer);driveSyncTimer=setTimeout(()=>syncDrive(false),wait);
   }
   async function driveApi(url,options){
     if(!driveAccessToken||Date.now()>=driveTokenExpiresAt)throw new Error('Google Drive access has expired. Reconnect Google Drive.');
@@ -785,29 +877,59 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
   }
   async function syncDrive(manual){
     if(!AUTH_USER){toast('Sign in before connecting Google Drive.',1);return;}
-    if(!driveAccessToken||Date.now()>=driveTokenExpiresAt){driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();setDriveStatus('Google Drive is not connected or its permission has expired.');if(manual)toast('Connect Google Drive first.',1);return;}
+    if(!driveAccessToken||Date.now()>=driveTokenExpiresAt){
+      driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();
+      setDriveStatus('Pending Drive sync · your latest changes are safely saved in IndexedDB. Connect Google Drive when you are ready to upload.');
+      if(manual)toast('Connect Google Drive to upload the locally saved changes.',1);
+      return;
+    }
     if(driveSyncBusy){driveSyncPending=true;return;}
-    driveSyncBusy=true;setDriveStatus('Syncing your LifeOS data with Google Drive…');
+    driveSyncBusy=true;setDriveStatus('Syncing queued LifeOS data with Google Drive…');
     try{
+      await dataWriteChain.catch(()=>{});
+      const localSnapshot=normaliseData(JSON.parse(JSON.stringify(S)));
+      if(!localSnapshot._updatedAt)localSnapshot._updatedAt=new Date().toISOString();
+      const snapshotUpdatedAt=localSnapshot._updatedAt;
+      const localTime=Date.parse(snapshotUpdatedAt)||0;
       const folderId=await ensureDriveFolder(),file=await findDriveDataFile(folderId);let resultType='uploaded';
       if(file){
-        const remote=await downloadDriveData(file.id),localTime=Date.parse(S._updatedAt||'')||0,remoteTime=Date.parse(remote._updatedAt||'')||0;
-        if(remoteTime>localTime||(!hasLocalRecords(S)&&!localTime)){
-          S=remote;persistForCurrentUser();H.length=0;if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();resultType='restored';
+        const remote=await downloadDriveData(file.id),remoteTime=Date.parse(remote._updatedAt||'')||0;
+        if(remoteTime>localTime||(!hasLocalRecords(localSnapshot)&&!localTime)){
+          const currentTime=Date.parse(S._updatedAt||'')||0;
+          if(currentTime>localTime){
+            driveSyncPending=true;resultType='queued';
+          }else{
+            S=remote;await persistForCurrentUser(false);H.length=0;
+            if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();
+            resultType='restored';
+          }
         }else{
-          if(!S._updatedAt)S._updatedAt=new Date().toISOString();
-          await updateDriveDataFile(file.id,JSON.stringify(Object.assign({},S,{_driveSchemaVersion:1})));persistForCurrentUser();
+          await updateDriveDataFile(file.id,JSON.stringify(Object.assign({},localSnapshot,{_driveSchemaVersion:1})));
+          await markLifeOSDataSynced(snapshotUpdatedAt);
         }
       }else{
-        if(!S._updatedAt)S._updatedAt=new Date().toISOString();
-        const created=await createDriveDataFile(folderId,JSON.stringify(Object.assign({},S,{_driveSchemaVersion:1})));
+        const created=await createDriveDataFile(folderId,JSON.stringify(Object.assign({},localSnapshot,{_driveSchemaVersion:1})));
         if(!created?.id)throw new Error('LifeOS could not confirm that the Drive file was created.');
-        persistForCurrentUser();
+        await markLifeOSDataSynced(snapshotUpdatedAt);
       }
-      setDriveStatus('Connected · last synced '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+' · LifeOS folder in your Drive.');
-      if(manual)toast(resultType==='restored'?'Restored the newer Drive copy to this device.':'LifeOS data synced with Google Drive.');
-    }catch(err){const message=err.message||String(err);if(/\b401\b|expired|invalid credentials/i.test(message)){driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();setDriveStatus('Google Drive permission expired. Reconnect Drive to continue syncing.');}else setDriveStatus('Sync issue: '+message);toast('Drive sync failed: '+message,1);}
-    finally{driveSyncBusy=false;if(driveSyncPending){driveSyncPending=false;scheduleDriveSync();}}
+      lastDriveSyncAt=Date.now();driveRetryCount=0;
+      const stillPending=dataRecord?.dirty||driveSyncPending;
+      setDriveStatus(stillPending?'Drive connected · newer changes are queued for the next sync.':'Connected · last synced '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+' · local data remains in IndexedDB.');
+      if(manual)toast(resultType==='restored'?'Restored the newer Drive copy to this device.':stillPending?'Some newer changes remain queued.':'LifeOS data synced with Google Drive.');
+    }catch(err){
+      const message=err.message||String(err);
+      if(/\b401\b|expired|invalid credentials/i.test(message)){
+        driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();
+        setDriveStatus('Google Drive permission expired. Your pending changes remain in IndexedDB. Reconnect Drive to continue syncing.');
+      }else{
+        setDriveStatus('Sync queued · data remains safe in IndexedDB. '+message);
+        if(/429|rate.?limit|quota|temporar|network|failed to fetch|500|502|503|504/i.test(message))scheduleDriveRetry();
+      }
+      toast('Drive sync issue: '+message,1);
+    }finally{
+      driveSyncBusy=false;
+      if(driveSyncPending){driveSyncPending=false;scheduleDriveSync();}
+    }
   }
   async function connectDrive(){
     if(!auth.currentUser){toast('Sign in before connecting Google Drive.',1);return;}
@@ -830,23 +952,27 @@ if(window.lifeOSAuthUser)window.loadLifeOSModel();
     if(!window.firebase)throw new Error('Firebase did not load. Check your internet connection and refresh LifeOS.');
     if(!firebase.apps.length)firebase.initializeApp(firebaseConfig);
     auth=firebase.auth();auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(err=>setAuthMessage('Could not save your sign-in session: '+(err.message||String(err))));
-    auth.onAuthStateChanged(user=>{
+    auth.onAuthStateChanged(async user=>{
       if(!user){
-        if(activeUid){AUTH_USER=null;S=blank();H.length=0;driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();driveFolderId=null;driveFileId=null;activeUid=null;}
+        if(activeUid){await dataWriteChain.catch(()=>{});AUTH_USER=null;S=blank();H.length=0;driveAccessToken=null;driveTokenExpiresAt=0;clearDriveSession();driveFolderId=null;driveFileId=null;dataRecord=null;activeUid=null;}
         window.lifeOSAuthUser=null;accountChip.hidden=true;gate.hidden=false;signInButton.disabled=false;setAuthMessage('Sign in with Google to open your LifeOS account.');return;
       }
       if(activeUid===user.uid){AUTH_USER=user;window.lifeOSAuthUser=user;accountChip.textContent=user.displayName||user.email||'Account';accountChip.hidden=false;gate.hidden=true;return;}
-      AUTH_USER=user;activeUid=user.uid;loadUserData(user);window.lifeOSAuthUser=user;
+      AUTH_USER=user;activeUid=user.uid;setAuthMessage('Loading your locally saved LifeOS data…');
+      try{await loadUserData(user);}catch(err){S=blank();setDriveStatus('Could not load local data: '+(err.message||String(err)));}
+      window.lifeOSAuthUser=user;
       accountChip.textContent=user.displayName||user.email||'Account';accountChip.hidden=false;gate.hidden=true;
       const driveSessionRestored=restoreDriveSession(user);
-      setDriveStatus(driveSessionRestored?'Restoring your Google Drive connection…':'Not connected. Your data is saved locally on this device.');
+      if(driveSessionRestored)setDriveStatus('Local data loaded · checking Drive for pending changes…');
+      else if(dataRecord?.dirty)setDriveStatus('Pending Drive sync · your changes are saved in IndexedDB. Connect Google Drive to upload.');
+      else setDriveStatus('Local data loaded from IndexedDB. Google Drive is optional until you want to sync.');
       if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();
       setTimeout(()=>{if(driveSessionRestored)syncDrive(false);if(window.loadLifeOSModel)window.loadLifeOSModel();},300);
     });
     auth.getRedirectResult().then(async result=>{
       if(sessionStorage.getItem('lifeos-drive-redirect')!=='1'||!result||!result.user)return;
       sessionStorage.removeItem('lifeos-drive-redirect');
-      if(activeUid!==result.user.uid){AUTH_USER=result.user;activeUid=result.user.uid;loadUserData(result.user);window.lifeOSAuthUser=result.user;accountChip.textContent=result.user.displayName||result.user.email||'Account';accountChip.hidden=false;gate.hidden=true;if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();}
+      if(activeUid!==result.user.uid){AUTH_USER=result.user;activeUid=result.user.uid;await loadUserData(result.user);window.lifeOSAuthUser=result.user;accountChip.textContent=result.user.displayName||result.user.email||'Account';accountChip.hidden=false;gate.hidden=true;if(typeof drawChat==='function')drawChat();if(typeof render==='function')render();}
       const credential=result.credential||firebase.auth.GoogleAuthProvider.credentialFromResult(result);
       if(!credential||!credential.accessToken)throw new Error('Google did not return the requested Drive access.');
       driveAccessToken=credential.accessToken;driveTokenExpiresAt=Date.now()+3500*1000;saveDriveSession();driveFolderId=null;driveFileId=null;
