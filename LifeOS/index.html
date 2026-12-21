@@ -731,7 +731,20 @@ function normaliseToolCall(call){
   const name=f.name||f.function?.name||'';
   return{id:call.id||('call_'+Math.random().toString(36).slice(2,10)),type:'function',function:{name,arguments:coerceToolArguments(name,args&&typeof args==='object'?args:{})}};
 }
-function cleanAssistantText(value){return String(value||'').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi,'').replace(/<tool_call>[\s\S]*?<\/tool_call>/gi,'').replace(/<\|im_(?:end|start)\|>/g,'').trim();}
+function cleanAssistantText(value){
+  let text=String(value||'');
+  const thinkClose=/\\?<\/think>/i.exec(text);
+  if(/<think>/i.test(text)){
+    text=text.replace(/<think>[\s\S]*?(?:\\?<\/think>|$)/gi,'');
+  }else if(thinkClose){
+    // Some LFM3 output paths omit the opening marker but retain the closing
+    // marker. In that format, everything before the close is the think channel.
+    text=text.slice(thinkClose.index+thinkClose[0].length);
+  }
+  return text.replace(/<think>|\\?<\/think>/gi,'')
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi,'')
+    .replace(/<\|im_(?:end|start)\|>/g,'').trim();
+}
 function escapeHtml(v){return String(v).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 
 function compactLifeOSContext(ctx,userText){
