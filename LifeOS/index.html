@@ -126,6 +126,10 @@ input,textarea{transition:border-color .2s,box-shadow .2s}input:focus,textarea:f
 .starts{display:flex;flex-wrap:wrap;gap:8px}.starts button{border:1px solid var(--ln);background:var(--sf);border-radius:12px;padding:10px 14px;text-align:left}
 .starts button:hover{border-color:var(--ac);transform:translateY(-2px)}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+.chatbar{display:flex;gap:8px;padding:8px 0;flex:none}.chatbar select{flex:1;min-width:0}
+.made{white-space:normal;margin-top:8px;border:1px solid var(--ln);border-radius:12px;padding:10px 12px;background:var(--bg)}
+.made header{display:flex;justify-content:space-between;align-items:center;gap:10px}.made ul{margin:6px 0 0;padding-left:18px;white-space:pre-wrap}
+.flash{outline:3px solid var(--ac);outline-offset:3px;border-radius:10px}
 </style>
 </head><body class="chat-mode">
 <header class="life-header"><div class="life-brand"><div class="life-mark">✦</div><div><b>LifeOS</b><small>Your personal life assistant.</small></div></div><div class="life-divider"></div><div class="life-tagline"><b>Your day, in one conversation.</b><small>Plans, goals, work, money and everyday life.</small></div><div class="life-feature"><span>💬 Personal AI</span><span>✓ Smart Planning</span><span>▥ Track Progress</span><span>🔒 Private local data</span></div><button class="s account-chip" id="accountChip" type="button" hidden>Account</button></header>
@@ -1048,7 +1052,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   drawChat=()=>{
     base();
     const last=S.chat[S.chat.length-1];
-    if(done&&last&&last.w==='a'){last.did=done;done=null;save()}
+    if(done&&last&&last.w==='a'){last.items=done.items;last.did=done;done=null;save()}
     [...box.querySelectorAll('.m')].forEach((n,i)=>{
       const c=S.chat[i];if(!c||c.w!=='a'||i===0)return;
       if(c.did){const d=el('details','did');d.open=i===S.chat.length-1;d.append(el('summary','',c.did.title),list('ul',c.did.steps));n.append(d)}
@@ -1059,17 +1063,67 @@ document.addEventListener('DOMContentLoaded',()=>{
       n.append(a);
     });
     if(S.chat.length<2){const s=el('div','starts');['Plan my day','Help me set a savings goal','Add a task for tomorrow at 9am','What should I focus on?'].forEach(t=>{const b=el('button','',t);b.type='button';b.onclick=()=>{$('in').value=t;$('in').focus()};s.append(b)});box.append(s)}
-    if(run){box.append(run);box.scrollTop=1e9}
+    if(run)box.append(run);
+    extras();
   };
   const account=VW.data.bind(VW);
   VW.data=()=>window.lifeOSAuthUser?.guest?account().replace(/^[\s\S]*?(?=<div class="card"><h2>Offline)/,'<div class="card"><h2>Account</h2><p>You are using LifeOS without signing in. Your data is saved in IndexedDB in this browser only. Clearing site data erases it, so export a backup now and then.</p><button class="bt" type="button" onclick="lifeOSShowSignIn()">Sign in with Google</button></div>').replace('next successful Drive sync','time you open LifeOS'):account();
+  const money=v=>'$'+(+v||0).toFixed(2);
+  // type: [records, tab, label, title, detail lines]
+  const T={
+    task:[()=>S.tasks,'plan','Task',x=>x.tx,x=>[x.d+(x.t?' at '+x.t:''),x.s]],
+    goal:[()=>S.goals,'goals','Goal',x=>x.title,x=>[...(x.target?[money(x.saved)+' of '+money(x.target)]:[]),...x.ms.map(m=>(m.d?'✓ ':'○ ')+m.t)]],
+    note:[()=>S.notes,'notes','Note',x=>x.ti,x=>[x.b]],
+    shop:[()=>S.shop,'life','Shopping',x=>x.tx,x=>x.c?['Bought']:[]],
+    meal:[()=>Object.entries(S.meals).filter(m=>m[1]).map(([id,m])=>({id,m})),'life','Meal',x=>x.id+': '+x.m,()=>[]],
+    shift:[()=>S.shifts,'money','Shift',x=>x.d+' · '+x.h+' hours',x=>[money(x.earned)]],
+    pay:[()=>S.pays,'money','Payment',x=>money(x.a),x=>[x.d]],
+    expense:[()=>S.bud.ex,'money','Expense',x=>x.tx,x=>[money(x.a)+' · '+x.d]],
+    section:[()=>S.flex?.sections||[],'workspace','Section',x=>x.name,x=>x.rows.slice(0,10).map(r=>r.title)]
+  };
+  const snap=()=>new Map(Object.entries(T).flatMap(([k,t])=>t[0]().map(x=>[k+'|'+x.id,JSON.stringify(x)])));
+  const asked=text=>{
+    if(!/\b(show|list|view|present|display|see|what)\b/i.test(text))return[];
+    const words={task:/task|plan|schedule|today/,goal:/goal/,note:/note/,shop:/shopping|grocer/,meal:/meal|dinner/,shift:/shift/,pay:/payment/,expense:/expense|spending|budget/,section:/workspace|section/};
+    return Object.keys(T).filter(k=>words[k].test(text.toLowerCase())).flatMap(k=>T[k][0]().slice(-8).map(x=>k+'|'+x.id));
+  };
+  const openItem=(k,x)=>{
+    view=T[k][1];if(k==='task')sel=x.d;render();
+    const q=CSS.escape(String(x.id));
+    let n=$('v').querySelector(k==='meal'?`[data-meal="${q}"]`:`[data-id="${q}"]`);
+    n=n?n.closest(k==='goal'||k==='note'?'.card':'.row')||n:[...$('v').querySelectorAll('.card')].find(c=>c.textContent.includes(T[k][3](x)));
+    if(n){n.scrollIntoView({block:'center'});n.classList.add('flash');setTimeout(()=>n.classList.remove('flash'),2500)}
+  };
+  const card=key=>{
+    const i=key.indexOf('|'),k=key.slice(0,i),t=T[k],x=t[0]().find(y=>String(y.id)===key.slice(i+1)),d=el('div','made');
+    if(!x){d.append(el('small','note',t[2]+' was removed'));return d}
+    const h=el('header'),b=el('button','bt','Open in tab');b.type='button';b.onclick=()=>openItem(k,x);
+    h.append(el('b','',t[2]+' · '+t[3](x)),b);d.append(h,list('ul',t[4](x).filter(Boolean)));return d;
+  };
+  const bar=el('div','chatbar'),add=el('button','bt','+ New chat'),pick=el('select');
+  add.type='button';pick.setAttribute('aria-label','Chat history');bar.append(add,pick);box.before(bar);
+  const title=c=>(c.find(m=>m.w==='u')?.t||'New chat').slice(0,48);
+  const go2=id=>{
+    if(run){toast('Wait for the current reply to finish.',1);drawChat();return}
+    S.chats=S.chats||[];
+    const next=S.chats.find(c=>c.id===id);
+    S.chats=S.chats.filter(c=>c.id!==id);
+    if(S.chat.some(m=>m.w==='u'))S.chats.unshift({id:uid(),chat:S.chat});
+    S.chat=next?next.chat:[];S.chats=S.chats.slice(0,30);H.length=0;drawChat();save();
+  };
+  add.onclick=()=>go2();pick.onchange=()=>go2(pick.value);
+  const extras=()=>{
+    pick.replaceChildren(new Option(title(S.chat),''),...(S.chats||[]).map(c=>new Option(title(c.chat),c.id)));
+    box.querySelectorAll('.m').forEach((n,i)=>S.chat[i]?.items?.forEach(key=>n.append(card(key))));
+    if(run)box.scrollTop=1e9;
+  };
   const turn=window.lifeOSAgentTurn,tool=window.lifeOSRunTool;
   if(!turn){drawChat();return}
   let steps=[],ran=0,phase;
   const stage=t=>{if(run)run.querySelector('b').textContent=t};
   window.lifeOSRunTool=(name,a)=>{
     const label=String(name).replace(/_/g,' ');stage('Running command: '+label);
-    let out;try{out=tool(name,a)}catch(err){steps.push(label+' failed: '+err.message);throw err}
+    const here=view;let out;try{out=tool(name,a);if(view!==here){view=here;render()}}catch(err){steps.push(label+' failed: '+err.message);throw err}
     if(run){ran++;steps.push(label+': '+String(out).slice(0,160));run.querySelector('ol').replaceWith(list('ol',steps));stage('Expounding')}
     return out;
   };
@@ -1079,12 +1133,13 @@ document.addEventListener('DOMContentLoaded',()=>{
     drawChat();
     const words=['Thinking','Cogitating','Pondering'];let n=0;
     phase=setInterval(()=>{const s=Math.round((Date.now()-t0)/1000);time.textContent=s+'s';if(!ran&&s&&s%3===0)stage(words[++n%3])},1000);
-    let ok=false;
+    let ok=false;const before=snap();
     try{const r=await turn(text);ok=true;return r}
     finally{
       clearInterval(phase);
       const secs=((Date.now()-t0)/1000).toFixed(1);
-      done={title:(ok?(ran?`Ran ${ran} command${ran>1?'s':''}`:'Answered'):'Stopped with an error')+` in ${secs}s`,steps:steps.length?steps:[ok?'No commands were run.':'No commands completed.']};
+      const changed=[...snap()].filter(([k,v])=>before.get(k)!==v).map(([k])=>k);
+      done={items:changed.length?changed:asked(text),title:(ok?(ran?`Ran ${ran} command${ran>1?'s':''}`:'Answered'):'Stopped with an error')+` in ${secs}s`,steps:steps.length?steps:[ok?'No commands were run.':'No commands completed.']};
       run.remove();run=null;
     }
   };
