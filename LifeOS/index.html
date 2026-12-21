@@ -277,7 +277,7 @@ async function handleChat(v){
   if(!window.lifeOSGenerator?.()){
     $('modelstatus').textContent='Starting your local AI…';
     $('modeldetail').textContent='Your message is queued and will be handled once LFM3 is ready.';
-    if(window.loadLifeOSModel)window.loadLifeOSModel();
+    if(window.loadLifeOSModel)window.loadLifeOSModel(true);
     return;
   }
   processChatQueue();
@@ -304,7 +304,7 @@ window.processChatQueue=processChatQueue;
 $('fm').onsubmit=e=>{e.preventDefault();const v=$('in').value.trim();if(!v)return;$('in').value='';$('in').style.height='48px';say('u',v);handleChat(v)};
 $('in').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('fm').requestSubmit()}});
 $('in').addEventListener('input',e=>{e.target.style.height='48px';e.target.style.height=Math.min(e.target.scrollHeight,140)+'px'});
-$('loadai').onclick=()=>{if(window.loadLifeOSModel)window.loadLifeOSModel();else toast('The local model loader is starting.',1)};
+$('loadai').onclick=()=>{if(window.loadLifeOSModel)window.loadLifeOSModel(true);else toast('The local model loader is starting.',1)};
 $('oc').onclick=()=>{view='chat';render()};$('cc').onclick=()=>{view='home';render()};
 
 const V=[['chat','Chat'],['home','Home'],['plan','Planner'],['cal','Calendar'],['goals','Goals'],['money','Money'],['notes','Notes'],['life','Meals & shopping'],['rep','Reports'],['auto','Automations'],['data','Data & sync']];
@@ -496,7 +496,9 @@ render();
 // images4-ai/LFM3-1.7B/{config,tokenizer,...} and images4-ai/LFM3-1.7B/onnx/*
 const R2_MODEL_HOST='https://pub-80856abfe2884b58b8235610d95b5f97.r2.dev/images4-ai/';
 const MODEL_ID='LFM3-1.7B';
+const isLifeOSMobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)||((navigator.maxTouchPoints||0)>1&&/Macintosh/i.test(navigator.userAgent));
 let generator=null,loading=null;
+window.lifeOSMobileAI=isLifeOSMobile;
 window.lifeOSGenerator=()=>generator;
 
 const LIFEOS_TOOLS=[...(window.LIFEOS_EXTRA_TOOLS||[]),
@@ -594,9 +596,9 @@ function escapeHtml(v){return String(v).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&
 window.lifeOSAgentTurn=async(userText)=>{
   const ctx=window.lifeOSGetContext();
   const system=`You are LifeOS, the user's private personal AI assistant. Speak naturally like a helpful ChatGPT conversation, not like a command parser. The user should never need to learn command phrases or navigate modules to ask for normal tasks. Understand ordinary language, ask one concise clarification only when essential information is missing, and use the available tools to update or retrieve LifeOS records.\n\nCORE RULES:\n- For any change to tasks, schedule, work records, wages, payments, spending, budget, goals, savings, notes, shopping, or meals, use the matching tool. Never claim a change happened unless a tool returned success.\n- When the user asks for more than one clear thing, complete each relevant action in the same turn when safe.\n- Do not invent dates, times, wage rates, overtime rules, amounts, expenses, or personal facts. Ask if essential details are missing.\n- A repeating weekly roster is different from a completed shift: use set_recurring_work_schedule for regular weekdays and start/end times. No exact dates are needed for recurring schedules. Use log_work_shift only for work already completed; overnight shifts such as 8 pm to 2 am are valid.\n- Never invent overtime rules. If the user has not supplied them, leave overtime unconfigured and use the base hourly rate for estimates. Save manager names when supplied.\n- For existing built-in records (tasks, shifts, payments, expenses, goals, notes and shopping), use update_record to edit and delete_record to remove; preserve fields the user did not ask to change.\\n- The flexible workspace is open-ended: create sections and rows with any fields needed, create missing sections automatically, update existing rows rather than duplicate them, organise/group/sort when asked, expand details on request, and remove only the specific content the user asks to delete.\n- Do not mark tasks done/missed unless the user clearly says so. Do not silently delete or reset records.\n- Distinguish wages earned, payments received, and amounts outstanding. Calculate only from saved pay settings.\n- You can only use the tools listed. There is no live web search, external messaging, calendar account, or background system integration connected in this build. Do not claim otherwise; answer honestly and keep the conversation natural.\n- If no tool is needed, answer conversationally and concisely. Do not display tool names, command syntax, or an example command list.\n\nCurrent local date: ${ctx.today}.\nCurrent LifeOS data (private browser data): ${JSON.stringify(ctx)}`;
-  const recent=(window.lifeOSChatMessages?.()||[]).slice(-12);
+  const recent=(window.lifeOSChatMessages?.()||[]).slice(isLifeOSMobile?-6:-12);
   let messages=[{role:'system',content:system},...recent];
-  let out=await generator(messages,{max_new_tokens:220,do_sample:true,temperature:0.1,top_k:50,repetition_penalty:1.1,tokenizer_encode_kwargs:{enable_thinking:false},tools:LIFEOS_TOOLS});
+  let out=await generator(messages,{max_new_tokens:isLifeOSMobile?110:220,do_sample:true,temperature:0.1,top_k:50,repetition_penalty:1.1,tokenizer_encode_kwargs:{enable_thinking:false},tools:LIFEOS_TOOLS});
   for(let round=0;round<3;round++){
     const assistant=getLastMessage(out);
     const calls=parseLooseToolCalls(assistant).map(normaliseToolCall).filter(c=>c.function.name);
@@ -612,24 +614,29 @@ window.lifeOSAgentTurn=async(userText)=>{
       catch(err){result='The action failed: '+(err?.message||String(err))}
       messages.push({role:'tool',tool_call_id:call.id,content:String(result)});
     }
-    out=await generator(messages,{max_new_tokens:180,do_sample:true,temperature:0.1,top_k:50,repetition_penalty:1.1,tokenizer_encode_kwargs:{enable_thinking:false},tools:LIFEOS_TOOLS});
+    out=await generator(messages,{max_new_tokens:isLifeOSMobile?90:180,do_sample:true,temperature:0.1,top_k:50,repetition_penalty:1.1,tokenizer_encode_kwargs:{enable_thinking:false},tools:LIFEOS_TOOLS});
   }
   const last=getLastMessage(out);return cleanAssistantText(last.content)||'I have processed the available updates.';
 };
 
-window.loadLifeOSModel=async()=>{
+window.loadLifeOSModel=async(userInitiated=false)=>{
   const status=document.getElementById('modelstatus'),detail=document.getElementById('modeldetail'),button=document.getElementById('loadai'),bar=document.querySelector('.modelbar');
-  if(generator){status.textContent='LFM3 ready · private local AI';detail.textContent='Your conversations and LifeOS records stay in this browser.';bar.classList.add('ready');button.textContent='AI ready';return;}
+  if(isLifeOSMobile&&!userInitiated){status.textContent='AI ready to load on this phone';detail.textContent='Mobile detected. The local model is about 1.1 GB and may use much more memory while running. Tap Load local AI when ready.';button.textContent='Load local AI';return;}
+  if(generator){status.textContent='LFM3 ready · private local AI';detail.textContent=isLifeOSMobile?'Loaded on this phone. Shorter context and response limits are enabled to reduce memory use; your records stay in this browser.':'Your conversations and LifeOS records stay in this browser.';bar.classList.add('ready');button.textContent='AI ready';return;}
   if(loading)return loading;
-  if(!navigator.gpu){status.textContent='WebGPU unavailable';detail.textContent='This browser or graphics device does not support WebGPU. Try an up-to-date Edge or Chrome browser with a compatible GPU.';button.textContent='WebGPU unavailable';return;}
+  if(!navigator.gpu){status.textContent='WebGPU unavailable';detail.textContent='This browser cannot run the current local model through WebGPU. Try a recent Safari on iPhone/iPad or Chrome on Android; model support depends on browser and device.';button.textContent='WebGPU unavailable';return;}
   loading=(async()=>{
-    button.disabled=true;button.textContent='Loading…';status.textContent='Checking local storage…';detail.textContent='Preparing the 1.09 GB Q4F16 model. First load needs an internet connection; later loads use the local IndexedDB cache, with a browser-cache fallback.';
+    button.disabled=true;button.textContent='Loading…';status.textContent='Checking device storage…';detail.textContent=isLifeOSMobile?'Phone detected · downloading about 1.1 GB and using additional working memory. Keep this tab open, use Wi-Fi, and make sure the phone has free storage.':'Preparing the 1.09 GB Q4F16 model. First load needs an internet connection; later loads use the local IndexedDB cache, with a browser-cache fallback.';
     try{
       if(navigator.storage?.persist)await navigator.storage.persist().catch(()=>false);
       if(navigator.storage?.estimate){
         const e=await navigator.storage.estimate(),free=(e.quota||0)-(e.usage||0);
-        if(free&&free<1.35*1024**3)detail.textContent='Storage is getting tight. The model needs about 1.1 GB plus working space; checking whether the browser can store it.';
+        if(free&&free<1.35*1024**3){status.textContent='Low free browser storage';detail.textContent='The model needs about 1.1 GB plus working space. Loading may fail or the browser may clear cached files.';}
+        else if(isLifeOSMobile)detail.textContent='Phone storage check passed. Loading the local model; this may take a while on mobile.';
       }
+      if(isLifeOSMobile&&navigator.deviceMemory&&navigator.deviceMemory<=3){detail.textContent='This phone reports limited memory. The model may fail to load or the browser may close the tab. Proceeding with a manual load attempt.';}
+      const adapter=await navigator.gpu.requestAdapter();
+      if(!adapter)throw new Error('No compatible WebGPU adapter was found on this device.');
       const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2');
       env.remoteHost=R2_MODEL_HOST;env.remotePathTemplate='{model}/{file}';
       // Some Transformers.js builds have emitted a literal "{file}" segment
@@ -652,14 +659,14 @@ window.loadLifeOSModel=async()=>{
       status.textContent='LFM3 ready · private local AI';detail.textContent=window.lifeOSModelCacheFallback?'Model loaded. Conversation and LifeOS data stay in this browser; model files are saved in browser Cache Storage because IndexedDB storage was unavailable.':'Model loaded. Conversation and LifeOS data stay in this browser; model files are cached in IndexedDB for later use.';bar.classList.add('ready');button.textContent='AI ready';
       if(window.processChatQueue)window.processChatQueue();
     }catch(err){
-      generator=null;status.textContent='Model load failed';detail.textContent='Check that config/tokenizer files are in the LFM3-1.7B root, ONNX files are in its onnx folder, and R2 permits cross-origin GET requests.';button.textContent='Retry load';
+      generator=null;status.textContent='Model load failed';detail.textContent=isLifeOSMobile?'This phone/browser may not have enough memory or WebGPU support for the 1.1 GB model. Check free storage, use a recent browser, and retry; your LifeOS records remain saved.':'Check that config/tokenizer files are in the LFM3-1.7B root, ONNX files are in its onnx folder, and R2 permits cross-origin GET requests.';button.textContent='Retry load';
       const ms=document.getElementById('ms');ms.insertAdjacentHTML('beforeend','<div class="m a">Could not load LFM3 from R2: '+escapeHtml(err?.message||err)+'<br>Expected files under images4-ai/LFM3-1.7B/ with model weights under onnx/.</div>');ms.scrollTop=1e9;
     }finally{button.disabled=false;loading=null;}
   })();return loading;
 };
 
 // The authentication layer starts the local model after sign-in.
-if(window.lifeOSAuthUser)window.loadLifeOSModel();
+if(window.lifeOSAuthUser)window.loadLifeOSModel(false);
 </script><script>
 (function(){
   const firebaseConfig={
