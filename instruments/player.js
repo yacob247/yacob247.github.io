@@ -19,7 +19,7 @@ root.innerHTML=
 '<div class="player-wrap">'+
 '<a class="back" href="./">← Back to the instrument collection</a>'+
 '<header class="player-head"><div><div class="eyebrow"><span class="eyebrow-line"></span> ENVIZION AUDIO LIBRARY · '+esc(family.toUpperCase())+'</div><h1>'+esc(info.name)+'</h1><p>'+esc(info.group||"Instrument")+' · dedicated playable instrument workspace</p><div class="pills"><span class="pill">'+esc(family)+'</span><span class="pill">'+esc(info.group||"Instrument")+'</span><span class="pill">Instrument-specific controls</span></div></div><div class="head-actions"><a class="toplink" href="../music/">AI Music Studio ↗</a><a class="toplink" href="./">All instruments</a></div></header>'+
-'<main class="studio-grid"><div><section class="visual-stage"><div class="stage-heading"><h2>Instrument study</h2><span>ORIGINAL 2D RENDER · '+esc(info.name.toUpperCase())+'</span></div><div class="instrument-art-wrap"><canvas class="instrument-art" id="instrumentArt" width="1200" height="650" role="img" aria-label="Illustration of '+esc(info.name)+'"></canvas></div><div class="art-caption"><span>FORM · MATERIAL · PLAYING MECHANISM</span><span>LIVE CANVAS RENDER</span></div><div class="visualizer"><canvas id="scope" width="1100" height="150"></canvas></div></section>'+
+'<main class="studio-grid"><div><section class="visual-stage"><div class="stage-heading"><h2>Instrument study</h2><div class="stage-switch"><button class="active" id="view2d" type="button">2D study</button><button id="viewPhoto" type="button" hidden>Reference photo</button></div></div><div class="instrument-art-wrap"><canvas class="instrument-art" id="instrumentArt" width="1200" height="650" role="img" aria-label="Illustration of '+esc(info.name)+'"></canvas><img class="instrument-photo hidden" id="instrumentPhoto" alt="Reference photograph of '+esc(info.name)+'" loading="lazy"></div><div class="art-caption"><span id="artCaption">FORM · MATERIAL · PLAYING MECHANISM</span><span id="photoCredit">LIVE CANVAS RENDER</span></div><div class="visualizer"><canvas id="scope" width="1100" height="150"></canvas></div></section>'+
 '<section class="performance-card"><div class="performance-head"><div><h2>Play '+esc(info.name)+'</h2><p id="surfaceHelp">Touch, click, use your computer keyboard or connect MIDI.</p></div><span id="status" class="ready"><i></i><span>Audio not loaded</span></span></div><div id="performance" class="play-surface"></div><div class="performance-controls"><button class="btn" id="demo">▶ Play demonstration</button><button class="btn secondary" id="stop">■ Stop all</button><button class="btn ghost" id="midi">Connect MIDI</button><span class="midi-status" id="midiStatus">MIDI not connected</span></div><div id="notice" class="notice" role="status"></div></section></div>'+
 '<aside class="control-card"><h2>Audio & performance</h2><div class="source-box"><strong id="source">Audio engine: ready on demand</strong><small id="sourceDetail">Recorded samples load when available. Fallback synthesis is matched to the instrument family; a guitar is never silently replaced with a piano.</small></div>'+
 '<div class="control"><label for="volume">Master volume <output id="volumeV">78%</output></label><input id="volume" type="range" min="0" max="100" value="78"></div>'+
@@ -133,6 +133,53 @@ function drawInstrument(){
  g.fillStyle="#7894a4";g.font="10px monospace";g.textAlign="right";g.fillText("ENVIZION / INSTRUMENT STUDY",W-48,H-30);
 }
 drawInstrument();
+const photoImage=$("instrumentPhoto"),photoButton=$("viewPhoto"),illustrationButton=$("view2d"),artCaption=$("artCaption"),photoCredit=$("photoCredit");
+function cleanMeta(value){return String(value||"").replace(/<[^>]*>/g," ").replace(/&nbsp;/g," ").replace(/&#160;/g," ").replace(/&amp;/g,"&").replace(/\s+/g," ").trim();}
+async function loadReferencePhoto(){
+ try{
+  const params=new URLSearchParams({action:"query",format:"json",formatversion:"2",generator:"search",gsrsearch:'"' + info.name + '" instrument',gsrnamespace:"6",gsrlimit:"10",prop:"imageinfo",iiprop:"url|mime|size|extmetadata",iiurlwidth:"1400",iiextmetadatafilter:"LicenseShortName|LicenseUrl|Artist|Credit|AttributionRequired",origin:"*"});
+  const response=await fetch("https://commons.wikimedia.org/w/api.php?"+params.toString(),{credentials:"omit"});
+  if(!response.ok)return;
+  const result=await response.json(),pages=(result.query&&result.query.pages)||[];
+  const tokens=norm(info.name).split(" ").filter(x=>x.length>2);
+  const candidates=pages.map(p=>{
+   const title=norm((p.title||"").replace(/^file /,"")),score=tokens.length?tokens.filter(t=>title.includes(t)).length/tokens.length:0;
+   return {page:p,score:score};
+  }).filter(x=>x.score>=0.5&&x.page.imageinfo&&x.page.imageinfo[0]&&/^image\/(jpeg|png|webp)/i.test(x.page.imageinfo[0].mime||""));
+  candidates.sort((a,b)=>b.score-a.score);
+  if(!candidates.length)return;
+  const page=candidates[0].page,ii=page.imageinfo[0],meta=ii.extmetadata||{};
+  const license=cleanMeta(meta.LicenseShortName&&meta.LicenseShortName.value);
+  const licenseUrl=cleanMeta(meta.LicenseUrl&&meta.LicenseUrl.value);
+  const artist=cleanMeta((meta.Artist&&meta.Artist.value)||(meta.Credit&&meta.Credit.value)||ii.user||"Wikimedia Commons contributor");
+  if(!ii.thumburl||!license)return;
+  photoImage.src=ii.thumburl;photoImage.alt=info.name+" reference photograph · "+(page.title||"");
+  photoImage.dataset.credit=artist;photoImage.dataset.license=license;
+  photoImage.dataset.licenseUrl=licenseUrl;photoImage.dataset.fileUrl=page.fullurl||("https://commons.wikimedia.org/wiki/"+encodeURIComponent(page.title||""));
+  photoImage.onload=()=>{
+   photoButton.hidden=false;
+   photoButton.addEventListener("click",showPhoto);
+   illustrationButton.addEventListener("click",showIllustration);
+  };
+  photoImage.onerror=()=>{photoButton.hidden=true;};
+ }catch(e){/* Keep the original 2D study available when Commons is offline. */}
+}
+function showPhoto(){
+ $("instrumentArt").classList.add("hidden");photoImage.classList.remove("hidden");
+ photoButton.classList.add("active");illustrationButton.classList.remove("active");
+ artCaption.textContent="REFERENCE PHOTOGRAPH · WIKIMEDIA COMMONS";
+ photoCredit.replaceChildren();
+ const link=document.createElement("a");link.href=photoImage.dataset.fileUrl;link.target="_blank";link.rel="noopener";link.textContent="Source ↗";
+ const licenseText=document.createElement("span");licenseText.textContent=(photoImage.dataset.credit||"Contributor")+" · "+photoImage.dataset.license;
+ if(photoImage.dataset.licenseUrl){const a=document.createElement("a");a.href=photoImage.dataset.licenseUrl;a.target="_blank";a.rel="noopener";a.textContent=photoImage.dataset.license;licenseText.textContent=(photoImage.dataset.credit||"Contributor")+" · ";licenseText.appendChild(a);}
+ photoCredit.append(licenseText,document.createTextNode(" · "),link);
+}
+function showIllustration(){
+ photoImage.classList.add("hidden");$("instrumentArt").classList.remove("hidden");
+ illustrationButton.classList.add("active");photoButton.classList.remove("active");
+ artCaption.textContent="FORM · MATERIAL · PLAYING MECHANISM";photoCredit.textContent="LIVE CANVAS RENDER";
+}
+loadReferencePhoto();
 
 function tuning(){
  if(/bass guitar/.test(name))return [28,33,38,43,48,53].slice(0,/six|string/.test(name)?6:4);
