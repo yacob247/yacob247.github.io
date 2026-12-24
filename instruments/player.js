@@ -153,7 +153,7 @@ async function loadReferencePhoto(){
   const licenseUrl=cleanMeta(meta.LicenseUrl&&meta.LicenseUrl.value);
   const artist=cleanMeta((meta.Artist&&meta.Artist.value)||(meta.Credit&&meta.Credit.value)||ii.user||"Wikimedia Commons contributor");
   if(!ii.thumburl||!license)return;
-  photoImage.src=ii.thumburl;photoImage.alt=info.name+" reference photograph · "+(page.title||"");
+  photoImage.alt=info.name+" reference photograph · "+(page.title||"");
   photoImage.dataset.credit=artist;photoImage.dataset.license=license;
   photoImage.dataset.licenseUrl=licenseUrl;photoImage.dataset.fileUrl=page.fullurl||("https://commons.wikimedia.org/wiki/"+encodeURIComponent(page.title||""));
   photoImage.onload=()=>{
@@ -162,6 +162,7 @@ async function loadReferencePhoto(){
    illustrationButton.addEventListener("click",showIllustration);
   };
   photoImage.onerror=()=>{photoButton.hidden=true;};
+  photoImage.src=ii.thumburl;
  }catch(e){/* Keep the original 2D study available when Commons is offline. */}
 }
 function showPhoto(){
