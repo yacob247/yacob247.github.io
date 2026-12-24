@@ -1,18 +1,25 @@
-# Envizion Instruments
+# Envizion Instrument Studio
 
-A static, playable instrument catalogue at https://envizion.work/instruments/.
+A searchable, playable browser collection of 441 instrument entries at https://envizion.work/instruments/.
 
-- index.html is the searchable homepage.
-- Each distinct instrument, voice and percussion entry from the supplied document has its own HTML page.
-- catalog.json contains the names, families, groups, band-lineup references and sound mappings.
-- player.js provides the browser keyboard, computer-key input, demo, chords, audio controls, optional MIDI input and sound generation.
-- styles.css styles the homepage and player.
+## Experience
 
-Audio sources:
-- smplr is MIT licensed and loads recorded FluidR3 General MIDI samples on demand.
+- `index.html` and `home.js` provide the responsive catalogue, search, family/group filters and direct instrument links.
+- Every instrument page loads the shared `player.js` against its own entry in `catalog.json`.
+- Instrument pages use family-appropriate playing surfaces: string/fingerboard courses, piano keys only for keyboard instruments, pitched bars, percussion hit zones, vocal pads and chromatic wind/brass controls.
+- The player draws an original, responsive 2D instrument study, with different shapes for major instrument types (for example guitars, banjos, bowed strings, harps, winds, brass, drums and tuned percussion).
+- When a matching openly licensed reference photograph is available, the page offers a separate photo view with source and licence attribution from Wikimedia Commons. The illustration remains available when no suitable photo is found.
+
+## Audio
+
+- smplr is MIT licensed and loads FluidR3 General MIDI samples on demand.
 - FluidR3 General MIDI samples are CC BY 3.0.
-- The player tries VCSL recordings for matching instruments; VCSL is CC0.
-- Related sample patches are described as reference timbres, not exact recordings of other instruments.
-- Where a suitable recording is unavailable, an original Web Audio synthesis approximation is used and labelled.
+- The player tries matching VCSL recordings (CC0) and mallet recordings where available.
+- A related General MIDI patch is labelled as a reference timbre, not as an authentic recording of a different instrument.
+- When no appropriate sample is available, an original Web Audio synthesis model is used and labelled. Non-keyboard instruments are not silently routed to a piano patch.
 
 Audio files are not copied into this repository. Samples load from their public source libraries when a player is opened.
+
+## Accuracy note
+
+The 2D artwork is a stylised instrument study, not a photogrammetric model or a guarantee of exact dimensions. Not every rare or historical instrument has an authentic recording or a suitable Commons photograph. The player identifies sample/reference/synthesis modes rather than presenting an approximation as an authentic recording.
