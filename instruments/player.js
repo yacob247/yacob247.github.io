@@ -9,7 +9,7 @@ const payload=await fetch("./catalog.json").then(r=>{if(!r.ok)throw new Error("I
 const info=(payload.instruments||[]).find(x=>x.slug===slug);
 if(!info){root.innerHTML='<div class="player-wrap"><div class="empty-state"><b>Instrument not found</b><a href="./">Return to the collection ↗</a></div></div>';return;}
 const name=(info.name||"").toLowerCase(),family=info.family||"Other";
-const isKeyboard=family==="Keyboards"||/piano|harpsichord|clavichord|organ|celesta|virginal|clavinet|mellotron/.test(name);
+const isKeyboard=family==="Keyboards"||/keyboard|piano|harpsichord|clavichord|organ|celesta|virginal|clavinet|mellotron/.test(name);
 const isVoice=family==="Voice";
 const isString=(family==="Strings"||/guitar|banjo|mandolin|oud|lute|harp|zither|sitar|koto|shamisen|biwa|dulcimer|autoharp|charango|balalaika|bouzouki/.test(name))&&!/vibraphone|kalimba|steelpan/.test(name);
 const isDrum=(family==="Drums"||/drum|tabla|bongo|conga|timbale|taiko|djembe|cajon|bodhran|tambourine|gong|cymbal|cowbell|maraca|shaker|castanet|claves|woodblock|ratchet|udu|ghatam/.test(name));
@@ -58,6 +58,18 @@ function drawInstrument(){
      g.beginPath();g.moveTo(-18,-88);g.bezierCurveTo(-120,-150,-168,-38,-119,58);g.bezierCurveTo(-174,166,-91,218,0,212);g.bezierCurveTo(91,218,174,166,119,58);g.bezierCurveTo(168,-38,120,-150,18,-88);g.bezierCurveTo(10,-55,10,-38,0,-30);g.bezierCurveTo(-10,-38,-10,-55,-18,-88);g.closePath();const q=g.createRadialGradient(-42,-80,10,0,42,245);q.addColorStop(0,"#efce91");q.addColorStop(.4,"#aa6f3f");q.addColorStop(.85,"#6c3e26");q.addColorStop(1,"#281b17");g.fillStyle=q;g.fill();g.strokeStyle="#2a1b15";g.lineWidth=8;g.stroke();g.strokeStyle="#e5c28b";g.lineWidth=2;g.stroke();
      for(const x of [-58,58]){g.beginPath();g.moveTo(x,5);g.bezierCurveTo(x-18,22,x-16,62,x,77);g.strokeStyle="#241911";g.lineWidth=8;g.stroke();}
      round(-8,35,16,111,3,"#dfc28c",null);round(-53,137,106,12,3,"#38271e",null);for(let i=0;i<4;i++)ln(-10+i*7,-263,-10+i*7,148,"#e7e1d1",1.5);g.restore();
+   }else if(/koto|zither|dulcimer|autoharp/.test(n)){
+     g.beginPath();g.moveTo(235,220);g.lineTo(1010,250);g.lineTo(950,485);g.lineTo(285,515);g.closePath();g.fillStyle=wood;g.fill();g.strokeStyle="#36251b";g.lineWidth=10;g.stroke();
+     for(let i=0;i<15;i++){const x=310+i*43;ln(x,235,x-35,496,i%3===0?"#f4e6c8":"#ded3bd",1.7);g.beginPath();g.moveTo(x-25,340+i*3);g.lineTo(x+3,350+i*3);g.lineTo(x-12,370+i*3);g.closePath();g.fillStyle="#d3b47d";g.fill();}
+     round(270,488,690,18,4,"#513624","#cba16b");
+   }else if(/banjo/.test(n)){
+     ell(385,355,172,172,"#b6a58b","#47372a",14);ell(385,355,153,153,"#e9e1cf","#8b795e",5);ell(385,355,124,124,"#d7c8a9","#b5a17b",2);
+     for(let i=0;i<18;i++){const a=i*Math.PI/9;ln(385+Math.cos(a)*158,355+Math.sin(a)*158,385+Math.cos(a)*176,355+Math.sin(a)*176,"#d8dfe0",3);}
+     round(530,325,520,66,8,"#7b5638","#2b211c");for(let i=0;i<5;i++)ln(490,337+i*12,1090,331+i*12,"#eee5d0",1.6);round(1030,305,90,105,16,wood,"#302219");
+   }else if(/oud|lute|mandolin|bouzouki|balalaika|charango|cuatro|tiple|tres|vihuela|sitar|shamisen|biwa/.test(n)){
+     g.beginPath();g.moveTo(370,190);g.bezierCurveTo(210,220,165,390,290,492);g.bezierCurveTo(370,560,520,500,560,400);g.bezierCurveTo(610,290,520,165,370,190);g.closePath();g.fillStyle=wood;g.fill();g.strokeStyle="#36251b";g.lineWidth=9;g.stroke();
+     if(/sitar/.test(n)){ell(405,366,100,115,"#b47b47","#40271c",7);ell(405,366,47,55,"#171b1b","#d7b77f",5);ell(485,450,52,42,wood,"#3f2b20",5);}else{ell(405,365,65,65,"#523a28","#e1bd84",7);ell(405,365,55,55,"#101719","#9d7749",4);}
+     round(520,320,520,66,7,"#765337","#2b211c");for(let i=0;i<6;i++)ln(470,331+i*10,1080,326+i*10,"#f0e6d1",1.7);round(1025,298,90,110,15,wood,"#302219");
    }else{
      const electric=/electric|lead|rhythm/.test(n),bass=/bass/.test(n),twelve=/twelve|string/.test(n);
      g.beginPath();if(electric){g.moveTo(292,246);g.bezierCurveTo(250,175,167,178,155,263);g.bezierCurveTo(106,287,119,399,191,414);g.bezierCurveTo(207,477,306,490,351,427);g.bezierCurveTo(393,451,457,411,439,358);g.bezierCurveTo(464,302,405,244,354,273);g.closePath();}else{g.moveTo(311,219);g.bezierCurveTo(239,154,148,207,158,296);g.bezierCurveTo(106,373,167,505,280,498);g.bezierCurveTo(328,496,343,451,366,437);g.bezierCurveTo(394,463,421,500,481,488);g.bezierCurveTo(594,464,614,334,542,277);g.bezierCurveTo(536,195,433,159,366,219);g.closePath();}
@@ -145,10 +157,14 @@ function buildPerformance(){
   const all=Array.from({length:24},(_,i)=>48+i),white=all.filter(v=>![1,3,6,8,10].includes(v%12)),black=all.filter(v=>[1,3,6,8,10].includes(v%12));
   html+='<div class="piano"><div class="white-keys">'+white.map(v=>'<button class="key press-note" data-note="'+v+'" data-id="key-'+v+'">'+esc(noteName(v))+'</button>').join("")+'</div><div class="black-keys">'+black.map(v=>{const p={1:1,3:2,6:4,8:5,10:6}[v%12];return '<button class="key black press-note" data-note="'+v+'" data-id="key-'+v+'" style="left:'+(((Math.floor((v-48)/12)*7+p)/14)*100)+'%">'+esc(noteName(v))+'</button>';}).join("")+'</div></div><div class="piano-foot"><span>Two octaves · C3–B4</span><span>Touch the keys or use computer keys.</span></div>';
  }else if(isString){
-  const tune=tuning(),frets=/harp|zither|koto|dulcimer|autoharp/.test(name)?8:12;
-  html+='<div class="fretboard"><div class="fret-head"><span>STRING</span>'+Array.from({length:frets+1},(_,i)=>'<span>'+i+'</span>').join("")+'</div>';
-  tune.slice().reverse().forEach((base,row)=>{const origin=tune.length-1-row;html+='<div class="string-row"><span class="string-label">'+esc(noteName(base))+'</span>'+Array.from({length:frets+1},(_,f)=>'<button class="string-cell press-note '+(f===0?'open':'')+'" data-note="'+(base+f)+'" data-id="str-'+origin+'-'+f+'" aria-label="String '+(origin+1)+', position '+f+'"></button>').join("")+'</div>';});
-  html+='</div><div class="fretboard-note"><span>String courses / fingerboard positions</span><span>Touch a position to sound its pitch</span></div>';
+  const tune=tuning(),unfretted=/harp|zither|koto|dulcimer|autoharp/.test(name),frets=12;
+  if(unfretted){
+   html+='<div class="note-bank">'+tune.map((base,i)=>'<button class="note-pad press-note" data-note="'+base+'" data-id="course-'+i+'">'+esc(noteName(base))+'<small>string '+(i+1)+'</small></button>').join("")+'</div><div class="surface-help">Open string courses · pluck a course directly; no fret grid.</div>';
+  }else{
+   html+='<div class="fretboard"><div class="fret-head"><span>STRING</span>'+Array.from({length:frets+1},(_,i)=>'<span>'+i+'</span>').join("")+'</div>';
+   tune.slice().reverse().forEach((base,row)=>{const origin=tune.length-1-row;html+='<div class="string-row"><span class="string-label">'+esc(noteName(base))+'</span>'+Array.from({length:frets+1},(_,f)=>'<button class="string-cell press-note '+(f===0?'open':'')+'" data-note="'+(base+f)+'" data-id="str-'+origin+'-'+f+'" aria-label="String '+(origin+1)+', position '+f+'"></button>').join("")+'</div>';});
+   html+='</div><div class="fretboard-note"><span>String courses / fingerboard positions</span><span>Touch a position to sound its pitch</span></div>';
+  }
   if(/guitar|ukulele|banjo/.test(name))html+='<div class="chord-row"><button class="chord" data-chord="C">C major</button><button class="chord" data-chord="G">G major</button><button class="chord" data-chord="D">D major</button><button class="chord" data-chord="Am">A minor</button><button class="chord" data-chord="Em">E minor</button></div>';
  }else if(isDrum&&!isMetal){
   let pads;if(/drum kit|electronic drum/.test(name))pads=[["Kick","Low drum",36],["Snare","Snare",38],["Closed hi-hat","Closed cymbal",42],["Open hi-hat","Open cymbal",46],["High tom","Tom",50],["Crash","Crash cymbal",49]];
