@@ -1,0 +1,47 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function admin() { return signedIn() && request.auth.token.email == 'envizionupdates@gmail.com' && request.auth.token.email_verified == true; }
+    function after() { return request.resource.data; }
+    function changed() { return after().diff(resource.data).affectedKeys(); }
+    function isOpen() { return resource.data.status in ['Awaiting Quote', 'Awaiting Payment']; }
+    function text(s, n) { return s is string && s.size() <= n; }
+
+    match /products/{id} {
+      allow read: if resource.data.visible == true || admin();
+      allow write: if admin();
+    }
+    match /content/{id} {
+      allow read: if true;
+      allow write: if admin();
+    }
+    match /orders/{id} {
+      allow read: if admin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if signedIn() && after().uid == request.auth.uid && after().email == request.auth.token.email
+        && after().status == 'Awaiting Quote' && after().price == null && after().type in ['shop', 'custom']
+        && after().items is list && after().items.size() <= 20 && text(after().desc, 3000) && text(after().img, 60000);
+      allow update: if (admin() && (
+          (isOpen() && changed().hasOnly(['status', 'price']) && (after().status == 'Cancelled'
+            || (after().status == 'Awaiting Payment' && after().price is number && after().price > 0)))
+          || (changed().hasOnly(['status']) && (
+            (resource.data.status == 'Paid' && after().status == 'In Production')
+            || (resource.data.status == 'In Production' && after().status == 'Ready')
+            || (resource.data.status == 'Ready' && after().status == 'Shipped')
+            || (resource.data.status == 'Shipped' && after().status == 'Delivered')))))
+        || (signedIn() && resource.data.uid == request.auth.uid && isOpen() && (
+          (changed().hasOnly(['desc', 'status', 'price']) && after().status == 'Awaiting Quote' && after().price == null && text(after().desc, 3000))
+          || (changed().hasOnly(['status']) && after().status == 'Cancelled')
+          || (resource.data.status == 'Awaiting Payment' && changed().hasOnly(['status']) && after().status == 'Paid')));
+      allow delete: if admin() && resource.data.status in ['Awaiting Quote', 'Awaiting Payment', 'Cancelled'];
+
+      match /messages/{m} {
+        function order() { return get(/databases/$(db)/documents/orders/$(id)).data; }
+        function party() { return admin() || (signedIn() && order().uid == request.auth.uid); }
+        allow read: if party();
+        allow create: if party() && after().uid == request.auth.uid && text(after().text, 1000);
+        allow delete: if admin() && order().status in ['Awaiting Quote', 'Awaiting Payment', 'Cancelled'];
+      }
+    }
+  }
+}
