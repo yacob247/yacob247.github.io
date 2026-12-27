@@ -308,15 +308,16 @@ async function approveDesign(request, env, user) {
   const body = await request.json();
   const id = orderIdOf(body.orderId);
   const order = await loadOrder(env, id);
-  if (order.paid === true || ["Paid", "In Production", "Ready", "Shipped", "Delivered", "Cancelled", "Refunded"].includes(order.status)) {
-    throw fail("This order is locked and cannot receive another payment offer.", 409);
+  if (["Cancelled", "Refunded"].includes(order.status)) {
+    throw fail("This order is cancelled or refunded and cannot receive another payment offer.", 409);
   }
   const preview = body.preview || {};
   if (!preview.driveFileId || !/^image\/(png|jpeg|webp)$/i.test(String(preview.mimeType || "")) || Number(preview.size || 0) > 20 * 1024 * 1024) {
     throw fail("Upload a valid PNG, JPG or WEBP design preview first.");
   }
   const previous = await loadOffer(env, id);
-  if (previous && previous.status === "paid") throw fail("This order has already been paid.", 409);
+  const paymentRecord = await fsGet(env, "printflarePayments/" + id);
+  if (paymentRecord || (previous && previous.status === "paid")) throw fail("This order has already been paid.", 409);
   if (previous && previous.sessionId) {
     const expired = await expireCheckout(env, previous.sessionId);
     if (expired.paid) throw fail("Payment has already completed. This order can no longer be revised.", 409);
@@ -444,7 +445,8 @@ async function customerAccept(request, env, user) {
   const order = await requireOwner(env, id, user);
   const offer = await loadOffer(env, id);
   if (!offer || Number(offer.version) !== version) throw fail("This design is no longer the latest version. Refresh your order.", 409);
-  if (order.paid === true || offer.status === "paid") throw fail("This order has already been paid.", 409);
+  const paymentRecord = await fsGet(env, "printflarePayments/" + id);
+  if (paymentRecord || offer.status === "paid") throw fail("This order has already been paid.", 409);
   if (["declined", "superseded"].includes(offer.status)) throw fail("This design has been declined or replaced. Wait for the next version.", 409);
   if (offer.sessionId) {
     const existing = await stripeRequest(env, "/checkout/sessions/" + encodeURIComponent(offer.sessionId));
@@ -532,7 +534,8 @@ async function customerDecline(request, env, user) {
   const order = await requireOwner(env, id, user);
   const offer = await loadOffer(env, id);
   if (!offer || Number(offer.version) !== version) throw fail("This design is no longer the latest version. Refresh your order.", 409);
-  if (order.paid === true || offer.status === "paid") throw fail("Payment is complete. Please use the shop's normal support process for changes.", 409);
+  const paymentRecord = await fsGet(env, "printflarePayments/" + id);
+  if (paymentRecord || offer.status === "paid") throw fail("Payment is complete. Please use the shop's normal support process for changes.", 409);
   if (offer.status === "declined") return { ok: true, status: "declined" };
   if (offer.sessionId) {
     const expiry = await expireCheckout(env, offer.sessionId);
@@ -575,7 +578,8 @@ async function getOffer(request, env, user, url) {
   if (!offer) return { ok: true, offer: null };
   return { ok: true, offer: Object.assign(viewOfOffer(offer), {
     design: offer.design || null,
-    canDecide: !order.paid && offer.status !== "paid" && Number(offer.version) === Number(order.designVersion || offer.version)
+    isLatest: true,
+    canDecide: ["offered", "payment_pending"].includes(offer.status)
   }) };
 }
 
@@ -641,7 +645,8 @@ async function handleWebhook(request, env) {
     const version = Number(object.metadata && object.metadata.designVersion || 0);
     const offer = await loadOffer(env, id);
     const order = await loadOrder(env, id);
-    if (offer && order && offer.sessionId === object.id && Number(offer.version) === version && offer.status === "payment_pending" && offer.customerDecision === "accepted" && order.paid !== true && Number(object.amount_total) === Number(offer.totalAmount) && String(object.currency || "").toLowerCase() === String(offer.currency || "aud").toLowerCase()) {
+    const paymentRecord = await fsGet(env, "printflarePayments/" + id);
+    if (offer && order && !paymentRecord && offer.sessionId === object.id && Number(offer.version) === version && offer.status === "payment_pending" && offer.customerDecision === "accepted" && Number(object.amount_total) === Number(offer.totalAmount) && String(object.currency || "").toLowerCase() === String(offer.currency || "aud").toLowerCase()) {
       await markPaid(env, id, offer, order, object, event.id);
     } else {
       const intent = typeof object.payment_intent === "string" ? object.payment_intent : "";
