@@ -175,7 +175,8 @@ function deleteOrderFiles_(p,u) {
 function deleteOneFile_(p,u) {
   const token=String(p.idToken||''),id=String(p.orderId||''),fileId=String(p.driveFileId||''),o=order_(id,u,token),msgs=messages_(id,token);
   if(!collectIds_(o,msgs).includes(fileId))throw new Error('This file is not attached to the order.');
-  if(!u.admin&&(o.uid!==u.uid||o.paid===true||['Paid','In Production','Ready','Shipped','Delivered'].includes(o.status)))throw new Error('You cannot delete files from this locked order.');
+  const attached=[...(o.files||[]),o.designReview,...msgs.flatMap(m=>m.files||[])].filter(Boolean).find(x=>String(x.driveFileId||'')===fileId);
+  if(!u.admin&&(o.uid!==u.uid||!attached||attached.uploadedByUid!==u.uid||o.paid===true||['Paid','In Production','Ready','Shipped','Delivered'].includes(o.status)))throw new Error('You can delete only your own attachments before the order is locked.');
   deleteManaged_(fileId);return{deleted:true,driveFileId:fileId};
 }
 function deleteProductModel_(p,u) {
