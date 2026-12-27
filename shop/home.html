@@ -407,33 +407,11 @@ document.addEventListener('click',async e=>{
  const b=e.target.closest('[data-yd]');if(!b)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
  try{
   if(b.dataset.yd==='save-prices'){if(!owner())return;const form=$('#ydPricingForm');if(!form)return;const prices={};for(const [k,v] of new FormData(form).entries())prices[k]=String(v).trim();b.disabled=true;await ydPaymentApi('/admin/prices',{prices});alertBox('Category prices saved securely on the payment Worker.');await ydLoadPricing();return;}
-  if(b.dataset.yd==='accept-design'){if(owner()||!me||o.uid!==me.uid||o.paid)return;const version=Number(b.dataset.version);b.disabled=true;const result=await ydPaymentApi('/customer/accept',{orderId:id,version:version});if(result.url){location.href=result.url;return;}return;}
-  if(b.dataset.yd==='decline-design'){if(owner()||!me||o.uid!==me.uid||o.paid)return;const version=Number(b.dataset.version),noteText=String($('#ydDeclineNote')?.value||'').trim();b.disabled=true;await ydPaymentApi('/customer/decline',{orderId:id,version:version,note:noteText});alertBox('You declined this version. No payment is due, and you can request another version.');return;}
   if(b.dataset.yd==='catalog'){const enabled=!D.site.catalogEnabled;await setDoc(doc(db,'settings','site'),{...pub,catalogEnabled:enabled});alertBox(enabled?'Ready-made listing is now visible.':'Ready-made listing is now hidden.');return;}
   if(b.dataset.yd==='request'){const form=$('#ydRequest');if(!form.reportValidity())return;if(!me){location.hash='account';return;}const d=Object.fromEntries(new FormData(form)),input=$('#ydFiles'),list=[...(input?.files||[])];if(list.length>5||list.some(f=>!YD_REQUEST_TYPES.test(f.name)||f.size>MAX||f.size<=0))return alertBox('Use up to five PNG, JPG, WEBP, PDF or ZIP files, 20 MB each. You can describe a 3D idea in the notes.');if(!list.length&&!d.desc?.trim()&&!d.wording?.trim())return alertBox('Add a short description or attach a reference file.');b.disabled=true;const ref=await shrink(list.find(f=>ydFileIsImage(f)));const items=[d.type+' × '+d.qty,'Design service: '+d.method,'Placement: '+d.placement,'Words or logo text: '+(d.wording||'Not supplied'),'Size, colour or material: '+d.size,'Notes: '+(d.desc||'None'),'Delivery: '+d.addr,'Contact: '+d.email].join('\n'),lineItems=[{name:d.type,quantity:+d.qty||1,details:'Design service: '+d.method+' · Placement: '+d.placement+' · Words / logo text: '+(d.wording||'Not supplied')+' · Size / material: '+d.size,unitPrice:null,lineTotal:null}];const order=await newOrder({files:[],ref,name:d.name,email:d.email,items,lineItems,summaryVersion:1,printType:d.type,designMethod:d.method,placement:d.placement,wording:d.wording||'',qty:+d.qty||1,total:0,totalCents:0,paid:false,paymentStatus:'not_available',status:'Submitted',log:['Submitted']});let stored=[];try{for(const file of list){const uploaded=await upload([file],order.id,'request');stored.push(...uploaded);}}catch(uploadError){if(stored.length)await addDoc(collection(db,'orders',order.id,'messages'),{t:'Reference files attached to this request.',files:stored,uid:me.uid,from:'customer',at:Date.now()});location.hash='order/'+order.id;throw uploadError;}if(stored.length)await addDoc(collection(db,'orders',order.id,'messages'),{t:'Reference files attached to this request.',files:stored,uid:me.uid,from:'customer',at:Date.now()});ydLocalPreviewUrls.forEach(u=>URL.revokeObjectURL(u));ydLocalPreviewUrls=[];location.hash='order/'+order.id;return;}
   const id=b.dataset.order,o=D.orders.find(x=>x.id===id);if(!o)return;const update=x=>updateDoc(doc(db,'orders',id),x);
-  if(b.dataset.yd==='preview'){
-   if(owner()||!me||o.uid!==me.uid||o.paid||['Cancelled','Refunded'].includes(o.status))return;
-   const decision=b.dataset.decision;if(!['approved','changes-requested'].includes(decision))return;
-   const events=YD_APPROVALS[id]||[],already=events.some(x=>x.actor==='customer'&&x.decision==='approved'&&Number(x.summaryVersion||1)===Number(o.summaryVersion||1));
-   if(already)return alertBox('This version of the order has already been approved.');
-   const noteText=String($('#ydCustomerApprovalNote')?.value||'').trim();
-   if(decision==='changes-requested'&&!noteText)return alertBox('Please explain what needs correcting.');
-   b.disabled=true;
-   await addDoc(collection(db,'orders',id,'approvals'),{actor:'customer',decision,uid:me.uid,email:me.email||'',note:noteText,summaryVersion:Number(o.summaryVersion)||1,at:serverTimestamp()});
-   alertBox(decision==='approved'?'Your approval has been recorded with its date and time.':'Your correction request has been recorded with its date and time.');
-   return;
-  }
-  if(b.dataset.yd==='admin-approval'){
-   if(!owner())return;
-   const decision=b.dataset.decision;if(!['verified','on-hold','manual-approval'].includes(decision))return;
-   const noteText=String($('#ydAdminApprovalNote')?.value||'').trim();
-   if(noteText.length<8)return alertBox('Add a short reason so the admin decision has an audit trail.');
-   b.disabled=true;
-   await addDoc(collection(db,'orders',id,'approvals'),{actor:'admin',decision,uid:me.uid,email:me.email||'',note:noteText,summaryVersion:Number(o.summaryVersion)||1,at:serverTimestamp()});
-   alertBox('Your admin review has been recorded with its date and time.');
-   return;
-  }
+  if(b.dataset.yd==='accept-design'){if(owner()||!me||o.uid!==me.uid||o.paid)return;const version=Number(b.dataset.version);b.disabled=true;const result=await ydPaymentApi('/customer/accept',{orderId:id,version:version});if(result.url){location.href=result.url;return;}return;}
+  if(b.dataset.yd==='decline-design'){if(owner()||!me||o.uid!==me.uid||o.paid)return;const version=Number(b.dataset.version),noteText=String($('#ydDeclineNote')?.value||'').trim();b.disabled=true;await ydPaymentApi('/customer/decline',{orderId:id,version:version,note:noteText});alertBox('You declined this version. No payment is due, and you can request another version.');return;}
   if(b.dataset.yd==='preview'){if(!owner())return;const file=$('#ydPreviewFile').files[0];if(!file)return alertBox('Choose a preview image first.');if(!/^image\/(png|jpeg|webp)$/.test(file.type)||file.size>MAX)return alertBox('Use PNG, JPG or WEBP up to 20 MB.');b.disabled=true;const uploaded=(await upload([file],id,'designPreview'))[0];const message=String(new FormData($('#ydPreviewForm')).get('reviewNote')||'').trim()||'Please review this latest design. You can accept it or request another version.';const result=await ydPaymentApi('/admin/approve-design',{orderId:id,preview:uploaded,note:message});alertBox('Design version '+result.offer.version+' approved. The customer can now choose to pay or decline.');return;}
  }catch(err){b.disabled=false;fail(err);}
 },true);
