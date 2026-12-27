@@ -96,6 +96,8 @@ import{initializeAppCheck,ReCaptchaV3Provider}from'https://www.gstatic.com/fireb
 const FIREBASE_CONFIG={apiKey:"AIzaSyDLeM4MrsA1Q8zq7_QcQfTJKk049vOVOO4",authDomain:"envizionwork.firebaseapp.com",databaseURL:"https://envizionwork-default-rtdb.firebaseio.com",projectId:"envizionwork",storageBucket:"envizionwork.firebasestorage.app",messagingSenderId:"706251024837",appId:"1:706251024837:web:4c931733d3a9f430a703ac",measurementId:"G-9CL929H67Z"};
 const app=initializeApp(FIREBASE_CONFIG),auth=getAuth(app),db=getFirestore(app);
 const DRIVE_WEB_APP_URL='https://script.google.com/macros/s/AKfycbzwYp5ZSdSzuoVxAKRdXmfWf_28dWf3SnCfuCS721btju8rsUG-ABzeKI3dCqCI3eK8/exec';
+const PAYMENT_API_URL='https://payments.envizion.work';
+async function ydPaymentApi(path,body=null,method='POST'){if(!me)throw new Error('Sign in with Google first.');const headers={Authorization:'Bearer '+await me.getIdToken()};const options={method,headers};if(method!=='GET'){headers['Content-Type']='application/json';options.body=JSON.stringify(body||{})}const response=await fetch(PAYMENT_API_URL+path,options);let data={};try{data=await response.json()}catch(e){}if(!response.ok)throw new Error(data.error||'Payment service request failed ('+response.status+').');return data}
 const TYPES=/\.(png|jpe?g|webp|pdf|zip|stl|3mf|obj|glb)$/i,MAX=20*1024*1024;
 let ydFrame=null,ydReady=false,ydReadyPromise=null,ydReadyResolve;const ydPending=new Map();
 const ydNonce=Array.from(crypto.getRandomValues(new Uint8Array(20)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -111,7 +113,7 @@ let D={cart:{},wish:[],orders:[],draft:{},products:[],site:{head:'Custom Designs
 try{const l=JSON.parse(localStorage.getItem(KEY))||{};for(const k of ['cart','wish','draft'])if(l[k])D[k]=l[k]}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({cart:D.cart,wish:D.wish,draft:D.draft}))}catch(e){}};
 let toastT;const alertBox=t=>{$('#toast').textContent=t;clearTimeout(toastT);toastT=setTimeout(()=>$('#toast').textContent='',5000)},owner=()=>!!me&&me.emailVerified===true&&ADMIN_EMAILS.includes(me.email);
-const ST=['Submitted','Awaiting Quote','Awaiting Design Approval','Revision Requested','Design Approved','Quoted','Quote Rejected','Awaiting Payment','Paid','In Production','Ready','Shipped','Delivered','Cancelled','Refunded'];
+const ST=['Submitted','Awaiting Quote','Awaiting Design Approval','Revision Requested','Awaiting Customer Decision','Design Approved','Quoted','Quote Rejected','Awaiting Payment','Paid','In Production','Ready','Shipped','Delivered','Cancelled','Refunded'];
 const B=(a,l,v='',c='')=>`<button type="button" class="${c}" data-a="${a}" data-v="${E(v)}">${l}</button>`,L=(h,l)=>`<a class="btn" href="#${h}">${l}</a>`;
 const F=(n,l,v='',t='text',req='required')=>`<label>${l}${t=='area'?`<textarea name="${n}" ${req}>${E(v)}</textarea>`:`<input name="${n}" type="${t}" value="${E(v)}" ${req} ${t=='number'?'min="0" step="0.01"':''}>`}</label>`;
 const S=(n,l,o,v)=>`<label>${l}<select name="${n}">${o.map(x=>`<option ${x==v?'selected':''}>${x}</option>`).join('')}</select></label>`;
@@ -200,14 +202,31 @@ function ydAttachmentMarkup(files){
  }).join('')+'</div>';
 }
 
-function detail(i){const o=D.orders.find(o=>o.id==i);if(!o)return '<p>Order not found.</p>';const a=owner();key=stamp(o);const closed=['Cancelled','Refunded'].includes(o.status);
-return `<h1>${o.id} <span class="s" data-s="${o.status}">${o.status}</span></h1>${timeline(o)}<div class="c"><p>${E(o.name)} · ${E(o.email)}</p><p style="white-space:pre-wrap">${E(o.items)}</p>${o.ref?`<img src="${o.ref}" alt="Reference" style="max-width:200px">`:''}${ydAttachmentMarkup(o.files||[])}<p>Total: ${o.total?$$(o.total):'Awaiting quote'} · ${o.paid?'Paid (demo)':'Unpaid'}</p><small>History: ${o.log.join(', ')}</small></div>
-${a?`<form class="c">${o.paid?'<p>Paid order: details are locked. Update fulfilment only.</p>':F('items','Order details',o.items,'area')+F('total','Quote amount',o.total,'number')}${S('status','Status',o.paid?['Paid','In Production','Ready','Shipped','Delivered','Refunded']:['Submitted','Awaiting Quote','Awaiting Design Approval','Revision Requested','Design Approved','Quoted','Quote Rejected','Awaiting Payment','Cancelled'],o.status)}${B('upd','Save order',i)}${o.paid?'':B('paid','Mark paid (demo)',i,'o')+B('delo','Delete order',i,'o')}</form>`
-:!o.paid&&!closed?`<div class="c">${o.status=='Quoted'?`<p class="n">Your quote is ${$$(o.total)}. Ask any questions in the chat below.</p>${B('accept','Accept quote',i)}${B('reject','Reject quote',i,'o')}`:o.status=='Awaiting Payment'?`<p class="n">Demo checkout — no real payment is processed.</p>${B('paid','Pay (demo)',i)}`:''}<label>Change your request<textarea id="chg">${E(o.items)}</textarea></label>${B('change','Send change (needs a new quote)',i,'o')}${B('cancel','Cancel order',i,'o')}</div>`:''}
-<div class="c"><h3>Messages</h3>${MSGS.map(m=>`<article class="msg ${m.from==side()?'own':''}"><b>${m.from=='owner'?'Printflare':E(o.name)}</b> <small>${new Date(m.at).toLocaleString()}</small><br>${E(m.t)}<br>${ydAttachmentMarkup(m.files||[])}</article>`).join('')||'<p>No messages yet.</p>'}<input id="msg" placeholder="Type a message"><input type="file" id="cf" multiple>${B('send','Send',i)}</div>`}
+function detail(i){
+ const o=D.orders.find(x=>x.id==i);if(!o)return '<p>Order not found.</p>';
+ const a=owner(),closed=['Cancelled','Refunded'].includes(o.status),offer=o.paymentOfferView||null;
+ const offerCurrent=!!offer&&Number(offer.version)===Number(o.designVersion||offer.version);
+ let customerChoice='';
+ if(!a&&offerCurrent&&!o.paid&&['offered','payment_pending'].includes(offer.status)){
+  const amount=Number(offer.totalAmount||0);
+  const price='<p><b>Price:</b> '+$$(amount)+' AUD</p><p><small>'+E(offer.groupLabel||'Product category')+' · Quantity '+E(offer.quantity||1)+(Number(offer.shippingAmount)>0?' · Delivery '+$$(offer.shippingAmount):'')+'</small></p>';
+  const pay=offer.status==='payment_pending'&&offer.checkoutUrl
+   ?'<a class="btn" href="'+E(offer.checkoutUrl)+'" target="_blank" rel="noopener">Continue to secure Stripe Checkout</a>'
+   :'<button type="button" data-yd="accept-design" data-order="'+E(o.id)+'" data-version="'+E(offer.version)+'">Accept this design & continue to payment</button>';
+  customerChoice='<section class="c"><h3>Your choice — latest design version '+E(offer.version)+'</h3><p>Printflare has approved this design for your consideration. You are not charged because it was approved. Choose whether to accept it and pay, or decline it and request another version.</p>'+price+pay+'<label>Optional note for your next version<textarea id="ydDeclineNote" placeholder="What would you like changed? (optional)"></textarea></label><button type="button" class="o" data-yd="decline-design" data-order="'+E(o.id)+'" data-version="'+E(offer.version)+'">Decline this design and request another version</button></section>';
+ }else if(!a&&offerCurrent&&offer.status==='declined'){
+  customerChoice='<div class="c n"><b>You declined design version '+E(offer.version)+'.</b><p>No payment is due. You can continue discussing changes in the order messages. Printflare can send another version whenever it is ready.</p></div>';
+ }
+ const ownerForm=a
+  ?'<form class="c">'+(o.paid?'<p>Paid order: product details are locked. Update fulfilment only.</p>':F('items','Order details',o.items,'area'))+S('status','Status',o.paid?['Paid','In Production','Ready','Shipped','Delivered','Refunded']:['Submitted','Awaiting Quote','Awaiting Design Approval','Revision Requested','Awaiting Customer Decision','Cancelled'],o.status)+B('upd','Save order',i)+(o.paid?'':B('delo','Delete order',i,'o'))+'</form>'
+  :'';
+ const customerCancel=!a&&!o.paid&&!closed&&!offerCurrent?'<div class="c"><p>You can message Printflare or cancel this request. No payment is taken during submission or design review.</p>'+B('cancel','Cancel request',i,'o')+'</div>':'';
+ const history=Array.isArray(o.log)?o.log.join(', '):'';
+ return '<h1>'+E(o.id)+' <span class="s" data-s="'+E(o.status)+'">'+E(o.status)+'</span></h1>'+timeline(o)+'<div class="c"><p>'+E(o.name)+' · '+E(o.email)+'</p><p style="white-space:pre-wrap">'+E(o.items)+'</p>'+(o.ref?'<img src="'+E(o.ref)+'" alt="Reference" style="max-width:200px">':'')+ydAttachmentMarkup(o.files||[])+'<p>Total: '+(o.paid?$$(o.total)+' AUD':offerCurrent&&offer.status!=='declined'?$$(offer.totalAmount)+' AUD':'Not yet available')+' · '+(o.paid?'Paid':'No payment made')+'</p><small>History: '+E(history)+'</small></div>'+ownerForm+customerChoice+customerCancel+'<div class="c"><h3>Messages</h3>'+MSGS.map(m=>'<article class="msg '+(m.from==side()?'own':'')+'"><b>'+(m.from==='owner'?'Printflare':E(o.name))+'</b> <small>'+new Date(m.at).toLocaleString()+'</small><br>'+E(m.t)+'<br>'+ydAttachmentMarkup(m.files||[])+'</article>').join('')+'<input id="msg" placeholder="Type a message"><input type="file" id="cf" multiple>'+B('send','Send',i)+'</div>';
+}
 const side=()=>owner()?'owner':'customer',unread=o=>!!o.lastAt&&o.lastFrom!=side()&&o.lastAt>(o[owner()?'seenOwner':'seenCustomer']||0),count=()=>D.orders.filter(unread).length;
 const note=t=>({lastAt:Date.now(),lastFrom:side(),lastText:t.slice(0,100)});
-let key='';const stamp=o=>o?[o.status,o.total,o.paid,o.items,o.designReview?.at,o.designDecision,o.designFeedback].join('|'):'';
+let key='';const stamp=o=>o?[o.status,o.total,o.paid,o.items,o.designVersion,o.paymentOfferView?.status,o.paymentOfferView?.version,o.paymentOfferView?.checkoutUrl,o.designReview?.at,o.designDecision,o.designFeedback].join('|'):'';
 function markSeen(){const [p,i]=route();if(!['order','aorder'].includes(p))return;const o=D.orders.find(o=>o.id==i);if(!o||!unread(o))return;const k=owner()?'seenOwner':'seenCustomer';o[k]=Math.max(Date.now(),o.lastAt);updateDoc(doc(db,'orders',i),{[k]:o[k]}).catch(fail)}
 document.addEventListener('click',e=>{const m=e.target.closest('[data-menu]');if(m)m.setAttribute('aria-expanded',$('#nav').classList.toggle('open'))});
 const route=()=>location.hash.slice(1).split('/');
