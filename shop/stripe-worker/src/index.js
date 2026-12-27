@@ -221,7 +221,7 @@ function groupForProduct(value) {
   for (const group of PRODUCT_GROUPS) {
     if (group.items.some(item => item.toLowerCase() === wanted)) return group;
   }
-  return PRODUCT_GROUPS.find(group => group.key === "accessories");
+  return null;
 }
 
 function pricingResponse(data) {
@@ -324,6 +324,7 @@ async function approveDesign(request, env, user) {
 
   const productType = String(order.printType || (order.lineItems && order.lineItems[0] && order.lineItems[0].name) || "Other custom item");
   const group = groupForProduct(productType);
+  if (!group) throw fail("This product type has no configured pricing category. Please review the product category before approving it.", 409);
   const prices = await loadPriceSettings(env);
   const unitCents = Number(prices.prices && prices.prices[group.key]);
   if (!Number.isInteger(unitCents) || unitCents < 1 || unitCents > 100000000) {
@@ -335,6 +336,7 @@ async function approveDesign(request, env, user) {
   const itemText = String(order.items || "").toLowerCase();
   if (/\b(pickup|collect)\b/.test(itemText)) shippingCents = 0;
   const totalCents = unitCents * quantity + shippingCents;
+  if (!Number.isSafeInteger(totalCents) || totalCents < 1 || totalCents > 99999999) throw fail("The calculated order total is outside Stripe's supported payment range.", 409);
   const version = Math.max(0, Number(previous && previous.version || order.designVersion || 0)) + 1;
   const now = isoNow();
   const design = {
@@ -427,9 +429,10 @@ async function createCheckoutSession(env, id, order, offer) {
   form.set("payment_intent_data[metadata][orderId]", id);
   form.set("payment_intent_data[metadata][uid]", String(order.uid));
   form.set("payment_intent_data[metadata][designVersion]", String(offer.version));
+  const attempt = Math.max(1, Number(offer.checkoutAttempt || 1));
   return await stripeRequest(env, "/checkout/sessions", {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
+    headers: { "content-type": "application/x-www-form-urlencoded", "idempotency-key": "printflare-" + id + "-v" + offer.version + "-attempt-" + attempt },
     body: form.toString()
   });
 }
@@ -450,7 +453,8 @@ async function customerAccept(request, env, user) {
     }
     if (existing.payment_status === "paid") throw fail("Payment has already completed.", 409);
   }
-  const session = await createCheckoutSession(env, id, order, offer);
+  const nextAttempt = Math.max(1, Number(offer.checkoutAttempt || 0) + 1);
+  const session = await createCheckoutSession(env, id, order, Object.assign({}, offer, { checkoutAttempt: nextAttempt }));
   const now = isoNow();
   const updated = Object.assign({}, offer, {
     status: "payment_pending",
@@ -458,6 +462,7 @@ async function customerAccept(request, env, user) {
     acceptedAt: now,
     sessionId: session.id,
     checkoutUrl: session.url,
+    checkoutAttempt: nextAttempt,
     updatedAt: now
   });
   await fsPatch(env, "printflareOffers/" + id, updated);
@@ -636,7 +641,7 @@ async function handleWebhook(request, env) {
     const version = Number(object.metadata && object.metadata.designVersion || 0);
     const offer = await loadOffer(env, id);
     const order = await loadOrder(env, id);
-    if (offer && order && offer.sessionId === object.id && Number(offer.version) === version && offer.status === "payment_pending" && offer.customerDecision === "accepted" && order.paid !== true) {
+    if (offer && order && offer.sessionId === object.id && Number(offer.version) === version && offer.status === "payment_pending" && offer.customerDecision === "accepted" && order.paid !== true && Number(object.amount_total) === Number(offer.totalAmount) && String(object.currency || "").toLowerCase() === String(offer.currency || "aud").toLowerCase()) {
       await markPaid(env, id, offer, order, object, event.id);
     } else {
       const intent = typeof object.payment_intent === "string" ? object.payment_intent : "";
