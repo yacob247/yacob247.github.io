@@ -55,6 +55,7 @@ function ydDriveApi(p) {
   if (a === 'deleteOrderFiles') return deleteOrderFiles_(p,u);
   if (a === 'deleteFile') return deleteOneFile_(p,u);
   if (a === 'deleteProductModel') return deleteProductModel_(p,u);
+  if (a === 'deleteManagedFile') { if (!u.admin) throw new Error('Administrator access required.'); deleteManaged_(String(p.driveFileId || '')); return {deleted:true}; }
   if (a === 'readProductModel') return readProductModel_(p,u);
   throw new Error('Unsupported Drive action.');
 }
