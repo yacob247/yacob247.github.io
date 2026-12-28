@@ -1,6 +1,6 @@
 # Web-Annoyance Suite
 
-Web-Annoyance Suite has two separate account workspaces: **Personal Use** and **Publisher Use**.
+Web-Annoyance Suite has two separate account workspaces: **Personal Use** and **Publisher Use**. Plugins are an additional publisher service within the existing publisher workflow.
 
 ## Personal Use
 
@@ -35,10 +35,30 @@ Resource Governor and Behavior Firewall share one root-scoped publisher service 
 
 After activation, the service worker injects the selected browser services into same-origin HTML navigations in its scope. It does not cover other subdomains or unrelated third-party iframe documents.
 
+## JavaScript Plugins
+
+Plugins are an additional publisher service in the same account and website workflow. They do not have their own sign-in, customer database, Stripe account, Worker or DNS process.
+
+1. Add and verify the publisher website using the existing **Publisher Websites** workflow.
+2. In **Publisher Services**, enable **Plugins** for that website. Plugins share the account's 11-day free trial and then cost **AUD $0.50 per month**.
+3. Copy the generated installation code into the website's shared header/template. The code includes the hosted plugin loader and the existing Apps Script API URL.
+4. The loader checks the registered site ID, hostname, selected service and current account entitlement through the existing Apps Script backend. Only after that check succeeds does it load the plugin catalogue and its JavaScript files.
+
+### Add a plugin
+
+- Add one browser JavaScript file under `7-Plugins/plugins/<plugin-id>.js`.
+- Add its metadata to `7-Plugins/catalog.js` using the same ID and exact local file path: `./plugins/<plugin-id>.js`.
+- The catalogue contains only plugin metadata. Each plugin's behaviour lives in its own JavaScript file; there are no connector modules or connect/disconnect wrappers.
+- The loader accepts local files in the `plugins/` directory only. Do not put API secrets, private keys, or server credentials in a browser plugin.
+- `plugins/template.js` is a starter file and is not loaded until it is added to the catalogue.
+
+The Plugins checkout uses the existing `WAS_STRIPE_SECRET_KEY` Script Property to create a Stripe Checkout Session at **AUD $0.50/month**. It records the subscription in the existing Payments and Entitlements sheets. No new Stripe Payment Link is required. The optional `WAS_PUBLIC_APP_URL` Script Property can override the default return URL, `https://envizion.work/BAST/web-suite/index.html`.
+
 ## Backend files and deployment
 
 - `index.html`: public site and account dashboard.
 - `publisher-control.js`: publisher-specific service controls.
+- `7-Plugins/`: the JavaScript plugin catalogue, loader and plugin files. It uses the existing account API and Stripe billing.
 - `Code.gs`: main account Apps Script backend (Firebase authentication, accounts, publisher Sites, personal UserDomains, billing and entitlements).
 - `5-price-auditor/Code.gs`: separate spreadsheet-bound Price Auditor script. Do not confuse it with the main account backend.
 - `3-human-attestation/apps-script/Code.gs`: Human Attestation issuer build output. This is also a separate Apps Script project.

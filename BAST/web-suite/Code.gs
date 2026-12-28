@@ -54,7 +54,7 @@ var WAS_MESSAGE_HEADERS = ["time", "uid", "email", "topic", "message"];
 var WAS_PAYMENT_HEADERS = ["createdAt", "paidAt", "uid", "accountId", "email", "serviceId", "serviceName", "invoiceId", "checkoutSessionId", "paymentIntentId", "subscriptionId", "paymentLinkId", "amountPaid", "currency", "paymentStatus", "subscriptionStatus"];
 var WAS_ENTITLEMENT_HEADERS = ["uid", "accountId", "serviceId", "status", "subscriptionId", "checkoutSessionId", "paymentLinkId", "activatedAt", "updatedAt"];
 var WAS_TRIAL_DAYS = 11;
-var WAS_SERVICE_IDS = ["governor", "firewall", "attestation", "resilience", "auditor"];
+var WAS_SERVICE_IDS = ["governor", "firewall", "attestation", "resilience", "auditor", "plugins"];
 // Human Attestation intentionally remains publisher-only.
 var WAS_USER_SERVICE_IDS = ["governor", "firewall", "resilience", "auditor"];
 var WAS_BUNDLE_ID = "all";
@@ -74,7 +74,25 @@ var WAS_SHEETS_READY = {};
 /* ---------- Web app bridge ---------- */
 
 function doGet(e) {
-  var nonce = String(e && e.parameter && e.parameter.was_nonce || "");
+  var params = e && e.parameter || {};
+  // Public JSONP validator for the JavaScript plugin loader. It returns only an allow/deny boolean.
+  if (String(params.was_validate || "") === "1") {
+    var callback = String(params.callback || "");
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(callback)) {
+      return ContentService.createTextOutput("void 0;").setMimeType(ContentService.MimeType.JAVASCRIPT);
+    }
+    var validation = { allowed: false };
+    try {
+      validation = validateInstallation_({
+        siteId: String(params.siteId || ""),
+        domain: String(params.domain || ""),
+        service: String(params.service || "")
+      });
+    } catch (validationError) {}
+    return ContentService.createTextOutput(callback + "(" + JSON.stringify(validation) + ");")
+      .setMimeType(ContentService.MimeType.JAVASCRIPT);
+  }
+  var nonce = String(params.was_nonce || "");
   if (!/^[a-f0-9]{48}$/.test(nonce)) nonce = "invalid";
   var origins = allowedOrigins_();
   var bridge = WAS_BRIDGE_HTML
@@ -392,7 +410,7 @@ function ensureAccount_(user) {
 
 function privateAction_(action, user, account, data) {
   switch (action) {
-    case "ping": return { ok: true, service: "web-annoyance-suite", accountId: account.accountId };
+    case "ping": return { ok: true, service: "web-suite", accountId: account.accountId };
     case "overview": return overview_(user);
     case "billingStatus": return billingStatus_(user, account);
     case "getPaymentLink": return getPaymentLink_(user, account, String(data.serviceId || ""), String(data.domain || ""));
@@ -720,6 +738,7 @@ function getPaymentLink_(user, account, serviceId, rawDomain) {
   var paid = paidServiceIds_(user.uid);
   if (paid.allActive) fail_("already_paid", "All Services is already active on your account.");
   if (serviceId !== WAS_BUNDLE_ID && paid.services.indexOf(serviceId) >= 0) fail_("already_paid", serviceName_(serviceId) + " is already paid and active. Switch it on from the Services page.");
+  if (serviceId === "plugins") return createPluginCheckout_(user, account, rawDomain);
   var url = stripeLinkUrl_(serviceId);
   if (!/^https:\/\/buy\.stripe\.com\//i.test(url)) fail_("payment_link_missing", "The Stripe Payment Link for " + serviceName_(serviceId) + " has not been added yet.");
   // Stripe only accepts letters, digits, dash and underscore in client_reference_id.
@@ -731,6 +750,38 @@ function getPaymentLink_(user, account, serviceId, rawDomain) {
   var link = url.replace(/\?.*$/, "") + "?client_reference_id=" + encodeURIComponent(ref);
   if (user.email) link += "&prefilled_email=" + encodeURIComponent(user.email);
   return { url: link, serviceId: serviceId, serviceName: serviceName_(serviceId) };
+}
+
+function createPluginCheckout_(user, account, rawDomain) {
+  var appUrl = String(PropertiesService.getScriptProperties().getProperty("WAS_PUBLIC_APP_URL") || "https://envizion.work/BAST/web-suite/index.html").trim();
+  if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?\/[^\s]*$/i.test(appUrl)) {
+    fail_("app_url", "WAS_PUBLIC_APP_URL must be a valid HTTPS URL to the Web Suite portal.");
+  }
+  var clientReference = account.accountId + "_plugins";
+  if (rawDomain) {
+    var site = ownedSite_(user.uid, normalizeDomain_(rawDomain));
+    if (site.status !== "verified") fail_("site_unverified", "Verify this website before purchasing or enabling Plugins.");
+    clientReference += "_" + site.domainId;
+  }
+  var form = {
+    mode: "subscription",
+    client_reference_id: clientReference,
+    success_url: appUrl + "?was_payment=success&session_id={CHECKOUT_SESSION_ID}#dash-tools",
+    cancel_url: appUrl + "#dash-tools",
+    "line_items[0][price_data][currency]": "aud",
+    "line_items[0][price_data][unit_amount]": "50",
+    "line_items[0][price_data][recurring][interval]": "month",
+    "line_items[0][price_data][product_data][name]": "Web Suite Plugins",
+    "line_items[0][price_data][product_data][description]": "Monthly access to JavaScript plugins for verified publisher websites.",
+    "subscription_data[metadata][service_id]": "plugins",
+    "subscription_data[metadata][account_id]": String(account.accountId),
+    "metadata[service_id]": "plugins",
+    "metadata[account_id]": String(account.accountId)
+  };
+  if (user.email) form.customer_email = user.email;
+  var session = stripeApiPost_("checkout/sessions", form);
+  if (!session || !session.url || !session.id) fail_("stripe_checkout", "Stripe did not return a Checkout URL for Plugins.");
+  return { url: session.url, sessionId: session.id, serviceId: "plugins", serviceName: serviceName_("plugins"), amount: 50, currency: "aud" };
 }
 
 function confirmStripePayment_(user, account, sessionId) {
@@ -753,15 +804,35 @@ function recordCheckoutSession_(user, account, session, applyToSite) {
   if (session.status !== "complete" || ["paid", "no_payment_required"].indexOf(session.payment_status) < 0) {
     fail_("stripe_unpaid", "Stripe has not confirmed a completed payment for this checkout.");
   }
-  var expectedLinkId = stripePaymentLinkId_(serviceId);
   var paymentLinkId = typeof session.payment_link === "string" ? session.payment_link : (session.payment_link && session.payment_link.id) || "";
-  if (!paymentLinkId || paymentLinkId !== expectedLinkId) fail_("stripe_link_mismatch", "The Stripe payment was not made through the link assigned to this service.");
+  if (serviceId === "plugins") {
+    if (session.mode !== "subscription" || Number(session.amount_total) !== 50 || String(session.currency || "").toLowerCase() !== "aud") {
+      fail_("plugin_price_mismatch", "The Plugins subscription must be exactly AUD $0.50 per month.");
+    }
+  } else {
+    var expectedLinkId = stripePaymentLinkId_(serviceId);
+    if (!paymentLinkId || paymentLinkId !== expectedLinkId) fail_("stripe_link_mismatch", "The Stripe payment was not made through the link assigned to this service.");
+  }
 
   var subscriptionId = typeof session.subscription === "string" ? session.subscription : (session.subscription && session.subscription.id) || "";
   if (!subscriptionId) fail_("stripe_subscription_required", "This service uses monthly access. Its Stripe Payment Link must be configured as a recurring monthly subscription.");
   var sub = stripeApiGet_("subscriptions/" + encodeURIComponent(subscriptionId));
   var subscriptionStatus = String(sub.status || "unknown");
   if (["active", "trialing"].indexOf(subscriptionStatus) < 0) fail_("stripe_subscription", "The Stripe subscription is not active.");
+  if (serviceId === "plugins") {
+    var pluginItems = sub.items && sub.items.data || [];
+    var pluginPriceIsCorrect = pluginItems.some(function (item) {
+      var price = item.price || {};
+      return Number(price.unit_amount) === 50 &&
+        String(price.currency || "").toLowerCase() === "aud" &&
+        price.recurring && price.recurring.interval === "month";
+    });
+    var pluginMetadata = sub.metadata || {};
+    if (!pluginPriceIsCorrect || String(pluginMetadata.service_id || "") !== "plugins" ||
+        String(pluginMetadata.account_id || "") !== String(account.accountId)) {
+      fail_("plugin_subscription_mismatch", "Stripe did not confirm the expected Plugins subscription for this account.");
+    }
+  }
   var invoiceId = typeof session.invoice === "string" ? session.invoice : (session.invoice && session.invoice.id) || (typeof sub.latest_invoice === "string" ? sub.latest_invoice : (sub.latest_invoice && sub.latest_invoice.id) || "");
 
   var existing = records_("Payments", WAS_PAYMENT_HEADERS).find(function (r) { return r.checkoutSessionId === sessionId; });
@@ -839,6 +910,21 @@ function restorePayments_(user, account) {
       after = list[list.length - 1].id;
     }
   });
+  // Plugins use a $0.50/month Checkout Session created by the existing Stripe API key,
+  // rather than a separate Payment Link. Restore a recent completed session for this account.
+  var pluginAfter = "";
+  for (var pluginPage = 0; pluginPage < 3; pluginPage++) {
+    var pluginSessions = stripeApiGet_("checkout/sessions?limit=100" + (pluginAfter ? "&starting_after=" + encodeURIComponent(pluginAfter) : ""));
+    var sessions = pluginSessions.data || [];
+    sessions.forEach(function (session) {
+      var reference = String(session.client_reference_id || "");
+      if (session.status !== "complete" || reference.indexOf(account.accountId + "_plugins") !== 0) return;
+      try { recordCheckoutSession_(user, account, session, false); restored++; }
+      catch (pluginRestoreError) { if (!pluginRestoreError.wasCode) throw pluginRestoreError; }
+    });
+    if (!pluginSessions.has_more || !sessions.length) break;
+    pluginAfter = sessions[sessions.length - 1].id;
+  }
   return { restored: restored };
 }
 
@@ -859,6 +945,25 @@ function stripePaymentLinkId_(serviceId) {
     startingAfter = links[links.length - 1].id;
   }
   fail_("stripe_link_unmatched", "The saved Stripe Payment Link for " + serviceName_(serviceId) + " could not be matched to a Payment Link in this Stripe account (check test/live mode of the secret key).");
+}
+
+function stripeApiPost_(path, formData) {
+  var key = String(PropertiesService.getScriptProperties().getProperty("WAS_STRIPE_SECRET_KEY") || "").trim();
+  if (!/^sk_(?:test|live)_/.test(key)) fail_("stripe_not_configured", "Add WAS_STRIPE_SECRET_KEY to the Apps Script Script Properties before accepting payments.");
+  var response = UrlFetchApp.fetch("https://api.stripe.com/v1/" + path, {
+    method: "post",
+    contentType: "application/x-www-form-urlencoded",
+    payload: formData || {},
+    headers: { Authorization: "Bearer " + key, Accept: "application/json" },
+    muteHttpExceptions: true
+  });
+  var body = {};
+  try { body = JSON.parse(response.getContentText()); } catch (e) {}
+  if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) {
+    var message = body && body.error && body.error.message ? body.error.message : "Stripe could not create the Checkout Session.";
+    fail_("stripe_api", message);
+  }
+  return body;
 }
 
 function stripeApiGet_(path) {
@@ -937,7 +1042,7 @@ function syncSubscriptionEntitlement_(row) {
 }
 
 function serviceName_(id) {
-  var names = { all: "All Services", governor: "Resource Governor", firewall: "Behavior Firewall", attestation: "Human Attestation", resilience: "Link Resilience", auditor: "Price Auditor" };
+  var names = { all: "All Services", governor: "Resource Governor", firewall: "Behavior Firewall", attestation: "Human Attestation", resilience: "Link Resilience", auditor: "Price Auditor", plugins: "Plugins" };
   return names[id] || String(id);
 }
 
@@ -958,7 +1063,8 @@ function getInstall_(user, rawDomain) {
     { id: "firewall", name: "Behavior Firewall", method: "Use the deployed Behavior Firewall Worker proxy/bookmarklet. The Worker must validate this site's ID against the actual target hostname before serving protection." },
     { id: "attestation", name: "Human Attestation", method: "Load the Human Attestation client library and configure its issuer URL. The protected site's backend must redeem tokens with its private REDEEM_KEY." },
     { id: "resilience", name: "Link Resilience", method: "Use the deployed archive/resolver API. Public resolver access is controlled by the Link Resilience Worker configuration." },
-    { id: "auditor", name: "Price Auditor", method: "Add product URLs to the Price Auditor Watchlist in its Google Sheet. Scheduled Apps Script checks run independently of the website embed." }
+    { id: "auditor", name: "Price Auditor", method: "Add product URLs to the Price Auditor Watchlist in its Google Sheet. Scheduled Apps Script checks run independently of the website embed." },
+    { id: "plugins", name: "Plugins", method: "JavaScript extensions. The generated shared loader validates this verified website and its Plugins entitlement, then loads the plugin scripts listed in the suite catalogue. It uses the existing account, DNS and Stripe infrastructure." }
   ].filter(function (x) { return services.indexOf(x.id) >= 0; });
   logActivity_(user.uid, site.domainId, domain, "Installation code viewed", "Stable domain identity snippet retrieved.");
   return { domain: domain, domainId: site.domainId, services: services, code: code, integration: integrations };
@@ -979,7 +1085,7 @@ function validateInstallation_(body) {
   var domain;
   try { domain = normalizeDomain_(body.domain || ""); } catch (e) { return { allowed: false }; }
   var service = String(body.service || "").trim();
-  if (!/^[a-f0-9]{64}$/.test(siteId) || ["governor", "firewall", "attestation", "resilience", "auditor"].indexOf(service) < 0) return { allowed: false };
+  if (!/^[a-f0-9]{64}$/.test(siteId) || WAS_SERVICE_IDS.indexOf(service) < 0) return { allowed: false };
   var cache = CacheService.getScriptCache();
   var key = "was:valid:" + sha256_(siteId + "|" + domain + "|" + service);
   var cached = cache.get(key);

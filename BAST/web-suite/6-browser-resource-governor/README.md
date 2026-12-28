@@ -39,4 +39,4 @@ The browser runtime must execute on the user's device and can be inspected by th
 
 ## Source relationship
 
-`governor.js` is generated from `../1-resource-governor/governor.js` by the parent `build.js` script. Edit the canonical runtime, then run `node build.js` from `BAST/web-annoyance-suite`.
+`governor.js` is generated from `../1-resource-governor/governor.js` by the parent `build.js` script. Edit the canonical runtime, then run `node build.js` from `BAST/web-suite`.

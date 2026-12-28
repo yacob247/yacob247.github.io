@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BASE = "/BAST/web-annoyance-suite/";
+  var BASE = "/BAST/web-suite/";
   var runtimeDefaults = {
     governor: { enabled: true, suspendAfterSec: 30, minBgInterval: 1000, longTaskBudgetMs: 2000, throttleFps: 30, focusLostFps: 15, maxWebGL: 6, hud: true },
     firewall: { history: true, scroll: true, clipboard: true, popups: true, protocols: true, shortcuts: true, dialogs: true, hud: true }
