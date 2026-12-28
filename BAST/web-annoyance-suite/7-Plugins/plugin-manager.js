@@ -63,6 +63,7 @@ async function loadCatalogue() {
     return true;
   });
 
+  renderCategories();
   if (catalogue.length !== data.plugins.length) {
     setStatus("Some catalogue entries were skipped because their fields or connector paths are invalid.", true);
   } else {
