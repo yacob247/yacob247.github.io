@@ -185,7 +185,7 @@ async function chunkedModelFetch(input, init = {}) {
     console.info('R2 HEAD size lookup unavailable; checking the first byte range.', error);
   }
 
-  const firstEnd = total ? Math.min(total - 1, MODEL_RANGE_CHUNK_BYTES - 1) : MODEL_RANGE_CHUNK_BYTES - 1;
+  let firstEnd = total ? Math.min(total - 1, MODEL_RANGE_CHUNK_BYTES - 1) : MODEL_RANGE_CHUNK_BYTES - 1;
   const firstHeaders = new Headers(baseHeaders);
   firstHeaders.set('Range', `bytes=0-${firstEnd}`);
   let first;
@@ -201,7 +201,10 @@ async function chunkedModelFetch(input, init = {}) {
   if (first.status !== 206 || !first.body) return first;
 
   const firstRange = parseContentRange(first.headers.get('content-range'));
-  if (firstRange) total = firstRange.total;
+  if (firstRange) {
+    total = firstRange.total;
+    firstEnd = firstRange.end;
+  }
   if (!Number.isFinite(total) || total <= 0) return window.fetch(input, init);
   if (firstRange && (firstRange.start !== 0 || firstRange.total !== total)) {
     return window.fetch(input, init);
@@ -525,7 +528,7 @@ async function loadModel() {
 
 function friendlyError(error) {
   const msg = String(error?.message || error || 'Unknown error');
-  if (/fetch|network|cors/i.test(msg)) return 'Network/CORS error. Allow GET and HEAD from your website origin in the R2 bucket CORS policy. ' + msg;
+  if (/fetch|network|cors/i.test(msg)) return 'Network/CORS error. Allow GET and HEAD from your website origin and permit byte-range requests in the R2 bucket CORS policy. ' + msg;
   if (/quota|storage/i.test(msg)) return 'Browser storage quota may be too low for the model files. ' + msg;
   return msg;
 }
