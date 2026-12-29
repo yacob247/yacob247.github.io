@@ -135,14 +135,16 @@ function updateCounts() {
 
 function idbOpen() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 3);
+    const req = indexedDB.open(DB_NAME, 4);
     req.onupgradeneeded = () => {
       const db = req.result;
-      // Model files now use the browser's native Cache Storage. Keep history and drop old model blobs.
-      for (const name of ['modelCache','modelChunks']) {
-        if (db.objectStoreNames.contains(name)) db.deleteObjectStore(name);
-      }
+      // Preserve existing model cache records so they can be reused during the cache transition.
+      if (!db.objectStoreNames.contains('modelCache')) db.createObjectStore('modelCache', {keyPath:'key'});
       if (!db.objectStoreNames.contains('history')) db.createObjectStore('history', {keyPath:'id', autoIncrement:true});
+      if (!db.objectStoreNames.contains('modelChunks')) {
+        const chunks = db.createObjectStore('modelChunks', {keyPath:'id'});
+        chunks.createIndex('byGeneration', 'generation', {unique:false});
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Could not open IndexedDB'));
@@ -193,6 +195,40 @@ function setModelProgressBytes(loaded, total, title, detail) {
 }
 
 const MODEL_CACHE_NAME = 'writeflow-qwen-q4f16-v3';
+let browserModelCache = null;
+const legacyModelCache = {
+  requestKey(request) {
+    return request instanceof Request ? request.url : String(request?.url || request);
+  },
+  async match(request) {
+    const key = this.requestKey(request);
+    const browserHit = await browserModelCache.match(key);
+    if (browserHit) return browserHit;
+    // Reuse files saved by the previous IndexedDB-based loader instead of downloading them again.
+    try {
+      const db = await idbOpen();
+      const item = await new Promise((resolve,reject) => {
+        const tx = db.transaction('modelCache','readonly');
+        const req = tx.objectStore('modelCache').get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+      if (!item?.blob) return undefined;
+      const response = new Response(item.blob, {headers:{'content-length':String(item.blob.size)}});
+      browserModelCache.put(key,response.clone()).then(async()=>{
+        const tx = db.transaction('modelCache','readwrite');
+        tx.objectStore('modelCache').delete(key);
+      }).catch(error=>console.warn('Legacy cache migration skipped',error));
+      return response;
+    } catch (error) {
+      console.warn('Legacy model cache lookup failed',error);
+      return undefined;
+    }
+  },
+  async put(request,response) {
+    return browserModelCache.put(request,response);
+  }
+};
 
 async function loadModel() {
   if (model && processor) return true;
@@ -211,8 +247,10 @@ async function loadModel() {
     env.allowRemoteModels = true;
     env.remoteHost = R2_BASE;
     env.remotePathTemplate = '{model}/';
-    env.useBrowserCache = true;
-    env.useCustomCache = false;
+    browserModelCache = await caches.open(MODEL_CACHE_NAME);
+    env.useBrowserCache = false;
+    env.useCustomCache = true;
+    env.customCache = legacyModelCache;
     env.useFSCache = false;
     env.cacheKey = MODEL_CACHE_NAME;
     setModelStage('Loading processor and tokenizer…', 'Downloading missing files and reusing files already cached in this browser.');
