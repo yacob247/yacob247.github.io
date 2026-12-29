@@ -197,7 +197,10 @@ async function chunkedModelFetch(input, init = {}) {
   }
 
   // If R2 ignores Range, its 200 response is already the complete file.
-  if (first.status === 200) return first;
+  if (first.status === 200) {
+    setText('modelLog', 'R2 did not honour byte ranges; using its normal streamed download instead.');
+    return first;
+  }
   if (first.status !== 206 || !first.body) return first;
 
   const firstRange = parseContentRange(first.headers.get('content-range'));
@@ -205,7 +208,10 @@ async function chunkedModelFetch(input, init = {}) {
     total = firstRange.total;
     firstEnd = firstRange.end;
   }
-  if (!Number.isFinite(total) || total <= 0) return window.fetch(input, init);
+  if (!Number.isFinite(total) || total <= 0) {
+    setText('modelLog', 'Could not read the file size for chunking; using a normal streamed download.');
+    return window.fetch(input, init);
+  }
   if (firstRange && (firstRange.start !== 0 || firstRange.total !== total)) {
     return window.fetch(input, init);
   }
@@ -220,6 +226,7 @@ async function chunkedModelFetch(input, init = {}) {
   let activeReader = first.body.getReader();
   let rangeNumber = 1;
   const totalRanges = Math.ceil(total / MODEL_RANGE_CHUNK_BYTES);
+  setText('modelLog', `Downloading ${new URL(requestUrl).pathname.split('/').pop()} · chunk 1/${totalRanges} (8 MB blocks)`);
 
   const stream = new ReadableStream({
     async pull(controller) {
@@ -528,7 +535,7 @@ async function loadModel() {
 
 function friendlyError(error) {
   const msg = String(error?.message || error || 'Unknown error');
-  if (/fetch|network|cors/i.test(msg)) return 'Network/CORS error. Allow GET and HEAD from your website origin and permit byte-range requests in the R2 bucket CORS policy. ' + msg;
+  if (/fetch|network|cors/i.test(msg)) return 'Network/CORS error. R2 CORS should allow GET and HEAD from https://envizion.work, permit the Range header, and expose Content-Range. ' + msg;
   if (/quota|storage/i.test(msg)) return 'Browser storage quota may be too low for the model files. ' + msg;
   return msg;
 }
