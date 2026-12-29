@@ -424,6 +424,15 @@ async function generateRewrite() {
     const generated = output?.[0]?.generated_text;
     let revised = Array.isArray(generated) ? (generated.at(-1)?.content || '') : String(generated || '');
     revised = revised.replace(/^\s*(?:Revised text|Improved version|Here(?:'|’)s the revised text)\s*:\s*/i,'').replace(/<\/?think>[\s\S]*?(?:<\/think>|$)/g,'').trim();
+    if (selectedMode === 'autopilot' && revised) {
+      setText('generationStatusText','Autopilot: reviewing clarity, structure and meaning…');
+      setText('generationStatusPct','65%'); $('generationProgressFill').style.width='65%';
+      const reviewPrompt = `Do a second careful editorial review of this draft against the original. Fix any awkward or repetitive phrasing, grammar, unclear transitions, missing ideas, or accidental changes in meaning. Keep all facts, numbers, proper names, citations, URLs, quotations and technical terms faithful to the original. Do not add claims or sources. Keep the selected writing style and structure. Return only the final edited text.\n\nORIGINAL:\n${source}\n\nFIRST DRAFT:\n${revised}`;
+      const second = await model([{role:'system',content:'You are a careful copy editor. Preserve meaning and factual accuracy. Never invent details.'},{role:'user',content:reviewPrompt}],{max_new_tokens:Math.min(2048,maxNewTokens),do_sample:true,temperature:.2,top_p:.85,top_k:50,repetition_penalty:1.1,tokenizer_encode_kwargs:{enable_thinking:false}});
+      const secondGenerated = second?.[0]?.generated_text;
+      const finalDraft = Array.isArray(secondGenerated) ? (secondGenerated.at(-1)?.content || '') : String(secondGenerated || '');
+      if (finalDraft.trim()) revised = finalDraft.replace(/^\\s*(?:Final text|Revised text|Improved version)\\s*:\\s*/i,'').replace(/<\\/?think>[\\s\\S]*?(?:<\\/think>|$)/g,'').trim();
+    }
     if (!revised) throw new Error('The model returned an empty response. Try a shorter passage.');
     $('outputText').value = revised;
     runIntegrityChecks(source,revised,refs);
