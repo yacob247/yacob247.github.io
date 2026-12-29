@@ -135,21 +135,40 @@ function updateCounts() {
 
 function idbOpen() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 4);
+    const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
-      // Preserve existing model cache records so they can be reused during the cache transition.
       if (!db.objectStoreNames.contains('modelCache')) db.createObjectStore('modelCache', {keyPath:'key'});
       if (!db.objectStoreNames.contains('history')) db.createObjectStore('history', {keyPath:'id', autoIncrement:true});
-      if (!db.objectStoreNames.contains('modelChunks')) {
-        const chunks = db.createObjectStore('modelChunks', {keyPath:'id'});
-        chunks.createIndex('byGeneration', 'generation', {unique:false});
-      }
+      let chunks;
+      if (!db.objectStoreNames.contains('modelChunks')) chunks = db.createObjectStore('modelChunks', {keyPath:'id'});
+      else chunks = req.transaction.objectStore('modelChunks');
+      if (!chunks.indexNames.contains('byGeneration')) chunks.createIndex('byGeneration', 'generation', {unique:false});
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Could not open IndexedDB'));
   });
 }
+
+// Finished files are one IndexedDB entry each.
+const idbDone = req => new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
+const modelCache = {
+  async match(key) {
+    try {
+      const db = await idbOpen();
+      const item = await idbDone(db.transaction('modelCache').objectStore('modelCache').get(String(key.url || key)));
+      return item && item.blob ? new Response(item.blob, {headers: {'content-length': String(item.blob.size)}}) : undefined;
+    } catch (e) { console.warn('Cache read failed', e); return undefined; }
+  },
+  async put(key, response) {
+    try {
+      const blob = await response.blob();
+      const db = await idbOpen();
+      await idbDone(db.transaction('modelCache', 'readwrite').objectStore('modelCache').put({key: String(key.url || key), blob}));
+    } catch (e) { console.warn('Cache save failed', e); }
+  }
+};
+
 
 async function updateStorageInfo() {
   try {
@@ -194,52 +213,59 @@ function setModelProgressBytes(loaded, total, title, detail) {
   if (detail) setText('modelLog', detail);
 }
 
-const MODEL_CACHE_NAME = 'writeflow-qwen-q4f16-v3';
-let browserModelCache = null;
-const legacyModelCache = {
-  requestKey(request) {
-    return request instanceof Request ? request.url : String(request?.url || request);
-  },
-  async match(request) {
-    const key = this.requestKey(request);
-    const browserHit = await browserModelCache.match(key);
-    if (browserHit) return browserHit;
-    // Reuse files saved by the previous IndexedDB-based loader instead of downloading them again.
-    try {
-      const db = await idbOpen();
-      const item = await new Promise((resolve,reject) => {
-        const tx = db.transaction('modelCache','readonly');
-        const req = tx.objectStore('modelCache').get(key);
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => reject(req.error);
-      });
-      if (!item?.blob) return undefined;
-      const response = new Response(item.blob, {headers:{'content-length':String(item.blob.size)}});
-      browserModelCache.put(key,response.clone()).then(async()=>{
-        const tx = db.transaction('modelCache','readwrite');
-        tx.objectStore('modelCache').delete(key);
-      }).catch(error=>console.warn('Legacy cache migration skipped',error));
-      return response;
-    } catch (error) {
-      console.warn('Legacy model cache lookup failed',error);
-      return undefined;
+// Parallel chunked download: 6 requests at once, no workers. Finished chunks are kept, so a reload resumes.
+const CHUNK = 8 * 1024 * 1024, PARALLEL = 6;
+const store = mode => idbOpen().then(db => db.transaction('modelCache', mode).objectStore('modelCache'));
+async function chunkedFetch(input, init = {}) {
+  const url = String(input.url || input);
+  const plain = () => fetch(input, init);
+  if (!url.includes('.onnx_data') || (init.method || 'GET') !== 'GET') return plain();
+  let size = 0;
+  try { const h = await fetch(url, {method: 'HEAD'}); if (h.ok) size = +h.headers.get('content-length'); } catch (e) {}
+  if (!size) return plain();
+  const count = Math.ceil(size / CHUNK), parts = new Array(count), name = url.split('/').pop();
+  const keyOf = i => `part:${size}:${i}:${url}`;
+  let next = 0, done = 0, noRange = false, failed = false;
+  async function getPart(i) {
+    const start = i * CHUNK, end = Math.min(size, start + CHUNK) - 1;
+    try { const old = await idbDone((await store('readonly')).get(keyOf(i))); if (old?.blob?.size === end - start + 1) return old.blob; } catch (e) {}
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const r = await fetch(url, {headers: {Range: `bytes=${start}-${end}`}});
+        if (r.status !== 206) { noRange = r.ok; await r.body?.cancel(); throw new Error(`Chunk request returned ${r.status}`); }
+        const blob = await r.blob();
+        if (blob.size !== end - start + 1) throw new Error('Chunk was cut short');
+        try { await idbDone((await store('readwrite')).put({key: keyOf(i), blob})); } catch (e) {}
+        return blob;
+      } catch (e) {
+        if (noRange || attempt >= 4) throw e;
+        await new Promise(res => setTimeout(res, attempt * 1000));
+      }
     }
-  },
-  async put(request,response) {
-    return browserModelCache.put(request,response);
   }
-};
+  async function lane() {
+    while (next < count && !failed) {
+      const i = next++;
+      parts[i] = await getPart(i);
+      done += parts[i].size;
+      setModelProgressBytes(done, size, 'Downloading model file…', name);
+    }
+  }
+  try { await Promise.all(Array.from({length: PARALLEL}, () => lane().catch(e => { failed = true; throw e; }))); }
+  catch (e) { if (noRange) return plain(); throw e; }
+  const blob = new Blob(parts);
+  // Drop the pieces; the whole file is cached by modelCache.put.
+  try { const s = await store('readwrite'); for (let i = 0; i < count; i++) s.delete(keyOf(i)); } catch (e) {}
+  return new Response(blob, {headers: {'content-length': String(size), 'content-type': 'application/octet-stream'}});
+}
 
 async function loadModel() {
   if (model && processor) return true;
   $('loadModelTop').disabled = true;
   setModelState(false, 'Loading Qwen…');
-  setModelStage('Starting Qwen…', 'Direct Transformers.js loading · native browser cache · no Web Workers.');
+  setModelStage('Starting local model runtime…', 'Loading the Transformers.js runtime.');
   try {
-    if (!('caches' in window)) throw new Error('This browser does not support Cache Storage.');
-    if (!navigator.gpu || !window.isSecureContext) throw new Error('WebGPU is unavailable. Use current Edge or Chrome with WebGPU enabled. This model is configured for WebGPU, not the slower WASM fallback.');
-    const adapter = await navigator.gpu.requestAdapter();
-    if (!adapter) throw new Error('No compatible WebGPU adapter was found.');
+    if (!('indexedDB' in window)) throw new Error('This browser does not support IndexedDB.');
     const persisted = await navigator.storage?.persist?.().catch(() => false);
     await updateStorageInfo();
     transformers = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@next');
@@ -247,33 +273,37 @@ async function loadModel() {
     env.allowRemoteModels = true;
     env.remoteHost = R2_BASE;
     env.remotePathTemplate = '{model}/';
-    browserModelCache = await caches.open(MODEL_CACHE_NAME);
     env.useBrowserCache = false;
     env.useCustomCache = true;
-    env.customCache = legacyModelCache;
+    env.customCache = modelCache;
+    env.fetch = chunkedFetch;
     env.useFSCache = false;
-    env.cacheKey = MODEL_CACHE_NAME;
-    setModelStage('Loading processor and tokenizer…', 'Downloading missing files and reusing files already cached in this browser.');
+    env.useWasmCache = true;
+    env.cacheKey = 'writeflow-qwen-v1';
+    const device = (navigator.gpu && window.isSecureContext) ? 'webgpu' : 'wasm';
+    setModelStage('Loading Qwen processor and tokenizer…', `Using ${device.toUpperCase()} backend. First load downloads the model; later loads come from IndexedDB.`);
     processor = await AutoProcessor.from_pretrained(MODEL_ID);
-    setModelStage('Initialising Qwen on WebGPU…', 'Loading the Q4F16 ONNX weights into the GPU runtime.');
+    setModelStage('Loading Qwen 0.8B weights…', 'Downloading or restoring model files from your Cloudflare R2 bucket.');
     model = await Qwen3_5ForConditionalGeneration.from_pretrained(MODEL_ID, {
       dtype: {embed_tokens:'q4f16', vision_encoder:'q4f16', decoder_model_merged:'q4f16'},
-      device: 'webgpu',
-      progress_callback: progress => {
+      device,
+      progress_callback: (progress) => {
         if (!progress) return;
         const status = progress.status || 'Loading model files';
         const file = progress.file ? progress.file.split('/').pop() : '';
-        const detail = status + (file ? ' · ' + file : '');
-        if ((progress.status === 'progress' || progress.status === 'progress_total') && Number(progress.total) > 0) {
+        const detail = `${status}${file ? ' · ' + file : ''}`;
+        if (progress.status === 'progress_total' && Number(progress.total) > 0) {
           setModelProgressBytes(progress.loaded, progress.total, 'Loading Qwen 0.8B weights…', detail);
+        } else if (progress.status === 'progress' && Number(progress.total) > 0) {
+          setModelProgressBytes(progress.loaded, progress.total, 'Downloading model file…', detail);
         } else {
-          setModelStage('Initialising Qwen on WebGPU…', detail);
+          setModelStage('Loading Qwen 0.8B weights…', detail);
         }
       }
     });
-    setModelProgressBytes(1, 1, 'Qwen is ready', 'Model loaded with WebGPU. ' + (persisted ? 'Persistent browser storage was granted.' : 'Browser cache is browser-managed and may be cleared by the browser.'));
+    setModelProgressBytes(1, 1, 'Qwen is ready', `Model loaded with ${device.toUpperCase()}. ${persisted ? 'Persistent browser storage was granted.' : 'Browser storage is cached; browser cleanup settings may remove it.'}`);
     setText('modelProgressPct', 'Ready');
-    setModelState(true, 'Qwen ready · WebGPU');
+    setModelState(true, `Qwen ready · ${device.toUpperCase()}`);
     showToast('Qwen model loaded successfully.');
     return true;
   } catch (error) {
@@ -281,7 +311,7 @@ async function loadModel() {
     model = null; processor = null;
     setModelState(false, 'Model load failed');
     setModelStage('Could not load Qwen', friendlyError(error));
-    showToast('Model failed to load. Check R2 access and CORS.');
+    showToast('Model failed to load. Check the R2 CORS settings and console.');
     return false;
   } finally {
     $('loadModelTop').disabled = false;
@@ -290,7 +320,7 @@ async function loadModel() {
 
 function friendlyError(error) {
   const msg = String(error?.message || error || 'Unknown error');
-  if (/fetch|network|cors/i.test(msg)) return 'Network/CORS error. R2 CORS must allow GET from https://envizion.work. ' + msg;
+  if (/fetch|network|cors/i.test(msg)) return 'Network/CORS error. R2 CORS should allow GET and HEAD from https://envizion.work, permit the Range header, and expose Content-Range. ' + msg;
   if (/quota|storage/i.test(msg)) return 'Browser storage quota may be too low for the model files. ' + msg;
   return msg;
 }
