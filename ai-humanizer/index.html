@@ -150,286 +150,25 @@ function idbOpen() {
   });
 }
 
-const MODEL_RANGE_CHUNK_BYTES = 8 * 1024 * 1024;
-
-function parseContentRange(value) {
-  const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(value || '');
-  return match ? {start:Number(match[1]), end:Number(match[2]), total:Number(match[3])} : null;
-}
-
-function isR2OnnxData(input) {
-  try {
-    const rawUrl = input instanceof Request ? input.url : String(input);
-    const url = new URL(rawUrl, location.href);
-    return url.origin === new URL(R2_BASE).origin && url.pathname.endsWith('.onnx_data');
-  } catch { return false; }
-}
-
-// Large ONNX external-data files are fetched as sequential HTTP byte ranges.
-// Each range is streamed to Transformers.js, which keeps its normal progress events.
-async function chunkedModelFetch(input, init = {}) {
-  const requestUrl = input instanceof Request ? input.url : String(input);
-  const method = String(init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
-  if (method !== 'GET' || !isR2OnnxData(input)) return window.fetch(input, init);
-
-  const baseHeaders = new Headers(input instanceof Request ? input.headers : undefined);
-  new Headers(init.headers || {}).forEach((value,key) => baseHeaders.set(key,value));
-  if (baseHeaders.has('range')) return window.fetch(input, init);
-
-  let total = 0;
-  try {
-    const head = await window.fetch(requestUrl, {...init, method:'HEAD', headers:baseHeaders, body:undefined});
-    const headLength = Number(head.headers.get('content-length'));
-    if (head.ok && Number.isFinite(headLength) && headLength > 0) total = headLength;
-  } catch (error) {
-    console.info('R2 HEAD size lookup unavailable; checking the first byte range.', error);
-  }
-
-  let firstEnd = total ? Math.min(total - 1, MODEL_RANGE_CHUNK_BYTES - 1) : MODEL_RANGE_CHUNK_BYTES - 1;
-  const firstHeaders = new Headers(baseHeaders);
-  firstHeaders.set('Range', `bytes=0-${firstEnd}`);
-  let first;
-  try {
-    first = await window.fetch(requestUrl, {...init, method:'GET', headers:firstHeaders, body:undefined});
-  } catch (error) {
-    console.warn('Chunked R2 request could not start; using a normal streamed response.', error);
-    return window.fetch(input, init);
-  }
-
-  // If R2 ignores Range, its 200 response is already the complete file.
-  if (first.status === 200) {
-    setText('modelLog', 'R2 did not honour byte ranges; using its normal streamed download instead.');
-    return first;
-  }
-  if (first.status !== 206 || !first.body) return first;
-
-  const firstRange = parseContentRange(first.headers.get('content-range'));
-  if (firstRange) {
-    total = firstRange.total;
-    firstEnd = firstRange.end;
-  }
-  if (!Number.isFinite(total) || total <= 0) {
-    setText('modelLog', 'Could not read the file size for chunking; using a normal streamed download.');
-    return window.fetch(input, init);
-  }
-  if (firstRange && (firstRange.start !== 0 || firstRange.total !== total)) {
-    return window.fetch(input, init);
-  }
-
-  const responseHeaders = new Headers(first.headers);
-  responseHeaders.delete('content-range');
-  responseHeaders.set('content-length', String(total));
-  responseHeaders.set('accept-ranges', 'bytes');
-
-  let nextByte = 0;
-  let activeEnd = firstEnd;
-  let activeReader = first.body.getReader();
-  let rangeNumber = 1;
-  const totalRanges = Math.ceil(total / MODEL_RANGE_CHUNK_BYTES);
-  setText('modelLog', `Downloading ${new URL(requestUrl).pathname.split('/').pop()} · chunk 1/${totalRanges} (8 MB blocks)`);
-
-  const stream = new ReadableStream({
-    async pull(controller) {
-      try {
-        if (!activeReader && nextByte < total) {
-          const start = nextByte;
-          const end = Math.min(total - 1, start + MODEL_RANGE_CHUNK_BYTES - 1);
-          const rangeHeaders = new Headers(baseHeaders);
-          rangeHeaders.set('Range', `bytes=${start}-${end}`);
-          let part = null;
-          let lastError = null;
-          for (let attempt = 0; attempt < 3; attempt++) {
-            try {
-              part = await window.fetch(requestUrl, {...init, method:'GET', headers:rangeHeaders, body:undefined});
-              if (part.status !== 206 || !part.body) throw new Error(`R2 returned HTTP ${part.status} for byte range ${start}-${end}.`);
-              const partRange = parseContentRange(part.headers.get('content-range'));
-              if (partRange && (partRange.start !== start || partRange.total !== total)) {
-                throw new Error('R2 returned a mismatched Content-Range header.');
-              }
-              const expectedLength = end - start + 1;
-              const actualLength = Number(part.headers.get('content-length'));
-              if (actualLength && actualLength !== expectedLength) {
-                throw new Error('R2 returned an unexpected range length.');
-              }
-              lastError = null;
-              break;
-            } catch (error) {
-              lastError = error;
-            }
-          }
-          if (!part || lastError) throw lastError || new Error('The R2 range request failed.');
-          activeEnd = end;
-          activeReader = part.body.getReader();
-          rangeNumber++;
-          setText('modelLog', `Downloading ${new URL(requestUrl).pathname.split('/').pop()} · chunk ${rangeNumber}/${totalRanges} (${Math.round(MODEL_RANGE_CHUNK_BYTES / 1024 / 1024)} MB blocks)`);
-        }
-
-        if (!activeReader) { controller.close(); return; }
-        const {done, value} = await activeReader.read();
-        if (done) {
-          activeReader.releaseLock();
-          activeReader = null;
-          if (nextByte >= total) controller.close();
-          else if (nextByte !== activeEnd + 1) throw new Error('A model download chunk ended before all requested bytes arrived.');
-          return;
-        }
-        nextByte += value.byteLength;
-        controller.enqueue(value);
-      } catch (error) {
-        controller.error(error);
-      }
-    },
-    async cancel(reason) {
-      try { await activeReader?.cancel(reason); } catch {}
-    }
-  });
-
-  return new Response(stream, {status:200, statusText:'OK', headers:responseHeaders});
-}
-
-class IndexedDBResponseCache {
-  constructor() { this.dbPromise = idbOpen(); }
-  requestKey(request) { return request instanceof Request ? request.url : String(request); }
-  async getMeta(db, key) {
-    return new Promise((resolve,reject) => {
-      const tx = db.transaction('modelCache','readonly');
-      const req = tx.objectStore('modelCache').get(key);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
-    });
-  }
-  async getChunk(db, id) {
-    return new Promise((resolve,reject) => {
-      const tx = db.transaction('modelChunks','readonly');
-      const req = tx.objectStore('modelChunks').get(id);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
-    });
-  }
-  async saveChunk(db, item) {
-    return new Promise((resolve,reject) => {
-      const tx = db.transaction('modelChunks','readwrite');
-      tx.objectStore('modelChunks').put(item);
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error('Chunk cache transaction aborted'));
-    });
-  }
-  async removeGeneration(db, generation) {
-    if (!generation) return;
-    return new Promise((resolve,reject) => {
-      const tx = db.transaction('modelChunks','readwrite');
-      const index = tx.objectStore('modelChunks').index('byGeneration');
-      const req = index.openCursor(IDBKeyRange.only(generation));
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (cursor) { cursor.delete(); cursor.continue(); }
-      };
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error('Chunk cleanup transaction aborted'));
-    });
-  }
-  async match(request) {
-    const key = this.requestKey(request);
-    const db = await this.dbPromise;
-    const item = await this.getMeta(db, key);
-    if (!item) return undefined;
-    if (item.generation && Number.isInteger(item.chunkCount)) {
-      let index = 0;
-      const generation = item.generation;
-      const stream = new ReadableStream({
-        pull: async controller => {
-          if (index >= item.chunkCount) { controller.close(); return; }
-          try {
-            const chunk = await this.getChunk(db, `${generation}:${index}`);
-            if (!chunk?.body) throw new Error(`Cached model chunk ${index + 1} is missing.`);
-            controller.enqueue(new Uint8Array(chunk.body));
-            index++;
-          } catch (error) { controller.error(error); }
-        }
-      });
-      return new Response(stream, {status:item.status || 200, statusText:item.statusText || 'OK', headers:item.headers || []});
-    }
-    // Read older cache records created before chunked storage was enabled.
-    try { return new Response(item.body, {status:item.status || 200, statusText:item.statusText || 'OK', headers:item.headers || []}); }
-    catch (err) { console.warn('Cached response could not be reconstructed; redownloading.',err); return undefined; }
-  }
-  async put(request, response) {
-    if (!response || !response.ok) return;
-    const key = this.requestKey(request);
-    const clone = response.clone();
-    const db = await this.dbPromise;
-    const old = await this.getMeta(db, key);
-    const generation = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const CHUNK_BYTES = 8 * 1024 * 1024;
-    let pieces = [];
-    let pieceBytes = 0;
-    let chunkCount = 0;
-    let byteLength = 0;
-
-    const flushChunk = async () => {
-      if (!pieceBytes) return;
-      const joined = new Uint8Array(pieceBytes);
-      let offset = 0;
-      for (const part of pieces) { joined.set(part, offset); offset += part.byteLength; }
-      await this.saveChunk(db, {
-        id: `${generation}:${chunkCount}`,
-        generation,
-        key,
-        index: chunkCount,
-        body: joined.buffer
-      });
-      chunkCount++;
-      pieces = [];
-      pieceBytes = 0;
-    };
-
+// One file = one IndexedDB entry. No workers, no chunking.
+const idbDone = req => new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
+const modelCache = {
+  async match(key) {
     try {
-      if (clone.body) {
-        const reader = clone.body.getReader();
-        while (true) {
-          const {done, value} = await reader.read();
-          if (done) break;
-          let offset = 0;
-          byteLength += value.byteLength;
-          while (offset < value.byteLength) {
-            const take = Math.min(CHUNK_BYTES - pieceBytes, value.byteLength - offset);
-            pieces.push(value.subarray(offset, offset + take));
-            pieceBytes += take;
-            offset += take;
-            if (pieceBytes >= CHUNK_BYTES) await flushChunk();
-          }
-        }
-      } else {
-        const buffer = new Uint8Array(await clone.arrayBuffer());
-        byteLength = buffer.byteLength;
-        for (let offset = 0; offset < buffer.byteLength; offset += CHUNK_BYTES) {
-          pieces.push(buffer.subarray(offset, Math.min(offset + CHUNK_BYTES, buffer.byteLength)));
-          pieceBytes += pieces[pieces.length - 1].byteLength;
-          await flushChunk();
-        }
-      }
-      await flushChunk();
-      const item = {
-        key, generation, chunkCount, byteLength,
-        status: clone.status, statusText: clone.statusText,
-        headers: [...clone.headers.entries()], savedAt: Date.now()
-      };
-      await new Promise((resolve,reject) => {
-        const tx = db.transaction('modelCache','readwrite');
-        tx.objectStore('modelCache').put(item);
-        tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('Model cache metadata transaction aborted'));
-      });
-      if (old?.generation && old.generation !== generation) this.removeGeneration(db, old.generation).catch(console.warn);
-    } catch (err) {
-      console.warn('Could not save all model cache chunks; continuing with the downloaded response.', err);
-      this.removeGeneration(db, generation).catch(() => {});
-    }
+      const db = await idbOpen();
+      const item = await idbDone(db.transaction('modelCache').objectStore('modelCache').get(String(key.url || key)));
+      return item && item.blob ? new Response(item.blob, {headers: {'content-length': String(item.blob.size)}}) : undefined;
+    } catch (e) { console.warn('Cache read failed', e); return undefined; }
+  },
+  async put(key, response) {
+    try {
+      const blob = await response.blob();
+      const db = await idbOpen();
+      await idbDone(db.transaction('modelCache', 'readwrite').objectStore('modelCache').put({key: String(key.url || key), blob}));
+    } catch (e) { console.warn('Cache save failed', e); }
   }
-}
+};
+
 
 async function updateStorageInfo() {
   try {
@@ -488,15 +227,14 @@ async function loadModel() {
     env.allowRemoteModels = true;
     env.remoteHost = R2_BASE;
     env.remotePathTemplate = '{model}/';
-    env.fetch = chunkedModelFetch;
     env.useBrowserCache = false;
     env.useCustomCache = true;
-    env.customCache = new IndexedDBResponseCache();
+    env.customCache = modelCache;
     env.useFSCache = false;
     env.useWasmCache = true;
     env.cacheKey = 'writeflow-qwen-v1';
     const device = (navigator.gpu && window.isSecureContext) ? 'webgpu' : 'wasm';
-    setModelStage('Loading Qwen processor and tokenizer…', `Using ${device.toUpperCase()} backend. Large ONNX data files are downloaded in 8 MB chunks.`);
+    setModelStage('Loading Qwen processor and tokenizer…', `Using ${device.toUpperCase()} backend. First load downloads the model; later loads come from IndexedDB.`);
     processor = await AutoProcessor.from_pretrained(MODEL_ID);
     setModelStage('Loading Qwen 0.8B weights…', 'Downloading or restoring model files from your Cloudflare R2 bucket.');
     model = await Qwen3_5ForConditionalGeneration.from_pretrained(MODEL_ID, {
