@@ -17,7 +17,7 @@
 <header class="topbar">
   <div class="brand"><div class="brand-mark">W</div><div>Writeflow<small>LOCAL WRITING STUDIO</small></div></div>
   <div class="top-actions">
-    <span class="model-pill"><span class="dot" id="modelDot"></span><span id="modelPillText">Qwen model not loaded</span></span>
+    <span class="model-pill"><span class="dot" id="modelDot"></span><span id="modelPillText">LFM3 model not loaded</span></span>
     <button class="top-btn" id="loadModelTop">Load Qwen</button>
     <button class="top-btn" id="historyBtn">◷ History</button>
   </div>
@@ -106,11 +106,10 @@
 <div class="toast" id="toast"></div>
 
 <script type="module">
-const R2_BASE = 'https://pub-406a7f3fa4d44f41b5317520aa1aaf4a.r2.dev/';
-const MODEL_ID = 'Qwen3.5-0.8B-ONNX-OPT';
+const R2_BASE = 'https://pub-80856abfe2884b58b8235610d95b5f97.r2.dev/';
+const MODEL_ID = 'images4-ai/LFM3-1.7B';
 const DB_NAME = 'writeflow-local-v1';
 const MAX_INPUT_CHARS = 18000;
-let processor = null;
 let model = null;
 let transformers = null;
 let selectedMode = 'basic';
@@ -260,7 +259,7 @@ async function chunkedFetch(input, init = {}) {
 }
 
 async function loadModel() {
-  if (model && processor) return true;
+  if (model) return true;
   $('loadModelTop').disabled = true;
   setModelState(false, 'Loading Qwen…');
   setModelStage('Starting local model runtime…', 'Loading the Transformers.js runtime.');
@@ -268,8 +267,8 @@ async function loadModel() {
     if (!('indexedDB' in window)) throw new Error('This browser does not support IndexedDB.');
     const persisted = await navigator.storage?.persist?.().catch(() => false);
     await updateStorageInfo();
-    transformers = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@next');
-    const {AutoProcessor,Qwen3_5ForConditionalGeneration,env} = transformers;
+    transformers = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2');
+    const {pipeline,env} = transformers;
     env.allowRemoteModels = true;
     env.remoteHost = R2_BASE;
     env.remotePathTemplate = '{model}/';
@@ -279,13 +278,11 @@ async function loadModel() {
     env.fetch = chunkedFetch;
     env.useFSCache = false;
     env.useWasmCache = true;
-    env.cacheKey = 'writeflow-qwen-v1';
+    env.cacheKey = 'writeflow-lfm3-v1';
     const device = (navigator.gpu && window.isSecureContext) ? 'webgpu' : 'wasm';
-    setModelStage('Loading Qwen processor and tokenizer…', `Using ${device.toUpperCase()} backend. First load downloads the model; later loads come from IndexedDB.`);
-    processor = await AutoProcessor.from_pretrained(MODEL_ID);
-    setModelStage('Loading Qwen 0.8B weights…', 'Downloading or restoring model files from your Cloudflare R2 bucket.');
-    model = await Qwen3_5ForConditionalGeneration.from_pretrained(MODEL_ID, {
-      dtype: {embed_tokens:'q4f16', vision_encoder:'q4f16', decoder_model_merged:'q4f16'},
+    setModelStage('Loading LFM3 tokenizer and model…', `Using ${device.toUpperCase()} backend. First load downloads the model; later loads come from IndexedDB.`);
+    model = await pipeline('text-generation', MODEL_ID, {
+      dtype: 'q4f16',
       device,
       progress_callback: (progress) => {
         if (!progress) return;
@@ -308,7 +305,7 @@ async function loadModel() {
     return true;
   } catch (error) {
     console.error(error);
-    model = null; processor = null;
+    model = null;
     setModelState(false, 'Model load failed');
     setModelStage('Could not load Qwen', friendlyError(error));
     showToast('Model failed to load. Check the R2 CORS settings and console.');
@@ -413,20 +410,18 @@ async function generateRewrite() {
       {role:'system', content:'You are a careful writing editor. Follow the user editing instructions exactly. Preserve factual meaning and source references. Do not fabricate or claim verification you did not perform.'},
       {role:'user', content:prompt}
     ];
-    const chatText = processor.apply_chat_template(messages, {add_generation_prompt:true});
-    const inputs = await processor(chatText);
-    setText('generationStatusText','Qwen is editing your text…'); setText('generationStatusPct','35%'); $('generationProgressFill').style.width='35%';
+    setText('generationStatusText','LFM3 is editing your text…'); setText('generationStatusPct','35%'); $('generationProgressFill').style.width='35%';
     const target = Number($('targetWords').value || 0);
     const maxNewTokens = target ? Math.min(3072,Math.max(256,Math.ceil(target*1.8))) : Math.min(2048,Math.max(512,Math.ceil(countWords(source)*1.7)));
     const options = $('quality').value === 'careful'
-      ? {temperature:.45,top_p:.86,repetition_penalty:1.08}
+      ? {temperature:.2,top_p:.85}
       : $('quality').value === 'expressive'
-        ? {temperature:.8,top_p:.92,repetition_penalty:1.05}
-        : {temperature:.65,top_p:.9,repetition_penalty:1.07};
-    const output = await model.generate({...inputs,max_new_tokens:maxNewTokens,do_sample:true,...options});
+        ? {temperature:.45,top_p:.9}
+        : {temperature:.3,top_p:.88};
+    const output = await model(messages, {max_new_tokens:maxNewTokens,do_sample:true,...options,top_k:50,repetition_penalty:1.1,tokenizer_encode_kwargs:{enable_thinking:false}});
     setText('generationStatusText','Finishing checks…'); setText('generationStatusPct','88%'); $('generationProgressFill').style.width='88%';
-    const generatedTokens = output.slice(null,[inputs.input_ids.dims.at(-1),null]);
-    let revised = processor.batch_decode(generatedTokens,{skip_special_tokens:true})[0] || '';
+    const generated = output?.[0]?.generated_text;
+    let revised = Array.isArray(generated) ? (generated.at(-1)?.content || '') : String(generated || '');
     revised = revised.replace(/^\s*(?:Revised text|Improved version|Here(?:'|’)s the revised text)\s*:\s*/i,'').replace(/<\/?think>[\s\S]*?(?:<\/think>|$)/g,'').trim();
     if (!revised) throw new Error('The model returned an empty response. Try a shorter passage.');
     $('outputText').value = revised;
